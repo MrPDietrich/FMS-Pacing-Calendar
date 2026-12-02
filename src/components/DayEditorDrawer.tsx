@@ -1,10 +1,11 @@
-import { CalendarRange, Check, Search, Trash2, X } from 'lucide-react';
+import { AlertCircle, CalendarRange, Check, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   VALIDATION_LIMITS,
   type CalendarDoc,
   type EntryDoc,
   type NgssFilter,
+  type SchoolYearConfigDoc,
   type StandardDoc,
   type StandardType,
 } from '../types/pacing';
@@ -12,6 +13,7 @@ import {
   formatLongDate,
   formatShortDate,
   getDatesInRange,
+  getSchoolYearDateBounds,
   matchesNgssFilter,
 } from '../utils/calendarUtils';
 import { DayTagBadge } from './DayTagBadge';
@@ -20,6 +22,7 @@ import { StandardCodePill } from './StandardBadge';
 interface DayEditorDrawerProps {
   dateStr: string | null;
   calendar: CalendarDoc | undefined;
+  yearConfig: SchoolYearConfigDoc;
   entry: EntryDoc | undefined;
   standards: StandardDoc[];
   ngssFilter: NgssFilter;
@@ -76,6 +79,7 @@ function detectDayTagMode(tag: string): DayTagMode {
 export function DayEditorDrawer({
   dateStr,
   calendar,
+  yearConfig,
   entry,
   standards,
   ngssFilter,
@@ -95,6 +99,7 @@ export function DayEditorDrawer({
   const [applyRangeOpen, setApplyRangeOpen] = useState(false);
   const [rangeEndDate, setRangeEndDate] = useState('');
   const [includeWeekendsInRange, setIncludeWeekendsInRange] = useState(false);
+  const [skipNonStudentDays, setSkipNonStudentDays] = useState(true);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -147,10 +152,32 @@ export function DayEditorDrawer({
     });
   }, [calendarStandards, showUnassigned, selectedIds, searchQuery]);
 
+  const nonStudentDateSet = useMemo(
+    () => new Set(yearConfig.nonStudentDays.map((d) => d.date)),
+    [yearConfig.nonStudentDays]
+  );
+
+  const bounds = useMemo(() => getSchoolYearDateBounds(yearConfig), [yearConfig]);
+
   const rangeDates = useMemo(() => {
     if (!dateStr || !rangeEndDate) return [];
-    return getDatesInRange(dateStr, rangeEndDate, includeWeekendsInRange);
-  }, [dateStr, rangeEndDate, includeWeekendsInRange]);
+    return getDatesInRange(
+      dateStr,
+      rangeEndDate,
+      includeWeekendsInRange,
+      bounds.minDate,
+      bounds.maxDate,
+      skipNonStudentDays ? nonStudentDateSet : undefined
+    );
+  }, [
+    dateStr,
+    rangeEndDate,
+    includeWeekendsInRange,
+    bounds.minDate,
+    bounds.maxDate,
+    skipNonStudentDays,
+    nonStudentDateSet,
+  ]);
 
   const existingStandardIdSet = useMemo(
     () => new Set(standards.map((s) => s.id)),
@@ -163,6 +190,8 @@ export function DayEditorDrawer({
   );
 
   if (!dateStr || !calendar) return null;
+
+  const nonStudentInfo = yearConfig.nonStudentDays.find((d) => d.date === dateStr);
 
   const handleSelectTagMode = (mode: DayTagMode) => {
     setTagMode(mode);
@@ -218,8 +247,12 @@ export function DayEditorDrawer({
     setSaving(true);
     try {
       const finalTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
-      if (applyRangeOpen && rangeDates.length > 1) {
-        await onApplyRange(rangeDates, topic, notes, finalTag, activeSelectedIds);
+      if (applyRangeOpen && rangeDates.length > 0) {
+        if (rangeDates.length === 1) {
+          await onSaveSingleDay(rangeDates[0], topic, notes, finalTag, activeSelectedIds);
+        } else {
+          await onApplyRange(rangeDates, topic, notes, finalTag, activeSelectedIds);
+        }
       } else {
         await onSaveSingleDay(dateStr, topic, notes, finalTag, activeSelectedIds);
       }
@@ -263,25 +296,22 @@ export function DayEditorDrawer({
 
   return (
     <div className="no-print fixed inset-0 z-50 flex justify-end">
-      {/* Backdrop */}
       <div
         className="fixed inset-0 bg-slate-900/30 transition-opacity"
         onClick={onClose}
         aria-hidden="true"
       />
 
-      {/* Drawer Panel */}
       <aside
         role="dialog"
         aria-modal="true"
         aria-label={`Edit pacing for ${formatLongDate(dateStr)}`}
         className="relative z-10 w-full max-w-xl bg-white h-full border-l border-slate-200 flex flex-col shadow-xl"
       >
-        {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="text-xs font-medium text-slate-500 truncate">
-              {calendar.name}
+              {calendar.name} ({yearConfig.label})
             </div>
             <div className="flex items-center gap-2.5 flex-wrap mt-0.5">
               <h2 className="text-lg font-bold text-slate-900">
@@ -300,8 +330,23 @@ export function DayEditorDrawer({
           </button>
         </div>
 
-        {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+          {nonStudentInfo && (
+            <div className="p-3 rounded-lg bg-slate-100 border border-slate-300 flex items-start gap-2.5 text-xs text-slate-700">
+              <AlertCircle className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">District Non-Student Day:</span>{' '}
+                {nonStudentInfo.label} (
+                {nonStudentInfo.type === 'pd'
+                  ? 'PD Day'
+                  : nonStudentInfo.type === 'holiday'
+                  ? 'Holiday'
+                  : 'No School / Break'}
+                ). Multi-day pacing ranges skip this date automatically.
+              </div>
+            </div>
+          )}
+
           {/* Day Type / Assessment Indicator */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
@@ -309,7 +354,7 @@ export function DayEditorDrawer({
                 Day Type / Assessment Indicator
               </span>
               <span className="text-[11px] text-slate-400">
-                CFA = Common Formative Assessment · CA = Common Assessment
+                CFA = Common Formative · CA = Common Assessment
               </span>
             </div>
 
@@ -469,7 +514,7 @@ export function DayEditorDrawer({
                       id="range-end-date"
                       type="date"
                       min={dateStr}
-                      max="2027-06-30"
+                      max={bounds.maxDate}
                       value={rangeEndDate}
                       onChange={(e) => setRangeEndDate(e.target.value)}
                       className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-indigo-600"
@@ -477,23 +522,36 @@ export function DayEditorDrawer({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeWeekendsInRange}
-                      onChange={(e) => setIncludeWeekendsInRange(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    Include weekends
-                  </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={skipNonStudentDays}
+                        onChange={(e) => setSkipNonStudentDays(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      Skip PD / Holidays
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeWeekendsInRange}
+                        onChange={(e) => setIncludeWeekendsInRange(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      Include weekends
+                    </label>
+                  </div>
                   <span className="text-xs font-medium text-slate-700 tabular-nums">
-                    {rangeDates.length} {rangeDates.length === 1 ? 'day' : 'days'} selected (
-                    {formatShortDate(dateStr)}
-                    {rangeDates.length > 1
-                      ? ` – ${formatShortDate(rangeDates[rangeDates.length - 1])}`
+                    {rangeDates.length} {rangeDates.length === 1 ? 'day' : 'days'} selected
+                    {rangeDates.length > 0
+                      ? ` (${formatShortDate(rangeDates[0])}${
+                          rangeDates.length > 1
+                            ? ` – ${formatShortDate(rangeDates[rangeDates.length - 1])}`
+                            : ''
+                        })`
                       : ''}
-                    )
                   </span>
                 </div>
               </div>
@@ -588,14 +646,13 @@ export function DayEditorDrawer({
               {filteredStandards.length === 0 && (
                 <div className="p-6 text-center border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">
                   No matching standards found. Toggle &ldquo;Show unassigned&rdquo; or classify
-                  standards in the Standards Triage tab.
+                  standards in the Standards tab.
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        {/* Footer */}
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 space-y-3">
           {entry && (
             <div className="text-xs text-slate-500">
@@ -648,9 +705,9 @@ export function DayEditorDrawer({
               </button>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || (applyRangeOpen && rangeDates.length === 0)}
                 onClick={handleSave}
-                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {saving
                   ? 'Saving...'

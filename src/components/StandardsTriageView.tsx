@@ -231,7 +231,7 @@ export function StandardsTriageView({
         <div>
           <div className="flex items-center gap-3 flex-wrap">
             <h1 className="text-lg font-bold text-slate-900">
-              {calendar.name} — Standards Triage
+              {calendar.name} — Standards
             </h1>
             {syncState === 'saving' && (
               <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">

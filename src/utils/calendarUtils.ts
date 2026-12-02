@@ -1,4 +1,14 @@
-import type { NgssFilter, NgssModel, StandardDoc } from '../types/pacing';
+import type {
+  CalendarDoc,
+  EntryDoc,
+  NgssFilter,
+  NgssModel,
+  NonStudentDay,
+  QuarterRange,
+  SchoolYearConfigDoc,
+  SchoolYearQuarters,
+  StandardDoc,
+} from '../types/pacing';
 
 export interface SchoolMonth {
   key: string; // YYYY-MM
@@ -8,29 +18,126 @@ export interface SchoolMonth {
   monthIndex: number; // 0-indexed (7 = August)
 }
 
-export const SCHOOL_YEAR_MONTHS: SchoolMonth[] = [
-  { key: '2026-08', label: 'August 2026', shortLabel: 'Aug 2026', year: 2026, monthIndex: 7 },
-  { key: '2026-09', label: 'September 2026', shortLabel: 'Sep 2026', year: 2026, monthIndex: 8 },
-  { key: '2026-10', label: 'October 2026', shortLabel: 'Oct 2026', year: 2026, monthIndex: 9 },
-  { key: '2026-11', label: 'November 2026', shortLabel: 'Nov 2026', year: 2026, monthIndex: 10 },
-  { key: '2026-12', label: 'December 2026', shortLabel: 'Dec 2026', year: 2026, monthIndex: 11 },
-  { key: '2027-01', label: 'January 2027', shortLabel: 'Jan 2027', year: 2027, monthIndex: 0 },
-  { key: '2027-02', label: 'February 2027', shortLabel: 'Feb 2027', year: 2027, monthIndex: 1 },
-  { key: '2027-03', label: 'March 2027', shortLabel: 'Mar 2027', year: 2027, monthIndex: 2 },
-  { key: '2027-04', label: 'April 2027', shortLabel: 'Apr 2027', year: 2027, monthIndex: 3 },
-  { key: '2027-05', label: 'May 2027', shortLabel: 'May 2027', year: 2027, monthIndex: 4 },
-  { key: '2027-06', label: 'June 2027', shortLabel: 'Jun 2027', year: 2027, monthIndex: 5 },
-];
+export function buildSchoolYearMonths(
+  startMonth = '2026-08',
+  endMonth = '2027-06'
+): SchoolMonth[] {
+  const [sy, sm] = startMonth.split('-').map(Number);
+  const [ey, em] = endMonth.split('-').map(Number);
+  if (!sy || !sm || !ey || !em) {
+    return buildSchoolYearMonths('2026-08', '2027-06');
+  }
 
-export function getDefaultMonthKey(): string {
+  const months: SchoolMonth[] = [];
+  let y = sy;
+  let m = sm; // 1-12
+  let safety = 0;
+
+  while ((y < ey || (y === ey && m <= em)) && safety < 18) {
+    const d = new Date(y, m - 1, 1);
+    const key = `${y}-${String(m).padStart(2, '0')}`;
+    months.push({
+      key,
+      label: d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+      shortLabel: d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+      year: y,
+      monthIndex: m - 1,
+    });
+    m++;
+    if (m > 12) {
+      m = 1;
+      y++;
+    }
+    safety++;
+  }
+
+  return months.length > 0 ? months : buildSchoolYearMonths('2026-08', '2027-06');
+}
+
+export const SCHOOL_YEAR_MONTHS: SchoolMonth[] = buildSchoolYearMonths('2026-08', '2027-06');
+
+export function formatSchoolYearLabel(schoolYear: string): string {
+  return schoolYear.replace('-', '–');
+}
+
+export function getNextSchoolYear(schoolYear: string): string {
+  const [startStr, endStr] = schoolYear.split('-');
+  const start = Number(startStr);
+  const end = Number(endStr);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    return '2027-2028';
+  }
+  return `${start + 1}-${end + 1}`;
+}
+
+export function buildDefaultQuartersForYear(schoolYear: string): SchoolYearQuarters {
+  const [startStr, endStr] = schoolYear.split('-');
+  const startYear = Number(startStr) || 2026;
+  const endYear = Number(endStr) || startYear + 1;
+
+  return {
+    q1: { start: `${startYear}-08-17`, end: `${startYear}-10-16` },
+    q2: { start: `${startYear}-10-19`, end: `${startYear}-12-18` },
+    q3: { start: `${endYear}-01-05`, end: `${endYear}-03-19` },
+    q4: { start: `${endYear}-03-22`, end: `${endYear}-06-04` },
+  };
+}
+
+export function buildDefaultSchoolYearConfig(
+  schoolYear: string
+): Omit<SchoolYearConfigDoc, 'updatedBy' | 'updatedByUid' | 'updatedAt'> {
+  const [startStr, endStr] = schoolYear.split('-');
+  const startYear = Number(startStr) || 2026;
+  const endYear = Number(endStr) || startYear + 1;
+
+  return {
+    schoolYear,
+    label: formatSchoolYearLabel(schoolYear),
+    startMonth: `${startYear}-08`,
+    endMonth: `${endYear}-06`,
+    quarters: buildDefaultQuartersForYear(schoolYear),
+    nonStudentDays: [],
+  };
+}
+
+export type QuarterId = 'Q1' | 'Q2' | 'Q3' | 'Q4';
+export type SemesterId = 'S1' | 'S2';
+
+export function getQuarterForDate(
+  dateStr: string,
+  quarters: SchoolYearQuarters | undefined
+): QuarterId | null {
+  if (!quarters) return null;
+  const checks: { id: QuarterId; range: QuarterRange }[] = [
+    { id: 'Q1', range: quarters.q1 },
+    { id: 'Q2', range: quarters.q2 },
+    { id: 'Q3', range: quarters.q3 },
+    { id: 'Q4', range: quarters.q4 },
+  ];
+  for (const { id, range } of checks) {
+    if (range.start && range.end && dateStr >= range.start && dateStr <= range.end) {
+      return id;
+    }
+  }
+  return null;
+}
+
+export function getSemesterForQuarter(quarter: QuarterId | null): SemesterId | null {
+  if (quarter === 'Q1' || quarter === 'Q2') return 'S1';
+  if (quarter === 'Q3' || quarter === 'Q4') return 'S2';
+  return null;
+}
+
+export function getDefaultMonthKey(months: SchoolMonth[] = SCHOOL_YEAR_MONTHS): string {
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const currentKey = `${y}-${m}`;
-  const found = SCHOOL_YEAR_MONTHS.find((sm) => sm.key === currentKey);
+  const found = months.find((sm) => sm.key === currentKey);
   if (found) return found.key;
-  if (currentKey < '2026-08') return '2026-08';
-  return '2027-06';
+  if (months.length === 0) return '2026-08';
+  if (currentKey < months[0].key) return months[0].key;
+  return months[months.length - 1].key;
 }
 
 export function getTodayIso(): string {
@@ -39,6 +146,11 @@ export function getTodayIso(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getCourseKey(cal: Pick<CalendarDoc, 'id' | 'courseKey'>): string {
+  if (cal.courseKey) return cal.courseKey;
+  return cal.id.replace(/^\d{4}-\d{4}__/, '');
 }
 
 export interface CalendarCell {
@@ -97,7 +209,6 @@ export function buildMonthGrid(
     if (showWeekends) {
       weeks.push(week);
     } else {
-      // Only include weekday rows where at least 1 weekday belongs to this month
       if (week.some((c) => c.isCurrentMonth)) {
         weeks.push(week);
       }
@@ -127,10 +238,27 @@ export function formatShortDate(dateStr: string): string {
   });
 }
 
+export function getSchoolYearDateBounds(config: SchoolYearConfigDoc | undefined): {
+  minDate: string;
+  maxDate: string;
+} {
+  const startMonth = config?.startMonth || '2026-08';
+  const endMonth = config?.endMonth || '2027-06';
+  const [ey, em] = endMonth.split('-').map(Number);
+  const lastDay = ey && em ? new Date(ey, em, 0).getDate() : 30;
+  return {
+    minDate: `${startMonth}-01`,
+    maxDate: `${endMonth}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
 export function getDatesInRange(
   startDateStr: string,
   endDateStr: string,
-  includeWeekends: boolean
+  includeWeekends: boolean,
+  minDate = '2026-08-01',
+  maxDate = '2027-06-30',
+  skipDatesSet?: Set<string>
 ): string[] {
   const [sy, sm, sd] = startDateStr.split('-').map(Number);
   const [ey, em, ed] = endDateStr.split('-').map(Number);
@@ -141,7 +269,7 @@ export function getDatesInRange(
   const dates: string[] = [];
   const cursor = new Date(start);
   let safety = 0;
-  while (cursor <= end && safety < 60) {
+  while (cursor <= end && safety < 380) {
     const dow = cursor.getDay();
     const isWeekend = dow === 0 || dow === 6;
     if (includeWeekends || !isWeekend) {
@@ -149,7 +277,7 @@ export function getDatesInRange(
       const m = String(cursor.getMonth() + 1).padStart(2, '0');
       const d = String(cursor.getDate()).padStart(2, '0');
       const iso = `${y}-${m}-${d}`;
-      if (iso >= '2026-08-01' && iso <= '2027-06-30') {
+      if (iso >= minDate && iso <= maxDate && (!skipDatesSet || !skipDatesSet.has(iso))) {
         dates.push(iso);
       }
     }
@@ -157,6 +285,118 @@ export function getDatesInRange(
     safety++;
   }
   return dates;
+}
+
+export function getInstructionalDaysInWindow(
+  startDateStr: string,
+  endDateStr: string,
+  nonStudentDays: NonStudentDay[] = []
+): string[] {
+  const nonStudentSet = new Set(nonStudentDays.map((d) => d.date));
+  return getDatesInRange(
+    startDateStr,
+    endDateStr,
+    false,
+    startDateStr,
+    endDateStr,
+    nonStudentSet
+  );
+}
+
+export interface CopiedEntryPayload {
+  date: string;
+  topic: string;
+  notes: string;
+  dayTag: string;
+  standardIds: string[];
+}
+
+/**
+ * Maps entries from a source school year onto consecutive instructional days
+ * in a target school year, preserving multi-day lesson sequences and skipping
+ * target weekends, holidays, breaks, and PD days.
+ */
+export function buildInstructionalCopyPlan(
+  sourceEntries: EntryDoc[],
+  sourceConfig: Pick<SchoolYearConfigDoc, 'startMonth' | 'endMonth' | 'quarters' | 'nonStudentDays'>,
+  targetConfig: Pick<SchoolYearConfigDoc, 'startMonth' | 'endMonth' | 'quarters' | 'nonStudentDays'>,
+  standardIdMap: Map<string, string>,
+  overrideTargetStartDate?: string
+): CopiedEntryPayload[] {
+  const nonEmptyEntries = [...sourceEntries]
+    .filter((e) => e.topic || e.notes || e.dayTag || e.standardIds.length > 0)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (nonEmptyEntries.length === 0) return [];
+
+  const sourceNonStudentSet = new Set(sourceConfig.nonStudentDays.map((d) => d.date));
+  const targetNonStudentSet = new Set(targetConfig.nonStudentDays.map((d) => d.date));
+
+  const sourceStart = sourceConfig.quarters.q1.start || `${sourceConfig.startMonth}-01`;
+  const sourceEnd = sourceConfig.quarters.q4.end || `${sourceConfig.endMonth}-30`;
+  const targetStart =
+    overrideTargetStartDate || targetConfig.quarters.q1.start || `${targetConfig.startMonth}-01`;
+  const targetEnd = targetConfig.quarters.q4.end || `${targetConfig.endMonth}-30`;
+
+  const sourceInstDays = getDatesInRange(
+    sourceStart,
+    sourceEnd,
+    false,
+    `${sourceConfig.startMonth}-01`,
+    `${sourceConfig.endMonth}-31`,
+    sourceNonStudentSet
+  );
+  const targetInstDays = getDatesInRange(
+    targetStart,
+    targetEnd,
+    false,
+    `${targetConfig.startMonth}-01`,
+    `${targetConfig.endMonth}-31`,
+    targetNonStudentSet
+  );
+
+  if (targetInstDays.length === 0) return [];
+
+  const sourceIndexByDate = new Map<string, number>();
+  sourceInstDays.forEach((d, idx) => sourceIndexByDate.set(d, idx));
+
+  const results: CopiedEntryPayload[] = [];
+  let nextAvailableTargetIdx = 0;
+
+  for (const entry of nonEmptyEntries) {
+    let sourceIdx = sourceIndexByDate.get(entry.date);
+    if (sourceIdx === undefined) {
+      const nextIdx = sourceInstDays.findIndex((d) => d >= entry.date);
+      sourceIdx = nextIdx >= 0 ? nextIdx : sourceInstDays.length - 1;
+      if (sourceIdx < 0) sourceIdx = 0;
+    }
+
+    const mappedIdx = Math.max(nextAvailableTargetIdx, sourceIdx);
+    if (mappedIdx >= targetInstDays.length) {
+      break;
+    }
+
+    const targetDate = targetInstDays[mappedIdx];
+    nextAvailableTargetIdx = mappedIdx + 1;
+
+    const mappedStandardIds = Array.from(
+      new Set(
+        entry.standardIds
+          .map((oldId) => standardIdMap.get(oldId))
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    results.push({
+      date: targetDate,
+      topic: entry.topic || '',
+      notes: entry.notes || '',
+      dayTag: entry.dayTag || '',
+      standardIds: mappedStandardIds,
+    });
+  }
+
+  return results;
 }
 
 export function matchesNgssFilter(
@@ -258,7 +498,6 @@ export function parseStandardsImport(rawText: string): {
     return { rows: [], error: 'Paste JSON or CSV data, or upload a file.' };
   }
 
-  // Try JSON first if it starts with [ or {
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed);
@@ -290,7 +529,6 @@ export function parseStandardsImport(rawText: string): {
     }
   }
 
-  // CSV parsing
   const csvRows = parseCsvLines(trimmed);
   if (csvRows.length === 0) {
     return { rows: [], error: 'No rows found in CSV input.' };

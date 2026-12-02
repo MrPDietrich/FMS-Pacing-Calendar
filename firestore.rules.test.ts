@@ -1,6 +1,6 @@
 /**
- * Payload-First Security TDD Test Suite for Pacing Calendar 2026-2027.
- * Verifies the "Dirty Dozen" adversarial payloads against firestore.rules.
+ * Payload-First Security TDD Test Suite for Pacing Calendar (Multi-Year).
+ * Verifies the adversarial payloads against firestore.rules.
  * Run with Firebase Emulator Suite (`@firebase/rules-unit-testing`) when available.
  */
 export const DIRTY_DOZEN_TEST_CASES = [
@@ -19,11 +19,19 @@ export const DIRTY_DOZEN_TEST_CASES = [
     expected: 'PERMISSION_DENIED',
   },
   {
-    name: '3. Non-admin self-escalation to /admins/{uid}',
+    name: '3a. Non-admin self-escalation to /admins/{uid}',
     auth: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', email_verified: true },
     collection: 'admins',
     docId: 'teacher-1',
     payload: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', grantedBy: 'self', createdAt: 'SERVER_TIMESTAMP' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '3b. Non-admin self-escalation to /adminEmails/{email}',
+    auth: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', email_verified: true },
+    collection: 'adminEmails',
+    docId: 'teacher@gonzales.k12.ca.us',
+    payload: { email: 'teacher@gonzales.k12.ca.us', grantedBy: 'self', createdAt: 'SERVER_TIMESTAMP' },
     expected: 'PERMISSION_DENIED',
   },
   {
@@ -104,7 +112,7 @@ export const DIRTY_DOZEN_TEST_CASES = [
     expected: 'PERMISSION_DENIED',
   },
   {
-    name: '12. Unscoped list query without schoolYear == 2026-2027',
+    name: '12. Unscoped list query without schoolYear constraint',
     auth: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', email_verified: true },
     collection: 'entries',
     query: 'collection(db, "entries")',
@@ -115,6 +123,22 @@ export const DIRTY_DOZEN_TEST_CASES = [
     auth: { uid: 'outsider-1', email: 'teacher@gmail.com', email_verified: true },
     collection: 'calendars',
     docId: '6th-grade-math',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '14. Non-admin modifying district Q1-Q4 or PD/holiday dates',
+    auth: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', email_verified: true },
+    collection: 'schoolYears',
+    docId: '2026-2027',
+    payload: { label: 'Hacked Dates' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '15. Staff profile impersonation for another UID',
+    auth: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', email_verified: true },
+    collection: 'staffProfiles',
+    docId: 'other-teacher-uid',
+    payload: { uid: 'other-teacher-uid', email: 'teacher@gonzales.k12.ca.us', displayName: 'Spoof', lastSeenAt: 'SERVER_TIMESTAMP' },
     expected: 'PERMISSION_DENIED',
   },
 ];

@@ -6,9 +6,13 @@ import {
   type CalendarDoc,
   type ViewTab,
 } from '../types/pacing';
+import { formatSchoolYearLabel } from '../utils/calendarUtils';
 
 interface HeaderBarProps {
   user: User;
+  activeSchoolYear: string;
+  availableSchoolYears: string[];
+  onChangeSchoolYear: (year: string) => void;
   calendars: CalendarDoc[];
   selectedCalendarId: string | null;
   onSelectCalendar: (id: string | null, targetTab?: ViewTab) => void;
@@ -19,6 +23,9 @@ interface HeaderBarProps {
 
 export function HeaderBar({
   user,
+  activeSchoolYear,
+  availableSchoolYears,
+  onChangeSchoolYear,
   calendars,
   selectedCalendarId,
   onSelectCalendar,
@@ -52,22 +59,36 @@ export function HeaderBar({
 
   const courseTabs: { id: ViewTab; label: string }[] = [
     { id: 'calendar', label: 'Calendar' },
-    { id: 'triage', label: 'Standards Triage' },
-    { id: 'coverage', label: 'Coverage Summary' },
+    { id: 'triage', label: 'Standards' },
+    { id: 'overview', label: 'Year Overview' },
+    { id: 'coverage', label: 'Coverage' },
   ];
 
   return (
     <header className="no-print sticky top-0 z-30 bg-white border-b border-slate-200">
-      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-        {/* Left: Brand Title + Course Switcher */}
-        <div className="flex items-center gap-4 min-w-0">
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+        {/* Left: Brand Title + Year Selector + Course Switcher */}
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => onSelectTab('home')}
-            className="text-left text-base sm:text-lg font-bold tracking-tight text-slate-900 hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="text-left text-sm sm:text-base font-bold tracking-tight text-slate-900 hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            2026–2027 Pacing Calendar
+            Pacing Calendar
           </button>
+
+          <select
+            aria-label="Select school year"
+            value={activeSchoolYear}
+            onChange={(e) => onChangeSchoolYear(e.target.value)}
+            className="px-2 py-1 text-xs font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer shrink-0"
+          >
+            {availableSchoolYears.map((y) => (
+              <option key={y} value={y}>
+                {formatSchoolYearLabel(y)}
+              </option>
+            ))}
+          </select>
 
           <div className="relative" ref={dropdownRef}>
             <button
@@ -75,7 +96,7 @@ export function HeaderBar({
               onClick={() => setSwitcherOpen((prev) => !prev)}
               aria-expanded={switcherOpen}
               aria-haspopup="listbox"
-              className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-slate-900 bg-slate-100 hover:bg-slate-200/75 border border-slate-200 rounded-lg transition-colors cursor-pointer max-w-[240px] sm:max-w-[300px]"
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-slate-900 bg-slate-100 hover:bg-slate-200/75 border border-slate-200 rounded-lg transition-colors cursor-pointer max-w-[190px] sm:max-w-[260px]"
             >
               <span className="truncate">
                 {selectedCalendar ? selectedCalendar.name : 'Select a Course...'}
@@ -104,7 +125,7 @@ export function HeaderBar({
                     className="w-full text-left px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg flex items-center gap-2 cursor-pointer"
                   >
                     <LayoutGrid className="w-3.5 h-3.5" />
-                    All Departments Overview
+                    All Departments Directory
                   </button>
                 </div>
 
@@ -130,7 +151,9 @@ export function HeaderBar({
                                 onClick={() => {
                                   onSelectCalendar(
                                     cal.id,
-                                    activeTab === 'home' || activeTab === 'settings'
+                                    activeTab === 'home' ||
+                                      activeTab === 'settings' ||
+                                      activeTab === 'compare'
                                       ? 'calendar'
                                       : activeTab
                                   );
@@ -168,11 +191,11 @@ export function HeaderBar({
         </div>
 
         {/* Center: View Tabs */}
-        <nav className="hidden md:flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+        <nav className="hidden xl:flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
           <button
             type="button"
             onClick={() => onSelectTab('home')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'home'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -191,7 +214,7 @@ export function HeaderBar({
                 disabled={disabled}
                 title={disabled ? 'Select a course first' : tab.label}
                 onClick={() => onSelectTab(tab.id)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   disabled
                     ? 'text-slate-400 cursor-not-allowed'
                     : active
@@ -203,14 +226,26 @@ export function HeaderBar({
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => onSelectTab('compare')}
+            className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'compare'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Compare Years
+          </button>
         </nav>
 
         {/* Right: Settings + Staff Profile / Sign Out */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => onSelectTab('settings')}
-            aria-label="Settings and Add Calendar"
+            aria-label="Settings and School Year Management"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'settings'
                 ? 'bg-slate-900 text-white border-slate-900'
@@ -224,7 +259,7 @@ export function HeaderBar({
           <div className="h-5 w-px bg-slate-200 hidden sm:block" />
 
           <div className="hidden lg:flex items-center gap-2 text-right">
-            <span className="text-xs font-medium text-slate-700 max-w-[160px] truncate">
+            <span className="text-xs font-medium text-slate-700 max-w-[140px] truncate">
               {user.displayName || user.email}
             </span>
           </div>
@@ -242,7 +277,7 @@ export function HeaderBar({
       </div>
 
       {/* Tablet/Mobile secondary tab strip */}
-      <div className="md:hidden border-t border-slate-100 px-4 py-1.5 flex items-center gap-1 overflow-x-auto bg-slate-50/70">
+      <div className="xl:hidden border-t border-slate-100 px-4 py-1.5 flex items-center gap-1 overflow-x-auto bg-slate-50/70">
         <button
           type="button"
           onClick={() => onSelectTab('home')}
@@ -275,6 +310,17 @@ export function HeaderBar({
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => onSelectTab('compare')}
+          className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'compare'
+              ? 'bg-white text-slate-900 border border-slate-200'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Compare Years
+        </button>
       </div>
     </header>
   );

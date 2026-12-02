@@ -4,15 +4,21 @@ import type {
   CalendarDoc,
   EntryDoc,
   NgssFilter,
+  SchoolYearConfigDoc,
   StandardDoc,
   StandardType,
 } from '../types/pacing';
-import { formatShortDate, matchesNgssFilter } from '../utils/calendarUtils';
+import {
+  buildSchoolYearMonths,
+  formatShortDate,
+  matchesNgssFilter,
+} from '../utils/calendarUtils';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
 
 interface CoverageSummaryViewProps {
   calendar: CalendarDoc | undefined;
+  yearConfig: SchoolYearConfigDoc;
   standards: StandardDoc[];
   entries: EntryDoc[];
   ngssFilter: NgssFilter;
@@ -40,12 +46,18 @@ const SECTIONS: { type: Exclude<StandardType, 'unassigned'>; title: string; subt
 
 export function CoverageSummaryView({
   calendar,
+  yearConfig,
   standards,
   entries,
   ngssFilter,
   onChangeNgssFilter,
   onJumpToDate,
 }: CoverageSummaryViewProps) {
+  const months = useMemo(
+    () => buildSchoolYearMonths(yearConfig.startMonth, yearConfig.endMonth),
+    [yearConfig.startMonth, yearConfig.endMonth]
+  );
+
   const courseStandards = useMemo(() => {
     if (!calendar) return [];
     return standards.filter(
@@ -86,6 +98,11 @@ export function CoverageSummaryView({
       ? Math.round((essentialCoveredCount / essentialStandards.length) * 100)
       : 0;
 
+  const spanText =
+    months.length > 0
+      ? `${months[0].label} – ${months[months.length - 1].label}`
+      : yearConfig.label;
+
   return (
     <div className="space-y-5">
       {/* Header & Summary Strip */}
@@ -93,10 +110,10 @@ export function CoverageSummaryView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 className="text-lg font-bold text-slate-900">
-              {calendar.name} — 2026–2027 Coverage Summary
+              {calendar.name} — {yearConfig.label} Coverage Summary
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tracks total instructional days tagged across August 2026 – June 2027.
+              Tracks total instructional days tagged across {spanText}.
             </p>
           </div>
           {calendar.isScience && (
@@ -188,7 +205,7 @@ export function CoverageSummaryView({
             {items.length === 0 ? (
               <div className="p-6 text-xs text-slate-500 text-center">
                 No standards classified as {sec.title.toLowerCase()} yet. Classify them in the
-                Standards Triage tab.
+                Standards tab.
               </div>
             ) : (
               <div className="divide-y divide-slate-100">

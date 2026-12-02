@@ -1,31 +1,50 @@
+import type { User } from 'firebase/auth';
 import {
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  ExternalLink,
+  FileSpreadsheet,
   FileText,
   Loader2,
   Plus,
   Printer,
+  Table2,
+  X,
 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type CalendarDoc,
   type EntryDoc,
   type NgssFilter,
+  type NonStudentDay,
+  type SchoolYearConfigDoc,
   type StandardDoc,
   type SyncState,
 } from '../types/pacing';
 import {
   buildMonthGrid,
+  buildSchoolYearMonths,
+  formatSchoolYearLabel,
+  getQuarterForDate,
   getTodayIso,
   matchesNgssFilter,
-  SCHOOL_YEAR_MONTHS,
 } from '../utils/calendarUtils';
+import {
+  exportCalendarToGoogleSheets,
+  exportCalendarToXlsx,
+} from '../utils/exportUtils';
 import { DayTagBadge, getDayTagTheme } from './DayTagBadge';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
 
 interface CalendarViewProps {
+  user: User;
   calendar: CalendarDoc | undefined;
+  yearConfig: SchoolYearConfigDoc;
+  availableSchoolYears: string[];
   entries: EntryDoc[];
   standards: StandardDoc[];
   monthKey: string;
@@ -36,10 +55,42 @@ interface CalendarViewProps {
   onChangeNgssFilter: (next: NgssFilter) => void;
   syncState: SyncState;
   onSelectDate: (dateStr: string) => void;
+  onCopyCoursePacing: (
+    sourceSchoolYear: string,
+    targetStartDate: string
+  ) => Promise<number>;
+}
+
+function getNonStudentCellStyle(ns: NonStudentDay) {
+  if (ns.type === 'pd') {
+    return {
+      cell: 'bg-slate-100/95 hover:bg-slate-200/70',
+      stripe: 'bg-slate-500',
+      badge: 'bg-slate-700 text-white',
+      short: 'PD Day',
+    };
+  }
+  if (ns.type === 'holiday') {
+    return {
+      cell: 'bg-rose-50/60 hover:bg-rose-100/60',
+      stripe: 'bg-rose-400',
+      badge: 'bg-rose-700 text-white',
+      short: 'Holiday',
+    };
+  }
+  return {
+    cell: 'bg-slate-100/80 hover:bg-slate-200/70',
+    stripe: 'bg-slate-400',
+    badge: 'bg-slate-600 text-white',
+    short: 'No School',
+  };
 }
 
 export function CalendarView({
+  user,
   calendar,
+  yearConfig,
+  availableSchoolYears,
   entries,
   standards,
   monthKey,
@@ -50,10 +101,52 @@ export function CalendarView({
   onChangeNgssFilter,
   syncState,
   onSelectDate,
+  onCopyCoursePacing,
 }: CalendarViewProps) {
-  const monthIdx = SCHOOL_YEAR_MONTHS.findIndex((m) => m.key === monthKey);
-  const currentMonth = SCHOOL_YEAR_MONTHS[monthIdx >= 0 ? monthIdx : 0];
+  const months = useMemo(
+    () => buildSchoolYearMonths(yearConfig.startMonth, yearConfig.endMonth),
+    [yearConfig.startMonth, yearConfig.endMonth]
+  );
+
+  const monthIdx = months.findIndex((m) => m.key === monthKey);
+  const currentMonth = months[monthIdx >= 0 ? monthIdx : 0];
   const todayIso = getTodayIso();
+
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportedSheetResult, setExportedSheetResult] = useState<{
+    title: string;
+    url: string;
+  } | null>(null);
+  const exportRef = useRef<HTMLDivElement>(null);
+
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const otherYears = useMemo(
+    () => availableSchoolYears.filter((y) => y !== yearConfig.schoolYear),
+    [availableSchoolYears, yearConfig.schoolYear]
+  );
+  const [copySourceYear, setCopySourceYear] = useState(() => otherYears[0] || '');
+  const [copyStartDate, setCopyStartDate] = useState(yearConfig.quarters.q1.start);
+  const [copyingPacing, setCopyingPacing] = useState(false);
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCopyStartDate(yearConfig.quarters.q1.start);
+    if (!otherYears.includes(copySourceYear)) {
+      setCopySourceYear(otherYears[0] || '');
+    }
+  }, [yearConfig.schoolYear, yearConfig.quarters.q1.start, otherYears, copySourceYear]);
+
+  useEffect(() => {
+    function handleOutside(e: MouseEvent) {
+      if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
 
   const weeks = buildMonthGrid(currentMonth.year, currentMonth.monthIndex, showWeekends);
   const dayHeaders = showWeekends
@@ -67,6 +160,8 @@ export function CalendarView({
     }
   }
 
+  const courseHasZeroEntries = entryMap.size === 0;
+
   const standardMap = new Map<string, StandardDoc>();
   for (const s of standards) {
     if (calendar && s.calendarId === calendar.id) {
@@ -74,8 +169,84 @@ export function CalendarView({
     }
   }
 
+  const nonStudentMap = useMemo(() => {
+    const map = new Map<string, NonStudentDay>();
+    for (const ns of yearConfig.nonStudentDays) {
+      map.set(ns.date, ns);
+    }
+    return map;
+  }, [yearConfig.nonStudentDays]);
+
+  const monthQuarters = useMemo(() => {
+    const qs = new Set<string>();
+    for (const week of weeks) {
+      for (const cell of week) {
+        if (!cell.isCurrentMonth) continue;
+        const q = getQuarterForDate(cell.dateStr, yearConfig.quarters);
+        if (q) qs.add(q);
+      }
+    }
+    return Array.from(qs);
+  }, [weeks, yearConfig.quarters]);
+
   const canPrev = monthIdx > 0;
-  const canNext = monthIdx < SCHOOL_YEAR_MONTHS.length - 1;
+  const canNext = monthIdx < months.length - 1;
+
+  const handleRunExport = async (
+    kind: 'xlsx' | 'sheets',
+    scope: 'month' | 'year'
+  ) => {
+    if (!calendar) return;
+    setExportMenuOpen(false);
+    setExportError(null);
+    setExportedSheetResult(null);
+    setExporting(`${kind}-${scope}`);
+    try {
+      const ctx = {
+        calendar,
+        yearConfig,
+        entries,
+        standards,
+        ngssFilter,
+        showWeekends,
+        scope,
+        activeMonthKey: currentMonth.key,
+      };
+      if (kind === 'xlsx') {
+        await exportCalendarToXlsx(ctx);
+      } else {
+        const res = await exportCalendarToGoogleSheets(user, ctx);
+        setExportedSheetResult({ title: res.title, url: res.spreadsheetUrl });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Export failed.';
+      setExportError(
+        kind === 'sheets'
+          ? `${msg} Tip: You can always use "Download .xlsx" and open it in Google Sheets.`
+          : msg
+      );
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleConfirmCopyPacing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!copySourceYear) return;
+    setCopyingPacing(true);
+    setCopyNotice(null);
+    try {
+      const count = await onCopyCoursePacing(copySourceYear, copyStartDate);
+      setCopyModalOpen(false);
+      setCopyNotice(
+        count > 0
+          ? `Copied ${count} instructional ${count === 1 ? 'day' : 'days'} from ${formatSchoolYearLabel(copySourceYear)}, skipping weekends and district non-student days.`
+          : `No paced entries were found for this course in ${formatSchoolYearLabel(copySourceYear)}.`
+      );
+    } finally {
+      setCopyingPacing(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -87,7 +258,7 @@ export function CalendarView({
               {calendar?.name || 'Course'} — {currentMonth.label}
             </h1>
             <p className="text-xs text-slate-600 mt-0.5">
-              2026–2027 Middle School Pacing Calendar · {calendar?.category}
+              {yearConfig.label} Middle School Pacing Calendar · {calendar?.category}
             </p>
           </div>
           <div className="flex items-center gap-3 text-[11px] text-slate-700">
@@ -104,14 +275,88 @@ export function CalendarView({
         </div>
       </div>
 
+      {/* Empty New-Year Course Copy Banner */}
+      {courseHasZeroEntries && otherYears.length > 0 && (
+        <div className="no-print bg-indigo-50/80 border border-indigo-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-indigo-950">
+            <span className="font-semibold">Starting {yearConfig.label} for {calendar?.name}?</span>{' '}
+            You can keep a clean slate or copy last year&apos;s pacing sequence mapped automatically
+            onto {yearConfig.label} student days.
+          </div>
+          <button
+            type="button"
+            onClick={() => setCopyModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer shrink-0"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            Copy Pacing from Prior Year
+          </button>
+        </div>
+      )}
+
+      {copyNotice && (
+        <div className="no-print bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-emerald-900">
+          <span>{copyNotice}</span>
+          <button
+            type="button"
+            onClick={() => setCopyNotice(null)}
+            className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {exportedSheetResult && (
+        <div className="no-print bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-900">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              Created Google Sheet: <strong>{exportedSheetResult.title}</strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <a
+              href={exportedSheetResult.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800"
+            >
+              Open in Google Sheets
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={() => setExportedSheetResult(null)}
+              className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {exportError && (
+        <div className="no-print bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-red-800">
+          <span>{exportError}</span>
+          <button
+            type="button"
+            onClick={() => setExportError(null)}
+            className="text-red-700 hover:text-red-950 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Workspace Toolbar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
-        {/* Left: Month Selector */}
-        <div className="flex items-center gap-2">
+        {/* Left: Month Selector + Quarter indicator */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={!canPrev}
-            onClick={() => canPrev && onChangeMonth(SCHOOL_YEAR_MONTHS[monthIdx - 1].key)}
+            onClick={() => canPrev && onChangeMonth(months[monthIdx - 1].key)}
             aria-label="Previous month"
             className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
@@ -124,7 +369,7 @@ export function CalendarView({
             onChange={(e) => onChangeMonth(e.target.value)}
             className="px-3 py-1.5 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer"
           >
-            {SCHOOL_YEAR_MONTHS.map((m) => (
+            {months.map((m) => (
               <option key={m.key} value={m.key}>
                 {m.label}
               </option>
@@ -134,40 +379,46 @@ export function CalendarView({
           <button
             type="button"
             disabled={!canNext}
-            onClick={() => canNext && onChangeMonth(SCHOOL_YEAR_MONTHS[monthIdx + 1].key)}
+            onClick={() => canNext && onChangeMonth(months[monthIdx + 1].key)}
             aria-label="Next month"
             className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
 
+          {monthQuarters.length > 0 && (
+            <span className="px-2 py-1 text-[11px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md">
+              {monthQuarters.join(' / ')}
+            </span>
+          )}
+
           {calendar?.isScience && (
-            <div className="ml-2">
+            <div className="ml-1">
               <NgssToggle value={ngssFilter} onChange={onChangeNgssFilter} />
             </div>
           )}
         </div>
 
-        {/* Right: Legend, Sync, Weekends, Print */}
-        <div className="flex flex-wrap items-center gap-3">
+        {/* Right: Legend, Sync, Weekends, Export, Print */}
+        <div className="flex flex-wrap items-center gap-2.5">
           {/* Compact Standard Badge Key */}
-          <div className="hidden xl:flex items-center gap-2.5 text-xs text-slate-600 pr-2 border-r border-slate-200">
-            <span className="inline-flex items-center gap-1.5">
+          <div className="hidden 2xl:flex items-center gap-2 text-xs text-slate-600 pr-2 border-r border-slate-200">
+            <span className="inline-flex items-center gap-1">
               <StandardCodePill code="ESS" type="essential" />
               <span>Essential</span>
             </span>
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1">
               <StandardCodePill code="SUP" type="supporting" />
               <span>Supporting</span>
             </span>
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1">
               <StandardCodePill code="PRE" type="prerequisite" />
-              <span>Prerequisite</span>
+              <span>Prereq</span>
             </span>
           </div>
 
           {/* Sync Status */}
-          <div className="w-20 flex justify-end">
+          <div className="w-16 flex justify-end">
             {syncState === 'saving' && (
               <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -182,15 +433,78 @@ export function CalendarView({
             )}
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none whitespace-nowrap">
+          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none whitespace-nowrap">
             <input
               type="checkbox"
               checked={showWeekends}
               onChange={onToggleWeekends}
               className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
             />
-            Show weekends
+            Weekends
           </label>
+
+          {/* Export Sheets / XLSX Menu */}
+          <div className="relative" ref={exportRef}>
+            <button
+              type="button"
+              disabled={Boolean(exporting)}
+              onClick={() => setExportMenuOpen((p) => !p)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              {exporting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+              )}
+              {exporting ? 'Exporting...' : 'Export Sheets / Excel'}
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+
+            {exportMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-72 bg-white border border-slate-200 rounded-xl shadow-lg z-40 p-1.5 space-y-1">
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
+                  Google Sheets (in your Drive)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleRunExport('sheets', 'month')}
+                  className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-800 hover:bg-indigo-50 hover:text-indigo-800 rounded-lg flex items-center gap-2 cursor-pointer"
+                >
+                  <Table2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span>Google Sheet — {currentMonth.shortLabel} only</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRunExport('sheets', 'year')}
+                  className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-800 hover:bg-indigo-50 hover:text-indigo-800 rounded-lg flex items-center gap-2 cursor-pointer"
+                >
+                  <Table2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span>Google Sheet — Full Year + Overview</span>
+                </button>
+
+                <div className="my-1 border-t border-slate-100" />
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
+                  Excel / Open in Google Sheets (.xlsx)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleRunExport('xlsx', 'month')}
+                  className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  <span>Download .xlsx — {currentMonth.shortLabel} only</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRunExport('xlsx', 'year')}
+                  className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  <span>Download .xlsx — Full Year + Overview</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -198,7 +512,7 @@ export function CalendarView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            Print / Export Month
+            Print
           </button>
         </div>
       </div>
@@ -230,6 +544,8 @@ export function CalendarView({
             >
               {week.map((cell) => {
                 const entry = entryMap.get(cell.dateStr);
+                const nonStudent = nonStudentMap.get(cell.dateStr);
+                const nsStyle = nonStudent ? getNonStudentCellStyle(nonStudent) : null;
                 const isToday = cell.dateStr === todayIso;
                 const dayTheme = getDayTagTheme(entry?.dayTag);
                 const taggedStandards = (entry?.standardIds || [])
@@ -245,13 +561,21 @@ export function CalendarView({
                     )
                   );
 
-                const cellSurfaceClasses = dayTheme
+                const cellSurfaceClasses = nsStyle
+                  ? nsStyle.cell
+                  : dayTheme
                   ? dayTheme.cellClasses
                   : cell.isCurrentMonth
                   ? cell.isWeekend
                     ? 'bg-slate-50/60 hover:bg-slate-100/70'
                     : 'bg-white hover:bg-slate-50/90'
                   : 'bg-slate-50/90 text-slate-400 hover:bg-slate-100/70';
+
+                const topStripe = nsStyle
+                  ? nsStyle.stripe
+                  : dayTheme
+                  ? dayTheme.stripeColorClass
+                  : null;
 
                 return (
                   <button
@@ -262,10 +586,10 @@ export function CalendarView({
                       !cell.isCurrentMonth ? 'opacity-80' : ''
                     }`}
                   >
-                    {dayTheme && (
+                    {topStripe && (
                       <span
                         aria-hidden="true"
-                        className={`absolute top-0 left-0 right-0 h-1 ${dayTheme.stripeColorClass}`}
+                        className={`absolute top-0 left-0 right-0 h-1 ${topStripe}`}
                       />
                     )}
 
@@ -284,7 +608,14 @@ export function CalendarView({
                           {cell.dayNumber}
                         </span>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 flex-wrap justify-end">
+                          {nsStyle && (
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap ${nsStyle.badge}`}
+                            >
+                              {nsStyle.short}
+                            </span>
+                          )}
                           {entry?.dayTag && <DayTagBadge tag={entry.dayTag} />}
                           {entry?.notes && (
                             <span title="Has lesson notes" className="text-slate-500">
@@ -296,6 +627,12 @@ export function CalendarView({
                           </span>
                         </div>
                       </div>
+
+                      {nonStudent && (
+                        <p className="text-[11px] font-semibold text-slate-600 leading-snug">
+                          {nonStudent.label}
+                        </p>
+                      )}
 
                       {/* Lesson Topic */}
                       {entry?.topic && (
@@ -323,7 +660,7 @@ export function CalendarView({
                     {entry?.updatedBy && (
                       <div
                         className={`mt-2 pt-1 text-[10px] truncate w-full ${
-                          dayTheme ? 'text-slate-600' : 'text-slate-400'
+                          dayTheme || nsStyle ? 'text-slate-600' : 'text-slate-400'
                         }`}
                       >
                         {entry.updatedBy.split('(')[0].trim()}
@@ -336,6 +673,89 @@ export function CalendarView({
           ))}
         </div>
       </div>
+
+      {/* Copy Pacing Modal */}
+      {copyModalOpen && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => !copyingPacing && setCopyModalOpen(false)}
+          />
+          <form
+            onSubmit={handleConfirmCopyPacing}
+            className="relative z-10 w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Copy Pacing from Prior Year
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Transfers your lesson blocks and tagged standards sequentially onto{' '}
+                  {yearConfig.label} student days, skipping weekends and marked holidays/PD days.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCopyModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Copy From School Year
+                </label>
+                <select
+                  value={copySourceYear}
+                  onChange={(e) => setCopySourceYear(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
+                >
+                  {otherYears.map((y) => (
+                    <option key={y} value={y}>
+                      {formatSchoolYearLabel(y)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  First Student Day in {yearConfig.label}
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={copyStartDate}
+                  onChange={(e) => setCopyStartDate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={copyingPacing}
+                onClick={() => setCopyModalOpen(false)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={copyingPacing || !copySourceYear}
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+              >
+                {copyingPacing ? 'Copying...' : 'Copy Pacing Plan'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

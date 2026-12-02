@@ -1,5 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  reauthenticateWithPopup,
+  signInWithPopup,
+  type User,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { ALLOWED_DOMAIN } from '../config/authConfig';
@@ -13,6 +19,42 @@ googleProvider.setCustomParameters({
   prompt: 'select_account',
   ...(ALLOWED_DOMAIN ? { hd: ALLOWED_DOMAIN } : {}),
 });
+
+export const SHEETS_SCOPES = ['https://www.googleapis.com/auth/spreadsheets'] as const;
+
+// In-memory only OAuth access token for Google Sheets API calls.
+let cachedSheetsAccessToken: string | null = null;
+
+export function clearCachedSheetsAccessToken(): void {
+  cachedSheetsAccessToken = null;
+}
+
+export async function requestSheetsAccessToken(user: User): Promise<string> {
+  if (cachedSheetsAccessToken) {
+    return cachedSheetsAccessToken;
+  }
+
+  const sheetsProvider = new GoogleAuthProvider();
+  for (const scope of SHEETS_SCOPES) {
+    sheetsProvider.addScope(scope);
+  }
+  sheetsProvider.setCustomParameters({
+    ...(user.email ? { login_hint: user.email } : {}),
+    ...(ALLOWED_DOMAIN ? { hd: ALLOWED_DOMAIN } : {}),
+  });
+
+  const result = user
+    ? await reauthenticateWithPopup(user, sheetsProvider)
+    : await signInWithPopup(auth, sheetsProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+
+  if (!credential?.accessToken) {
+    throw new Error('Could not obtain Google Sheets access token. Please try again.');
+  }
+
+  cachedSheetsAccessToken = credential.accessToken;
+  return cachedSheetsAccessToken;
+}
 
 export enum OperationType {
   CREATE = 'create',

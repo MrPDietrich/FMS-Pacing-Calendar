@@ -1,20 +1,24 @@
-import { ChevronRight, Search, Settings } from 'lucide-react';
+import { ArrowLeftRight, CalendarDays, ChevronRight, Search, Settings } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   CALENDAR_CATEGORIES,
   type CalendarCategory,
   type CalendarDoc,
   type EntryDoc,
+  type SchoolYearConfigDoc,
   type StandardDoc,
   type ViewTab,
 } from '../types/pacing';
+import { formatShortDate } from '../utils/calendarUtils';
 
 interface LandingDirectoryViewProps {
+  yearConfig: SchoolYearConfigDoc;
   calendars: CalendarDoc[];
   standards: StandardDoc[];
   entries: EntryDoc[];
   onSelectCourse: (calendarId: string, targetTab?: ViewTab) => void;
   onOpenSettings: () => void;
+  onOpenCompare: () => void;
 }
 
 interface DepartmentTheme {
@@ -92,11 +96,13 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
 };
 
 export function LandingDirectoryView({
+  yearConfig,
   calendars,
   standards,
   entries,
   onSelectCourse,
   onOpenSettings,
+  onOpenCompare,
 }: LandingDirectoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -130,43 +136,81 @@ export function LandingDirectoryView({
     );
   }, [calendars, searchQuery]);
 
+  const { q1, q2, q3, q4 } = yearConfig.quarters;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Directory Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">
-            2026–2027 Department Pacing Calendars
-          </h1>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-            <span>{calendars.length} Active Courses</span>
-            <span aria-hidden="true">·</span>
-            <span>{CALENDAR_CATEGORIES.length} Departments</span>
-            <span aria-hidden="true">·</span>
-            <span>Select a course to open its monthly pacing calendar</span>
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">
+              {yearConfig.label} Department Pacing Calendars
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+              <span>{calendars.length} Active Courses</span>
+              <span aria-hidden="true">·</span>
+              <span>{CALENDAR_CATEGORIES.length} Departments</span>
+              <span aria-hidden="true">·</span>
+              <span>Select a course to open its monthly pacing calendar</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter courses or departments..."
+                className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenCompare}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              Compare Years
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Manage & Settings
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter courses or departments..."
-              className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
-            />
+        {/* District Quarter & Non-Student Day Summary Strip */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+              <CalendarDays className="w-3.5 h-3.5 text-indigo-600" />
+              Grading Periods:
+            </span>
+            <span>
+              <strong className="text-indigo-800">S1</strong>: Q1 ({formatShortDate(q1.start)}–
+              {formatShortDate(q1.end)}) · Q2 ({formatShortDate(q2.start)}–
+              {formatShortDate(q2.end)})
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>
+              <strong className="text-emerald-800">S2</strong>: Q3 ({formatShortDate(q3.start)}–
+              {formatShortDate(q3.end)}) · Q4 ({formatShortDate(q4.start)}–
+              {formatShortDate(q4.end)})
+            </span>
           </div>
-
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            Manage Calendars
-          </button>
+          <span className="text-slate-500 tabular-nums">
+            {yearConfig.nonStudentDays.length} district PD / holiday / break{' '}
+            {yearConfig.nonStudentDays.length === 1 ? 'day' : 'days'} marked
+          </span>
         </div>
       </div>
 
@@ -244,13 +288,13 @@ export function LandingDirectoryView({
                       </button>
 
                       {/* Quick Sub-view Links */}
-                      <div className="px-5 pb-2.5 flex items-center gap-3 text-[11px] font-medium text-slate-500">
+                      <div className="px-5 pb-2.5 flex flex-wrap items-center gap-2.5 text-[11px] font-medium text-slate-500">
                         <button
                           type="button"
                           onClick={() => onSelectCourse(cal.id, 'calendar')}
                           className={`cursor-pointer ${theme.linkHover}`}
                         >
-                          Open Calendar
+                          Calendar
                         </button>
                         <span aria-hidden="true" className="text-slate-300">
                           ·
@@ -260,7 +304,17 @@ export function LandingDirectoryView({
                           onClick={() => onSelectCourse(cal.id, 'triage')}
                           className={`cursor-pointer ${theme.linkHover}`}
                         >
-                          Standards Triage
+                          Standards
+                        </button>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onSelectCourse(cal.id, 'overview')}
+                          className={`cursor-pointer ${theme.linkHover}`}
+                        >
+                          Year Overview
                         </button>
                         <span aria-hidden="true" className="text-slate-300">
                           ·

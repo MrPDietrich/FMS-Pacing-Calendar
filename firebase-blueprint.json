@@ -1,8 +1,72 @@
 {
   "entities": {
+    "SchoolYearConfig": {
+      "title": "SchoolYearConfig",
+      "description": "Shared district calendar configuration for an academic school year including quarter ranges and non-student days.",
+      "type": "object",
+      "properties": {
+        "schoolYear": {
+          "type": "string",
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
+          "description": "Academic school year identifier such as 2026-2027."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "description": "Human-readable label such as 2026–2027."
+        },
+        "startMonth": {
+          "type": "string",
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])$",
+          "description": "First month shown on the calendar (YYYY-MM)."
+        },
+        "endMonth": {
+          "type": "string",
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])$",
+          "description": "Last month shown on the calendar (YYYY-MM)."
+        },
+        "quarters": {
+          "type": "object",
+          "description": "Start and end ISO dates for Q1, Q2 (Semester 1) and Q3, Q4 (Semester 2)."
+        },
+        "nonStudentDays": {
+          "type": "array",
+          "description": "Up to 120 district PD days, holidays, and break dates."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name or email of the admin who updated these settings."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the admin who updated these settings."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "schoolYear",
+        "label",
+        "startMonth",
+        "endMonth",
+        "quarters",
+        "nonStudentDays",
+        "updatedBy",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
     "Calendar": {
       "title": "Calendar",
-      "description": "A department or grade-level pacing calendar for the 2026-2027 school year.",
+      "description": "A department or grade-level pacing calendar for a given school year.",
       "type": "object",
       "properties": {
         "id": {
@@ -11,6 +75,13 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Unique slug identifier for the calendar."
+        },
+        "courseKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional stable course slug linking the same course across multiple school years."
         },
         "name": {
           "type": "string",
@@ -40,8 +111,8 @@
         },
         "schoolYear": {
           "type": "string",
-          "enum": ["2026-2027"],
-          "description": "Active academic school year."
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
+          "description": "Academic school year such as 2026-2027."
         },
         "createdByUid": {
           "type": "string",
@@ -85,6 +156,13 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "ID of the parent calendar document."
         },
+        "sourceStandardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional ID of the prior-year standard this record was cloned from."
+        },
         "code": {
           "type": "string",
           "minLength": 1,
@@ -121,8 +199,8 @@
         },
         "schoolYear": {
           "type": "string",
-          "enum": ["2026-2027"],
-          "description": "Active academic school year."
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
+          "description": "Academic school year."
         },
         "updatedBy": {
           "type": "string",
@@ -172,8 +250,8 @@
           "type": "string",
           "minLength": 10,
           "maxLength": 10,
-          "pattern": "^202[6-7]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
-          "description": "ISO date string in YYYY-MM-DD format within 2026-2027."
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+          "description": "ISO date string in YYYY-MM-DD format."
         },
         "topic": {
           "type": "string",
@@ -191,7 +269,7 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 32,
-          "description": "Optional day type or assessment indicator (Flex Day, Activity, CFA, PM1, BM1, CA, etc.)."
+          "description": "Optional day type or assessment indicator (Flex Day, Activity, Reteach, Review, CFA, PM1, BM1, CA, etc.)."
         },
         "standardIds": {
           "type": "array",
@@ -199,8 +277,8 @@
         },
         "schoolYear": {
           "type": "string",
-          "enum": ["2026-2027"],
-          "description": "Active academic school year."
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
+          "description": "Academic school year."
         },
         "updatedBy": {
           "type": "string",
@@ -263,12 +341,73 @@
         }
       },
       "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "AdminEmail": {
+      "title": "AdminEmail",
+      "description": "Pre-authorized admin email record keyed by normalized lowercase @gonzales.k12.ca.us email.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Lowercase district email address granted admin access."
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Email or name of the admin who granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["email", "grantedBy", "createdAt"]
+    },
+    "StaffProfile": {
+      "title": "StaffProfile",
+      "description": "Self-registered staff profile used by administrators to assign roles without looking up UIDs.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the staff member."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Verified staff email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Staff display name from Google Sign-In."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent sign-in."
+        }
+      },
+      "required": ["uid", "email", "displayName", "lastSeenAt"]
     }
   },
   "firestore": {
+    "/schoolYears/{schoolYear}": {
+      "schema": { "$ref": "#/entities/SchoolYearConfig" },
+      "description": "District-wide school year quarter/semester dates and non-student days."
+    },
     "/calendars/{calendarId}": {
       "schema": { "$ref": "#/entities/Calendar" },
-      "description": "Department and grade-level pacing calendars for 2026-2027."
+      "description": "Department and grade-level pacing calendars across school years."
     },
     "/standards/{standardId}": {
       "schema": { "$ref": "#/entities/Standard" },
@@ -281,6 +420,14 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Admin role grants keyed by user UID."
+    },
+    "/adminEmails/{email}": {
+      "schema": { "$ref": "#/entities/AdminEmail" },
+      "description": "Admin role grants keyed by lowercase email so admins can be added without UIDs."
+    },
+    "/staffProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/StaffProfile" },
+      "description": "Signed-in staff directory visible to admins for role assignment."
     }
   }
 }

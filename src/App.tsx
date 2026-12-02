@@ -15,6 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate';
 import { CalendarView } from './components/CalendarView';
+import { ComparisonView } from './components/ComparisonView';
 import { CoverageSummaryView } from './components/CoverageSummaryView';
 import { DayEditorDrawer } from './components/DayEditorDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -22,6 +23,7 @@ import { HeaderBar } from './components/HeaderBar';
 import { LandingDirectoryView } from './components/LandingDirectoryView';
 import { SettingsView } from './components/SettingsView';
 import { StandardsTriageView } from './components/StandardsTriageView';
+import { YearOverviewView } from './components/YearOverviewView';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   isEmailAllowedForDomain,
@@ -29,6 +31,7 @@ import {
 } from './config/authConfig';
 import {
   auth,
+  clearCachedSheetsAccessToken,
   db,
   googleProvider,
   handleFirestoreError,
@@ -38,29 +41,45 @@ import {
   applyEntryToDateRange,
   bulkImportStandards,
   clearCalendarStandards,
+  copyCoursePacingFromPriorYear,
   createCustomCalendar,
+  createNewSchoolYear,
   createStandard,
   deleteCalendar,
   deleteEntry,
+  deleteSchoolYear,
   deleteStandard,
+  exportFullBackupPayload,
+  fetchYearBundle,
   grantAdminAccess,
-  revokeAdminAccess,
+  revokeAdminByEmail,
+  revokeAdminByUid,
   saveEntry,
+  saveSchoolYearConfig,
   seedInitialDataIfNeeded,
   updateStandard,
   updateStandardType,
+  upsertStaffProfile,
 } from './services/pacingService';
 import type {
   AdminDoc,
+  AdminEmailDoc,
   CalendarCategory,
   CalendarDoc,
   EntryDoc,
   NgssFilter,
+  SchoolYearConfigDoc,
+  StaffProfileDoc,
   StandardDoc,
   SyncState,
   ViewTab,
 } from './types/pacing';
-import { getDefaultMonthKey } from './utils/calendarUtils';
+import {
+  buildDefaultSchoolYearConfig,
+  buildSchoolYearMonths,
+  getCourseKey,
+  getDefaultMonthKey,
+} from './utils/calendarUtils';
 
 function PacingWorkspace() {
   const [authLoading, setAuthLoading] = useState(true);
@@ -72,10 +91,14 @@ function PacingWorkspace() {
   const [dataLoading, setDataLoading] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
+  const [activeSchoolYear, setActiveSchoolYear] = useState<string>(SCHOOL_YEAR);
+  const [schoolYearsDocs, setSchoolYearsDocs] = useState<SchoolYearConfigDoc[]>([]);
   const [calendars, setCalendars] = useState<CalendarDoc[]>([]);
   const [standards, setStandards] = useState<StandardDoc[]>([]);
   const [entries, setEntries] = useState<EntryDoc[]>([]);
   const [admins, setAdmins] = useState<AdminDoc[]>([]);
+  const [adminEmails, setAdminEmails] = useState<AdminEmailDoc[]>([]);
+  const [staffProfiles, setStaffProfiles] = useState<StaffProfileDoc[]>([]);
 
   const [selectedCalendarId, setSelectedCalendarId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ViewTab>('home');
@@ -86,6 +109,7 @@ function PacingWorkspace() {
   const [syncState, setSyncState] = useState<SyncState>('idle');
 
   const syncTimerRef = useRef<number | null>(null);
+  const preferredCourseKeyRef = useRef<string | null>(null);
 
   if (fatalError) {
     throw fatalError;
@@ -122,16 +146,19 @@ function PacingWorkspace() {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setAuthError(null);
       if (!nextUser) {
+        clearCachedSheetsAccessToken();
         setUser(null);
         setDomainBlockedEmail(null);
         setIsAdmin(false);
         setSelectedCalendarId(null);
+        preferredCourseKeyRef.current = null;
         setActiveTab('home');
         setAuthLoading(false);
         return;
       }
 
       if (!nextUser.emailVerified || !isEmailAllowedForDomain(nextUser.email)) {
+        clearCachedSheetsAccessToken();
         setUser(null);
         setDomainBlockedEmail(nextUser.email || 'Unknown account');
         setIsAdmin(false);
@@ -141,19 +168,30 @@ function PacingWorkspace() {
 
       setDomainBlockedEmail(null);
       setUser(nextUser);
+      void upsertStaffProfile(nextUser);
 
-      // Determine admin role
-      const isBootstrap =
-        nextUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+      // Determine admin role via bootstrap email, /admins/{uid}, or /adminEmails/{email}
+      const lowerEmail = nextUser.email?.toLowerCase() || '';
+      const isBootstrap = lowerEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
       if (isBootstrap) {
         setIsAdmin(true);
       } else {
+        let granted = false;
         try {
           const adminSnap = await getDoc(doc(db, 'admins', nextUser.uid));
-          setIsAdmin(adminSnap.exists());
+          if (adminSnap.exists()) granted = true;
         } catch {
-          setIsAdmin(false);
+          // Ignore individual read issue
         }
+        if (!granted && lowerEmail) {
+          try {
+            const adminEmailSnap = await getDoc(doc(db, 'adminEmails', lowerEmail));
+            if (adminEmailSnap.exists()) granted = true;
+          } catch {
+            // Ignore individual read issue
+          }
+        }
+        setIsAdmin(granted);
       }
 
       setAuthLoading(false);
@@ -162,13 +200,13 @@ function PacingWorkspace() {
     return () => unsub();
   }, []);
 
-  // Seed & attach real-time Firestore listeners once authenticated
+  // Seed default 2026-2027 once & listen to schoolYears + admin directory
   useEffect(() => {
     if (!user) {
-      setCalendars([]);
-      setStandards([]);
-      setEntries([]);
+      setSchoolYearsDocs([]);
       setAdmins([]);
+      setAdminEmails([]);
+      setStaffProfiles([]);
       return;
     }
 
@@ -187,9 +225,84 @@ function PacingWorkspace() {
         }
       });
 
+    const yearsQuery = query(
+      collection(db, 'schoolYears'),
+      where('schoolYear', '>=', '2020')
+    );
+    const unsubYears = onSnapshot(
+      yearsQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as SchoolYearConfigDoc)
+          .sort((a, b) => a.schoolYear.localeCompare(b.schoolYear));
+        setSchoolYearsDocs(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'schoolYears');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    let unsubAdmins: (() => void) | undefined;
+    let unsubAdminEmails: (() => void) | undefined;
+    let unsubStaffProfiles: (() => void) | undefined;
+
+    if (isAdmin) {
+      unsubAdmins = onSnapshot(
+        collection(db, 'admins'),
+        (snap) => {
+          setAdmins(snap.docs.map((d) => d.data() as AdminDoc));
+        },
+        () => {
+          // Non-fatal if admins list is restricted
+        }
+      );
+
+      unsubAdminEmails = onSnapshot(
+        collection(db, 'adminEmails'),
+        (snap) => {
+          setAdminEmails(snap.docs.map((d) => d.data() as AdminEmailDoc));
+        },
+        () => {
+          // Non-fatal if adminEmails list is restricted
+        }
+      );
+
+      unsubStaffProfiles = onSnapshot(
+        collection(db, 'staffProfiles'),
+        (snap) => {
+          setStaffProfiles(snap.docs.map((d) => d.data() as StaffProfileDoc));
+        },
+        () => {
+          // Non-fatal if staffProfiles list is restricted
+        }
+      );
+    }
+
+    return () => {
+      cancelled = true;
+      unsubYears();
+      if (unsubAdmins) unsubAdmins();
+      if (unsubAdminEmails) unsubAdminEmails();
+      if (unsubStaffProfiles) unsubStaffProfiles();
+    };
+  }, [user, isAdmin]);
+
+  // Real-time listeners scoped to activeSchoolYear
+  useEffect(() => {
+    if (!user) {
+      setCalendars([]);
+      setStandards([]);
+      setEntries([]);
+      return;
+    }
+
     const calQuery = query(
       collection(db, 'calendars'),
-      where('schoolYear', '==', SCHOOL_YEAR)
+      where('schoolYear', '==', activeSchoolYear)
     );
     const unsubCalendars = onSnapshot(
       calQuery,
@@ -198,9 +311,16 @@ function PacingWorkspace() {
           .map((d) => ({ ...(d.data() as Omit<CalendarDoc, 'id'>), id: d.id }))
           .sort((a, b) => a.order - b.order);
         setCalendars(list);
-        setSelectedCalendarId((prev) =>
-          prev && list.some((c) => c.id === prev) ? prev : null
-        );
+        setSelectedCalendarId((prev) => {
+          if (prev && list.some((c) => c.id === prev)) return prev;
+          if (preferredCourseKeyRef.current) {
+            const matched = list.find(
+              (c) => getCourseKey(c) === preferredCourseKeyRef.current
+            );
+            if (matched) return matched.id;
+          }
+          return null;
+        });
       },
       (error) => {
         try {
@@ -213,7 +333,7 @@ function PacingWorkspace() {
 
     const stdQuery = query(
       collection(db, 'standards'),
-      where('schoolYear', '==', SCHOOL_YEAR)
+      where('schoolYear', '==', activeSchoolYear)
     );
     const unsubStandards = onSnapshot(
       stdQuery,
@@ -234,7 +354,7 @@ function PacingWorkspace() {
 
     const entryQuery = query(
       collection(db, 'entries'),
-      where('schoolYear', '==', SCHOOL_YEAR)
+      where('schoolYear', '==', activeSchoolYear)
     );
     const unsubEntries = onSnapshot(
       entryQuery,
@@ -254,28 +374,41 @@ function PacingWorkspace() {
       }
     );
 
-    let unsubAdmins: (() => void) | undefined;
-    if (user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
-      unsubAdmins = onSnapshot(
-        collection(db, 'admins'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as AdminDoc);
-          setAdmins(list);
-        },
-        () => {
-          // Non-fatal if admins list is restricted
-        }
-      );
-    }
-
     return () => {
-      cancelled = true;
       unsubCalendars();
       unsubStandards();
       unsubEntries();
-      if (unsubAdmins) unsubAdmins();
     };
-  }, [user]);
+  }, [user, activeSchoolYear]);
+
+  const availableSchoolYears = useMemo(() => {
+    const set = new Set<string>([SCHOOL_YEAR]);
+    for (const y of schoolYearsDocs) {
+      set.add(y.schoolYear);
+    }
+    return Array.from(set).sort();
+  }, [schoolYearsDocs]);
+
+  const activeYearConfig: SchoolYearConfigDoc = useMemo(() => {
+    const found = schoolYearsDocs.find((y) => y.schoolYear === activeSchoolYear);
+    if (found) return found;
+    return {
+      ...buildDefaultSchoolYearConfig(activeSchoolYear),
+      updatedBy: 'System',
+      updatedByUid: 'system',
+    };
+  }, [schoolYearsDocs, activeSchoolYear]);
+
+  // Keep monthKey inside active school year's configured months
+  useEffect(() => {
+    const months = buildSchoolYearMonths(
+      activeYearConfig.startMonth,
+      activeYearConfig.endMonth
+    );
+    if (!months.some((m) => m.key === monthKey)) {
+      setMonthKey(getDefaultMonthKey(months));
+    }
+  }, [activeYearConfig.startMonth, activeYearConfig.endMonth, monthKey]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -288,18 +421,41 @@ function PacingWorkspace() {
   };
 
   const handleSignOut = async () => {
+    clearCachedSheetsAccessToken();
     await signOut(auth);
   };
 
-  const handleSelectCourse = useCallback((id: string | null, targetTab?: ViewTab) => {
-    setSelectedCalendarId(id);
-    setEditingDateStr(null);
-    if (targetTab) {
-      setActiveTab(targetTab);
-    } else if (id === null) {
-      setActiveTab('home');
-    }
-  }, []);
+  const handleSelectCourse = useCallback(
+    (id: string | null, targetTab?: ViewTab) => {
+      setSelectedCalendarId(id);
+      if (id) {
+        const matched = calendars.find((c) => c.id === id);
+        preferredCourseKeyRef.current = matched ? getCourseKey(matched) : null;
+      } else {
+        preferredCourseKeyRef.current = null;
+      }
+      setEditingDateStr(null);
+      if (targetTab) {
+        setActiveTab(targetTab);
+      } else if (id === null) {
+        setActiveTab('home');
+      }
+    },
+    [calendars]
+  );
+
+  const handleChangeSchoolYear = useCallback(
+    (nextYear: string) => {
+      if (nextYear === activeSchoolYear) return;
+      const currentCal = selectedCalendarId
+        ? calendars.find((c) => c.id === selectedCalendarId)
+        : undefined;
+      preferredCourseKeyRef.current = currentCal ? getCourseKey(currentCal) : null;
+      setEditingDateStr(null);
+      setActiveSchoolYear(nextYear);
+    },
+    [activeSchoolYear, selectedCalendarId, calendars]
+  );
 
   const selectedCalendar = useMemo(
     () =>
@@ -316,6 +472,45 @@ function PacingWorkspace() {
     );
   }, [entries, editingDateStr, selectedCalendar]);
 
+  const handleCopyCoursePacing = useCallback(
+    async (sourceSchoolYear: string, targetStartDate: string): Promise<number> => {
+      if (!user || !selectedCalendar) return 0;
+      return runWithSync(async () => {
+        const sourceBundle = await fetchYearBundle(sourceSchoolYear);
+        const courseKey = getCourseKey(selectedCalendar);
+        const srcCal = sourceBundle.calendars.find((c) => getCourseKey(c) === courseKey);
+        if (!srcCal) return 0;
+        return copyCoursePacingFromPriorYear({
+          user,
+          sourceCalendarId: srcCal.id,
+          sourceSchoolYear,
+          targetCalendarId: selectedCalendar.id,
+          targetSchoolYear: activeSchoolYear,
+          sourceConfig: sourceBundle.config,
+          targetConfig: activeYearConfig,
+          targetStandards: standards,
+          overrideTargetStartDate: targetStartDate,
+        });
+      });
+    },
+    [user, selectedCalendar, activeSchoolYear, activeYearConfig, standards, runWithSync]
+  );
+
+  const handleDownloadBackup = useCallback(async () => {
+    const payload = await exportFullBackupPayload();
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `gonzales-pacing-backup-${stamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, []);
+
   if (authLoading || !user || domainBlockedEmail) {
     return (
       <AuthGate
@@ -331,6 +526,8 @@ function PacingWorkspace() {
   const effectiveTab: ViewTab =
     activeTab === 'settings'
       ? 'settings'
+      : activeTab === 'compare'
+      ? 'compare'
       : activeTab === 'home' || !selectedCalendar
       ? 'home'
       : activeTab;
@@ -339,6 +536,9 @@ function PacingWorkspace() {
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <HeaderBar
         user={user}
+        activeSchoolYear={activeSchoolYear}
+        availableSchoolYears={availableSchoolYears}
+        onChangeSchoolYear={handleChangeSchoolYear}
         calendars={calendars}
         selectedCalendarId={selectedCalendarId}
         onSelectCalendar={handleSelectCourse}
@@ -365,6 +565,7 @@ function PacingWorkspace() {
           </div>
         ) : effectiveTab === 'home' ? (
           <LandingDirectoryView
+            yearConfig={activeYearConfig}
             calendars={calendars}
             standards={standards}
             entries={entries}
@@ -372,10 +573,14 @@ function PacingWorkspace() {
               handleSelectCourse(calId, targetTab)
             }
             onOpenSettings={() => setActiveTab('settings')}
+            onOpenCompare={() => setActiveTab('compare')}
           />
         ) : effectiveTab === 'calendar' ? (
           <CalendarView
+            user={user}
             calendar={selectedCalendar}
+            yearConfig={activeYearConfig}
+            availableSchoolYears={availableSchoolYears}
             entries={entries}
             standards={standards}
             monthKey={monthKey}
@@ -386,6 +591,7 @@ function PacingWorkspace() {
             onChangeNgssFilter={setNgssFilter}
             syncState={syncState}
             onSelectDate={setEditingDateStr}
+            onCopyCoursePacing={handleCopyCoursePacing}
           />
         ) : effectiveTab === 'triage' ? (
           <StandardsTriageView
@@ -399,7 +605,9 @@ function PacingWorkspace() {
               runWithSync(() => updateStandardType(user, standardId, nextType))
             }
             onCreateStandard={(calendarId, data) =>
-              runWithSync(() => createStandard(user, calendarId, data))
+              runWithSync(() =>
+                createStandard(user, calendarId, data, activeSchoolYear)
+              )
             }
             onUpdateStandard={(standardId, data) =>
               runWithSync(() => updateStandard(user, standardId, data))
@@ -415,15 +623,37 @@ function PacingWorkspace() {
                 .filter((s) => s.calendarId === calendarId)
                 .map((s) => s.id);
               return runWithSync(() =>
-                bulkImportStandards(user, calendarId, rows, mode, existingIds).then(
-                  () => undefined
-                )
+                bulkImportStandards(
+                  user,
+                  calendarId,
+                  rows,
+                  mode,
+                  existingIds,
+                  activeSchoolYear
+                ).then(() => undefined)
               );
             }}
+          />
+        ) : effectiveTab === 'overview' ? (
+          <YearOverviewView
+            calendar={selectedCalendar}
+            yearConfig={activeYearConfig}
+            standards={standards}
+            entries={entries}
+            ngssFilter={ngssFilter}
+            onChangeNgssFilter={setNgssFilter}
+            onJumpToDate={(dateStr) => {
+              const targetMonth = dateStr.slice(0, 7);
+              setMonthKey(targetMonth);
+              setActiveTab('calendar');
+              setEditingDateStr(dateStr);
+            }}
+            onOpenDistrictSettings={() => setActiveTab('settings')}
           />
         ) : effectiveTab === 'coverage' ? (
           <CoverageSummaryView
             calendar={selectedCalendar}
+            yearConfig={activeYearConfig}
             standards={standards}
             entries={entries}
             ngssFilter={ngssFilter}
@@ -435,12 +665,48 @@ function PacingWorkspace() {
               setEditingDateStr(dateStr);
             }}
           />
+        ) : effectiveTab === 'compare' ? (
+          <ComparisonView
+            availableSchoolYears={availableSchoolYears}
+            defaultYearA={activeSchoolYear}
+            defaultCalendarIdA={selectedCalendarId}
+            onOpenNewYearSettings={() => setActiveTab('settings')}
+          />
         ) : (
           <SettingsView
             user={user}
             isAdmin={isAdmin}
+            activeSchoolYear={activeSchoolYear}
+            availableSchoolYears={availableSchoolYears}
+            yearConfig={activeYearConfig}
             calendars={calendars}
+            standards={standards}
+            entries={entries}
             admins={admins}
+            adminEmails={adminEmails}
+            staffProfiles={staffProfiles}
+            onChangeSchoolYear={handleChangeSchoolYear}
+            onSaveYearConfig={(cfg) =>
+              runWithSync(() => saveSchoolYearConfig(user, cfg))
+            }
+            onCreateNewSchoolYear={async (params) => {
+              const res = await runWithSync(() =>
+                createNewSchoolYear({
+                  user,
+                  ...params,
+                })
+              );
+              setActiveSchoolYear(params.targetConfig.schoolYear);
+              return res;
+            }}
+            onDeleteSchoolYear={async (targetYear) => {
+              await runWithSync(() => deleteSchoolYear(targetYear));
+              if (activeSchoolYear === targetYear) {
+                preferredCourseKeyRef.current = null;
+                setSelectedCalendarId(null);
+                setActiveSchoolYear(SCHOOL_YEAR);
+              }
+            }}
             onCreateCalendar={async (
               name: string,
               cat: CalendarCategory,
@@ -449,15 +715,32 @@ function PacingWorkspace() {
               const nextOrder =
                 calendars.reduce((max, c) => Math.max(max, c.order), 0) + 1;
               const newId = await runWithSync(() =>
-                createCustomCalendar(user, name, cat, sci, nextOrder)
+                createCustomCalendar(
+                  user,
+                  name,
+                  cat,
+                  sci,
+                  nextOrder,
+                  activeSchoolYear
+                )
               );
               setSelectedCalendarId(newId);
             }}
-            onDeleteCalendar={(id) => runWithSync(() => deleteCalendar(id))}
-            onGrantAdmin={(uid, email) =>
-              runWithSync(() => grantAdminAccess(user, uid, email))
+            onDeleteCalendar={async (id) => {
+              if (selectedCalendarId === id) {
+                preferredCourseKeyRef.current = null;
+                setSelectedCalendarId(null);
+              }
+              await runWithSync(() => deleteCalendar(id, activeSchoolYear));
+            }}
+            onGrantAdmin={(email, matchedUid) =>
+              runWithSync(() => grantAdminAccess(user, email, matchedUid))
             }
-            onRevokeAdmin={(uid) => runWithSync(() => revokeAdminAccess(uid))}
+            onRevokeAdminUid={(uid) => runWithSync(() => revokeAdminByUid(uid))}
+            onRevokeAdminEmail={(email) =>
+              runWithSync(() => revokeAdminByEmail(email))
+            }
+            onDownloadBackup={handleDownloadBackup}
           />
         )}
       </main>
@@ -465,6 +748,7 @@ function PacingWorkspace() {
       <DayEditorDrawer
         dateStr={editingDateStr}
         calendar={selectedCalendar}
+        yearConfig={activeYearConfig}
         entry={activeEditingEntry}
         standards={standards}
         ngssFilter={ngssFilter}
@@ -479,7 +763,8 @@ function PacingWorkspace() {
                   topic,
                   notes,
                   dayTag,
-                  standardIds
+                  standardIds,
+                  activeSchoolYear
                 )
               )
             : Promise.resolve()
@@ -494,7 +779,8 @@ function PacingWorkspace() {
                   topic,
                   notes,
                   dayTag,
-                  standardIds
+                  standardIds,
+                  activeSchoolYear
                 )
               )
             : Promise.resolve()

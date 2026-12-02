@@ -1,330 +1,1239 @@
 import type { User } from 'firebase/auth';
-import { Lock, Plus, Shield, Trash2 } from 'lucide-react';
-import { useState } from 'react';
-import { ALLOWED_DOMAIN, BOOTSTRAP_ADMIN_EMAIL } from '../config/authConfig';
-import { SEED_CALENDARS } from '../data/seedData';
+import {
+  AlertTriangle,
+  CalendarCog,
+  CalendarPlus,
+  Download,
+  Lock,
+  Plus,
+  Shield,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ALLOWED_DOMAIN, BOOTSTRAP_ADMIN_EMAIL, SCHOOL_YEAR } from '../config/authConfig';
 import {
   CALENDAR_CATEGORIES,
   VALIDATION_LIMITS,
   type AdminDoc,
+  type AdminEmailDoc,
   type CalendarCategory,
   type CalendarDoc,
+  type EntryDoc,
+  type NonStudentDay,
+  type NonStudentDayType,
+  type SchoolYearConfigDoc,
+  type SchoolYearQuarters,
+  type StaffProfileDoc,
+  type StandardDoc,
 } from '../types/pacing';
+import {
+  buildDefaultSchoolYearConfig,
+  formatSchoolYearLabel,
+  formatShortDate,
+  getDatesInRange,
+  getNextSchoolYear,
+} from '../utils/calendarUtils';
 
 interface SettingsViewProps {
   user: User;
   isAdmin: boolean;
+  activeSchoolYear: string;
+  availableSchoolYears: string[];
+  yearConfig: SchoolYearConfigDoc;
   calendars: CalendarDoc[];
+  standards: StandardDoc[];
+  entries: EntryDoc[];
   admins: AdminDoc[];
+  adminEmails: AdminEmailDoc[];
+  staffProfiles: StaffProfileDoc[];
+  onChangeSchoolYear: (year: string) => void;
+  onSaveYearConfig: (
+    config: Omit<SchoolYearConfigDoc, 'updatedBy' | 'updatedByUid' | 'updatedAt'>
+  ) => Promise<void>;
+  onCreateNewSchoolYear: (params: {
+    targetConfig: Omit<SchoolYearConfigDoc, 'updatedBy' | 'updatedByUid' | 'updatedAt'>;
+    sourceSchoolYear: string;
+    copyMode: 'clean-slate' | 'copy-pacing';
+  }) => Promise<{ calendarsCreated: number; standardsCreated: number; entriesCreated: number }>;
+  onDeleteSchoolYear: (schoolYear: string) => Promise<void>;
   onCreateCalendar: (
     name: string,
     category: CalendarCategory,
     isScience: boolean
   ) => Promise<void>;
   onDeleteCalendar: (calendarId: string) => Promise<void>;
-  onGrantAdmin: (uid: string, email: string) => Promise<void>;
-  onRevokeAdmin: (uid: string) => Promise<void>;
+  onGrantAdmin: (email: string, matchedUid?: string) => Promise<void>;
+  onRevokeAdminUid: (uid: string) => Promise<void>;
+  onRevokeAdminEmail: (email: string) => Promise<void>;
+  onDownloadBackup: () => Promise<void>;
 }
 
-const SEED_CALENDAR_IDS = new Set(SEED_CALENDARS.map((c) => c.id));
+type DeleteTarget =
+  | { kind: 'course'; calendar: CalendarDoc; standardCount: number; entryCount: number }
+  | { kind: 'year'; schoolYear: string };
 
 export function SettingsView({
   user,
   isAdmin,
+  activeSchoolYear,
+  availableSchoolYears,
+  yearConfig,
   calendars,
+  standards,
+  entries,
   admins,
+  adminEmails,
+  staffProfiles,
+  onChangeSchoolYear,
+  onSaveYearConfig,
+  onCreateNewSchoolYear,
+  onDeleteSchoolYear,
   onCreateCalendar,
   onDeleteCalendar,
   onGrantAdmin,
-  onRevokeAdmin,
+  onRevokeAdminUid,
+  onRevokeAdminEmail,
+  onDownloadBackup,
 }: SettingsViewProps) {
+  // Add calendar state
   const [courseName, setCourseName] = useState('');
   const [category, setCategory] = useState<CalendarCategory>('VAPA');
   const [isScience, setIsScience] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [confirmDeleteCalId, setConfirmDeleteCalId] = useState<string | null>(null);
+  const [creatingCal, setCreatingCal] = useState(false);
+  const [calStatusMsg, setCalStatusMsg] = useState<string | null>(null);
 
-  const [newAdminUid, setNewAdminUid] = useState('');
+  // Safeguarded typed-"Yes" delete modal state (course calendars & school years)
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [deletingTarget, setDeletingTarget] = useState(false);
+  const [deleteErrorMsg, setDeleteErrorMsg] = useState<string | null>(null);
+
+  // Admin management state (no UID required!)
+  const [selectedStaffUid, setSelectedStaffUid] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [grantingAdmin, setGrantingAdmin] = useState(false);
+  const [adminStatusMsg, setAdminStatusMsg] = useState<string | null>(null);
+
+  // District calendar (quarters + non-student days) state
+  const [startMonth, setStartMonth] = useState(yearConfig.startMonth);
+  const [endMonth, setEndMonth] = useState(yearConfig.endMonth);
+  const [quarters, setQuarters] = useState<SchoolYearQuarters>(yearConfig.quarters);
+  const [savingDates, setSavingDates] = useState(false);
+  const [datesSavedMsg, setDatesSavedMsg] = useState<string | null>(null);
+  const [datesErrorMsg, setDatesErrorMsg] = useState<string | null>(null);
+
+  const [nsStartDate, setNsStartDate] = useState('');
+  const [nsEndDate, setNsEndDate] = useState('');
+  const [nsType, setNsType] = useState<NonStudentDayType>('holiday');
+  const [nsLabel, setNsLabel] = useState('');
+  const [savingNs, setSavingNs] = useState(false);
+  const [nsErrorMsg, setNsErrorMsg] = useState<string | null>(null);
+
+  // New school year creation state
+  const [newYearOpen, setNewYearOpen] = useState(false);
+  const [newYearStr, setNewYearStr] = useState(() => getNextSchoolYear(activeSchoolYear));
+  const [sourceYearForNew, setSourceYearForNew] = useState(activeSchoolYear);
+  const [newYearCopyMode, setNewYearCopyMode] = useState<'clean-slate' | 'copy-pacing'>(
+    'clean-slate'
+  );
+  const [creatingYear, setCreatingYear] = useState(false);
+  const [newYearResultMsg, setNewYearResultMsg] = useState<string | null>(null);
+  const [newYearError, setNewYearError] = useState<string | null>(null);
+
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+
+  useEffect(() => {
+    setStartMonth(yearConfig.startMonth);
+    setEndMonth(yearConfig.endMonth);
+    setQuarters(yearConfig.quarters);
+    setDatesSavedMsg(null);
+    setDatesErrorMsg(null);
+    setNsErrorMsg(null);
+  }, [yearConfig]);
+
+  useEffect(() => {
+    setNewYearStr(getNextSchoolYear(activeSchoolYear));
+    setSourceYearForNew(activeSchoolYear);
+  }, [activeSchoolYear]);
+
+  const handleSaveQuartersAndMonths = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setDatesSavedMsg(null);
+    setDatesErrorMsg(null);
+
+    if (endMonth < startMonth) {
+      setDatesErrorMsg('Last Calendar Month must be the same as or after First Calendar Month.');
+      return;
+    }
+
+    const qList: Array<{ label: string; start: string; end: string }> = [
+      { label: 'Q1', ...quarters.q1 },
+      { label: 'Q2', ...quarters.q2 },
+      { label: 'Q3', ...quarters.q3 },
+      { label: 'Q4', ...quarters.q4 },
+    ];
+    for (const q of qList) {
+      if (!q.start || !q.end || q.end < q.start) {
+        setDatesErrorMsg(`${q.label} end date must be on or after its start date.`);
+        return;
+      }
+    }
+
+    setSavingDates(true);
+    try {
+      await onSaveYearConfig({
+        schoolYear: yearConfig.schoolYear,
+        label: yearConfig.label,
+        startMonth,
+        endMonth,
+        quarters,
+        nonStudentDays: yearConfig.nonStudentDays,
+      });
+      setDatesSavedMsg('Saved grading periods and calendar months.');
+    } finally {
+      setSavingDates(false);
+    }
+  };
+
+  const handleAddNonStudentDays = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !nsStartDate || !nsLabel.trim()) return;
+    setNsErrorMsg(null);
+
+    const effectiveEnd = nsEndDate && nsEndDate >= nsStartDate ? nsEndDate : nsStartDate;
+    const datesToAdd = getDatesInRange(
+      nsStartDate,
+      effectiveEnd,
+      false,
+      `${yearConfig.startMonth}-01`,
+      `${yearConfig.endMonth}-31`
+    );
+
+    if (datesToAdd.length === 0) {
+      setNsErrorMsg(
+        `No weekday school dates found in that range within ${yearConfig.startMonth} to ${yearConfig.endMonth}.`
+      );
+      return;
+    }
+
+    const map = new Map<string, NonStudentDay>();
+    for (const existing of yearConfig.nonStudentDays) {
+      map.set(existing.date, existing);
+    }
+    for (const d of datesToAdd) {
+      map.set(d, {
+        date: d,
+        type: nsType,
+        label: nsLabel.trim().slice(0, VALIDATION_LIMITS.NON_STUDENT_LABEL_MAX),
+      });
+    }
+
+    if (map.size > VALIDATION_LIMITS.NON_STUDENT_DAYS_MAX) {
+      setNsErrorMsg(
+        `Maximum of ${VALIDATION_LIMITS.NON_STUDENT_DAYS_MAX} non-student days per school year exceeded.`
+      );
+      return;
+    }
+
+    setSavingNs(true);
+    try {
+      await onSaveYearConfig({
+        schoolYear: yearConfig.schoolYear,
+        label: yearConfig.label,
+        startMonth: yearConfig.startMonth,
+        endMonth: yearConfig.endMonth,
+        quarters: yearConfig.quarters,
+        nonStudentDays: Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      });
+      setNsStartDate('');
+      setNsEndDate('');
+      setNsLabel('');
+    } finally {
+      setSavingNs(false);
+    }
+  };
+
+  const handleRemoveNonStudentDay = async (dateToRemove: string) => {
+    if (!isAdmin) return;
+    setSavingNs(true);
+    try {
+      await onSaveYearConfig({
+        schoolYear: yearConfig.schoolYear,
+        label: yearConfig.label,
+        startMonth: yearConfig.startMonth,
+        endMonth: yearConfig.endMonth,
+        quarters: yearConfig.quarters,
+        nonStudentDays: yearConfig.nonStudentDays.filter((d) => d.date !== dateToRemove),
+      });
+    } finally {
+      setSavingNs(false);
+    }
+  };
+
+  const handleCreateYearSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setNewYearError(null);
+    setNewYearResultMsg(null);
+    const trimmed = newYearStr.trim();
+    if (!VALIDATION_LIMITS.SCHOOL_YEAR_PATTERN.test(trimmed)) {
+      setNewYearError('Enter a valid school year format like 2027-2028.');
+      return;
+    }
+    if (availableSchoolYears.includes(trimmed)) {
+      setNewYearError(`${formatSchoolYearLabel(trimmed)} already exists.`);
+      return;
+    }
+
+    setCreatingYear(true);
+    try {
+      const targetConfig = buildDefaultSchoolYearConfig(trimmed);
+      const result = await onCreateNewSchoolYear({
+        targetConfig,
+        sourceSchoolYear: sourceYearForNew,
+        copyMode: newYearCopyMode,
+      });
+      setNewYearOpen(false);
+      setNewYearResultMsg(
+        `Created ${formatSchoolYearLabel(trimmed)}: ${result.calendarsCreated} courses, ${result.standardsCreated} standards preserved` +
+          (result.entriesCreated > 0
+            ? `, and ${result.entriesCreated} pacing days copied.`
+            : ' (clean slate).')
+      );
+    } catch (err) {
+      setNewYearError(err instanceof Error ? err.message : 'Unable to create school year.');
+    } finally {
+      setCreatingYear(false);
+    }
+  };
 
   const handleAddCalendar = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!courseName.trim() || !isAdmin) return;
-    setCreating(true);
-    setStatusMsg(null);
+    setCreatingCal(true);
+    setCalStatusMsg(null);
     try {
       await onCreateCalendar(courseName, category, isScience);
-      setStatusMsg(`Added "${courseName.trim()}" and switched to it.`);
+      setCalStatusMsg(`Added "${courseName.trim()}" and switched to it.`);
       setCourseName('');
       setIsScience(false);
     } finally {
-      setCreating(false);
+      setCreatingCal(false);
     }
   };
 
-  const handleGrantAdmin = async (e: React.FormEvent) => {
+  const handleGrantAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAdminUid.trim() || !newAdminEmail.trim() || !isAdmin) return;
+    if (!isAdmin) return;
+    const pickedStaff = staffProfiles.find((s) => s.uid === selectedStaffUid);
+    const emailToGrant = (newAdminEmail.trim() || pickedStaff?.email || '').toLowerCase();
+    if (!emailToGrant) return;
+
+    const matchedProfile =
+      pickedStaff ||
+      staffProfiles.find((s) => s.email.toLowerCase() === emailToGrant);
+
     setGrantingAdmin(true);
+    setAdminStatusMsg(null);
     try {
-      await onGrantAdmin(newAdminUid.trim(), newAdminEmail.trim());
-      setNewAdminUid('');
+      await onGrantAdmin(emailToGrant, matchedProfile?.uid);
+      setSelectedStaffUid('');
       setNewAdminEmail('');
+      setAdminStatusMsg(`Granted administrator access to ${emailToGrant}.`);
+    } catch (err) {
+      setAdminStatusMsg(
+        err instanceof Error ? err.message : 'Unable to grant administrator access.'
+      );
     } finally {
       setGrantingAdmin(false);
     }
   };
 
+  const handleDownloadBackup = async () => {
+    setDownloadingBackup(true);
+    try {
+      await onDownloadBackup();
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
+  const mergedAdminEmails = Array.from(
+    new Set([
+      BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+      ...adminEmails.map((a) => a.email.toLowerCase()),
+      ...admins.map((a) => a.email.toLowerCase()),
+    ])
+  );
+
   return (
     <div className="max-w-5xl mx-auto space-y-6">
-      {/* Add New Calendar Section */}
+      {/* 1. School Years & New Year Wizard */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-lg font-bold text-slate-900">
-              Settings & Department Calendars
+              School Years & Pacing Rollover
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Manage course pacing calendars, district domain access, and administrator roles.
+              Switch between school years or roll over courses and standard classifications into a
+              new school year.
             </p>
           </div>
-          <span className="text-xs font-medium text-slate-600">
+          <span className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
             Role: {isAdmin ? 'Administrator' : 'Staff Editor'}
           </span>
         </div>
 
-        <div className="pt-4 border-t border-slate-100">
-          <h2 className="text-sm font-bold text-slate-900 mb-3">+ Add Calendar</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-slate-700 mr-1">Available Years:</span>
+            {availableSchoolYears.map((y) => {
+              const canDeleteYear = isAdmin && y !== SCHOOL_YEAR;
+              return (
+                <div key={y} className="inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => onChangeSchoolYear(y)}
+                    className={`px-3 py-1.5 text-xs font-bold border cursor-pointer transition-colors ${
+                      canDeleteYear ? 'rounded-l-lg' : 'rounded-lg'
+                    } ${
+                      y === activeSchoolYear
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {formatSchoolYearLabel(y)}
+                  </button>
+                  {canDeleteYear && (
+                    <button
+                      type="button"
+                      title={`Delete ${formatSchoolYearLabel(y)} school year`}
+                      aria-label={`Delete ${formatSchoolYearLabel(y)} school year`}
+                      onClick={() => {
+                        setDeleteTarget({ kind: 'year', schoolYear: y });
+                        setDeleteConfirmInput('');
+                        setDeleteErrorMsg(null);
+                      }}
+                      className={`px-2 py-1.5 text-xs border border-l-0 rounded-r-lg cursor-pointer transition-colors ${
+                        y === activeSchoolYear
+                          ? 'bg-indigo-700 text-indigo-100 border-indigo-600 hover:bg-red-600 hover:text-white'
+                          : 'bg-slate-50 text-slate-400 border-slate-300 hover:bg-red-50 hover:text-red-600'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
 
-          {!isAdmin && (
-            <div className="mb-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
-              Adding or removing department calendars is restricted to administrators (currently{' '}
-              <span className="font-mono">{BOOTSTRAP_ADMIN_EMAIL}</span> or designated admins).
-              Your UID for admin assignment: <span className="font-mono">{user.uid}</span>
-            </div>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setNewYearOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer"
+            >
+              <CalendarPlus className="w-3.5 h-3.5" />
+              {newYearOpen ? 'Close New Year Setup' : '+ Create New School Year'}
+            </button>
           )}
+        </div>
 
+        {newYearResultMsg && (
+          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900">
+            {newYearResultMsg}
+          </div>
+        )}
+
+        {isAdmin && newYearOpen && (
           <form
-            onSubmit={handleAddCalendar}
-            className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+            onSubmit={handleCreateYearSubmit}
+            className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-4"
           >
-            <div className="sm:col-span-5">
-              <label
-                htmlFor="new-cal-name"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Course / Calendar Name
-              </label>
-              <input
-                id="new-cal-name"
-                type="text"
-                required
-                disabled={!isAdmin}
-                maxLength={VALIDATION_LIMITS.CALENDAR_NAME_MAX}
-                value={courseName}
-                onChange={(e) => setCourseName(e.target.value)}
-                placeholder="e.g., 7th Grade ELD or VAPA Choir"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
-              />
-            </div>
-
-            <div className="sm:col-span-3">
-              <label
-                htmlFor="new-cal-cat"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Department Category
-              </label>
-              <select
-                id="new-cal-cat"
-                disabled={!isAdmin}
-                value={category}
-                onChange={(e) => setCategory(e.target.value as CalendarCategory)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
-              >
-                {CALENDAR_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="sm:col-span-2 pb-2">
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  New School Year (YYYY-YYYY)
+                </label>
                 <input
-                  type="checkbox"
-                  disabled={!isAdmin}
-                  checked={isScience}
-                  onChange={(e) => setIsScience(e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  type="text"
+                  required
+                  value={newYearStr}
+                  onChange={(e) => setNewYearStr(e.target.value)}
+                  placeholder="2027-2028"
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
                 />
-                CA NGSS Science
-              </label>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Copy Courses & Standards Settings From
+                </label>
+                <select
+                  value={sourceYearForNew}
+                  onChange={(e) => setSourceYearForNew(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg"
+                >
+                  {availableSchoolYears.map((y) => (
+                    <option key={y} value={y}>
+                      {formatSchoolYearLabel(y)}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
-            <div className="sm:col-span-2">
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700">
+                Pacing Entries Option
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label
+                  className={`p-3 rounded-lg border cursor-pointer flex items-start gap-2.5 ${
+                    newYearCopyMode === 'clean-slate'
+                      ? 'bg-white border-indigo-600 ring-1 ring-indigo-600'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="newYearCopyMode"
+                    checked={newYearCopyMode === 'clean-slate'}
+                    onChange={() => setNewYearCopyMode('clean-slate')}
+                    className="mt-0.5 text-indigo-600"
+                  />
+                  <div className="text-xs">
+                    <div className="font-bold text-slate-900">Clean Slate (Recommended)</div>
+                    <div className="text-slate-500 mt-0.5">
+                      Preserves all courses and Essential/Supporting/Prerequisite/NGSS settings.
+                      Teachers can also copy pacing per-course after breaks are set.
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  className={`p-3 rounded-lg border cursor-pointer flex items-start gap-2.5 ${
+                    newYearCopyMode === 'copy-pacing'
+                      ? 'bg-white border-indigo-600 ring-1 ring-indigo-600'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="newYearCopyMode"
+                    checked={newYearCopyMode === 'copy-pacing'}
+                    onChange={() => setNewYearCopyMode('copy-pacing')}
+                    className="mt-0.5 text-indigo-600"
+                  />
+                  <div className="text-xs">
+                    <div className="font-bold text-slate-900">Copy Previous Year&apos;s Pacing</div>
+                    <div className="text-slate-500 mt-0.5">
+                      Copies all lesson blocks and tagged standards across all courses, aligned
+                      sequentially onto the new year&apos;s student days.
+                    </div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            {newYearError && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {newYearError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={creatingYear}
+                onClick={() => setNewYearOpen(false)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
               <button
                 type="submit"
-                disabled={!isAdmin || creating || !courseName.trim()}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                disabled={creatingYear}
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
               >
-                <Plus className="w-3.5 h-3.5" />
-                {creating ? 'Adding...' : 'Add Calendar'}
+                {creatingYear ? 'Creating Year...' : 'Create School Year'}
               </button>
             </div>
           </form>
+        )}
+      </div>
 
-          {statusMsg && (
-            <p className="mt-3 text-xs font-medium text-emerald-700">{statusMsg}</p>
+      {/* 2. District Calendar: Quarters, Semesters & Non-Student Days (Admin Only) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <CalendarCog className="w-4 h-4 text-indigo-600" />
+              {yearConfig.label} District Grading Periods & Non-Student Days
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Applies school-wide across all calendars. Semester 1 = Q1 + Q2 · Semester 2 = Q3 + Q4.
+            </p>
+          </div>
+          {!isAdmin && (
+            <span className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+              Admin-only editing
+            </span>
+          )}
+        </div>
+
+        {/* Quarters Form */}
+        <form onSubmit={handleSaveQuartersAndMonths} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                First Calendar Month
+              </label>
+              <input
+                type="month"
+                disabled={!isAdmin}
+                value={startMonth}
+                onChange={(e) => setStartMonth(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg disabled:bg-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Last Calendar Month
+              </label>
+              <input
+                type="month"
+                disabled={!isAdmin}
+                value={endMonth}
+                onChange={(e) => setEndMonth(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg disabled:bg-slate-100"
+              />
+            </div>
+
+            {(
+              [
+                { key: 'q1', title: 'Q1 (Sem 1)' },
+                { key: 'q2', title: 'Q2 (Sem 1)' },
+                { key: 'q3', title: 'Q3 (Sem 2)' },
+                { key: 'q4', title: 'Q4 (Sem 2)' },
+              ] as const
+            ).map((q) => (
+              <div key={q.key} className="space-y-1">
+                <span className="block text-[11px] font-bold text-slate-700">{q.title}</span>
+                <div className="space-y-1">
+                  <input
+                    type="date"
+                    aria-label={`${q.title} start`}
+                    disabled={!isAdmin}
+                    value={quarters[q.key].start}
+                    onChange={(e) =>
+                      setQuarters((prev) => ({
+                        ...prev,
+                        [q.key]: { ...prev[q.key], start: e.target.value },
+                      }))
+                    }
+                    className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded disabled:bg-slate-100"
+                  />
+                  <input
+                    type="date"
+                    aria-label={`${q.title} end`}
+                    disabled={!isAdmin}
+                    value={quarters[q.key].end}
+                    onChange={(e) =>
+                      setQuarters((prev) => ({
+                        ...prev,
+                        [q.key]: { ...prev[q.key], end: e.target.value },
+                      }))
+                    }
+                    className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            {datesErrorMsg ? (
+              <span className="text-xs font-medium text-red-700">{datesErrorMsg}</span>
+            ) : datesSavedMsg ? (
+              <span className="text-xs font-medium text-emerald-700">{datesSavedMsg}</span>
+            ) : (
+              <span />
+            )}
+            {isAdmin && (
+              <button
+                type="submit"
+                disabled={savingDates}
+                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                {savingDates ? 'Saving...' : 'Save Quarter & Month Dates'}
+              </button>
+            )}
+          </div>
+        </form>
+
+        {/* PD Days, Holidays & No-School Breaks */}
+        <div className="pt-4 border-t border-slate-100 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+              PD Days, Holidays & No-School Breaks ({yearConfig.nonStudentDays.length})
+            </h3>
+          </div>
+
+          {isAdmin && (
+            <form
+              onSubmit={handleAddNonStudentDays}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end p-3.5 bg-slate-50 border border-slate-200 rounded-xl"
+            >
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Start Date
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={nsStartDate}
+                  onChange={(e) => {
+                    setNsStartDate(e.target.value);
+                    if (!nsEndDate || nsEndDate < e.target.value) {
+                      setNsEndDate(e.target.value);
+                    }
+                  }}
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  End Date (Range)
+                </label>
+                <input
+                  type="date"
+                  min={nsStartDate || undefined}
+                  value={nsEndDate}
+                  onChange={(e) => setNsEndDate(e.target.value)}
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Day Category
+                </label>
+                <select
+                  value={nsType}
+                  onChange={(e) => setNsType(e.target.value as NonStudentDayType)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="holiday">Holiday</option>
+                  <option value="break">No School / Break</option>
+                  <option value="pd">PD Day (Non-Student)</option>
+                </select>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Label
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={VALIDATION_LIMITS.NON_STUDENT_LABEL_MAX}
+                  value={nsLabel}
+                  onChange={(e) => setNsLabel(e.target.value)}
+                  placeholder="e.g., Spring Break or PD Day"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <button
+                  type="submit"
+                  disabled={savingNs || !nsStartDate || !nsLabel.trim()}
+                  className="w-full px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+                >
+                  {savingNs ? 'Adding...' : '+ Add Dates'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {nsErrorMsg && (
+            <p className="text-xs font-medium text-red-700">{nsErrorMsg}</p>
+          )}
+
+          {yearConfig.nonStudentDays.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              No PD days, holidays, or breaks marked yet for {yearConfig.label}.
+            </p>
+          ) : (
+            <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {yearConfig.nonStudentDays.map((ns) => (
+                <div
+                  key={ns.date}
+                  className="px-3.5 py-2 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="font-mono font-semibold text-slate-800 shrink-0">
+                      {ns.date} ({formatShortDate(ns.date)})
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                        ns.type === 'pd'
+                          ? 'bg-slate-700 text-white'
+                          : ns.type === 'holiday'
+                          ? 'bg-rose-700 text-white'
+                          : 'bg-slate-500 text-white'
+                      }`}
+                    >
+                      {ns.type === 'pd' ? 'PD Day' : ns.type === 'holiday' ? 'Holiday' : 'Break'}
+                    </span>
+                    <span className="text-slate-700 truncate">{ns.label}</span>
+                  </div>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={savingNs}
+                      onClick={() => void handleRemoveNonStudentDay(ns.date)}
+                      aria-label={`Remove ${ns.date}`}
+                      className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </div>
 
-      {/* Existing Calendars Directory */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900">
-            Active 2026–2027 Calendars ({calendars.length})
-          </h2>
+      {/* 3. Course Calendars */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              + Add Course Calendar ({yearConfig.label})
+            </h2>
+            <p className="text-xs text-slate-500">
+              Active courses in {yearConfig.label}: {calendars.length}
+            </p>
+          </div>
         </div>
-        <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+
+        <form
+          onSubmit={handleAddCalendar}
+          className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+        >
+          <div className="sm:col-span-5">
+            <label
+              htmlFor="new-cal-name"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              Course / Calendar Name
+            </label>
+            <input
+              id="new-cal-name"
+              type="text"
+              required
+              disabled={!isAdmin}
+              maxLength={VALIDATION_LIMITS.CALENDAR_NAME_MAX}
+              value={courseName}
+              onChange={(e) => setCourseName(e.target.value)}
+              placeholder="e.g., 7th Grade ELD or VAPA Choir"
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
+            />
+          </div>
+
+          <div className="sm:col-span-3">
+            <label
+              htmlFor="new-cal-cat"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              Department Category
+            </label>
+            <select
+              id="new-cal-cat"
+              disabled={!isAdmin}
+              value={category}
+              onChange={(e) => setCategory(e.target.value as CalendarCategory)}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
+            >
+              {CALENDAR_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-2 pb-2">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!isAdmin}
+                checked={isScience}
+                onChange={(e) => setIsScience(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              CA NGSS Science
+            </label>
+          </div>
+
+          <div className="sm:col-span-2">
+            <button
+              type="submit"
+              disabled={!isAdmin || creatingCal || !courseName.trim()}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {creatingCal ? 'Adding...' : 'Add Calendar'}
+            </button>
+          </div>
+        </form>
+
+        {calStatusMsg && (
+          <p className="text-xs font-medium text-emerald-700">{calStatusMsg}</p>
+        )}
+
+        <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-72 overflow-y-auto">
           {calendars.map((cal) => {
-            const isSeed = SEED_CALENDAR_IDS.has(cal.id);
+            const stdCount = standards.filter((s) => s.calendarId === cal.id).length;
+            const entryCount = entries.filter((e) => e.calendarId === cal.id).length;
             return (
               <div
                 key={cal.id}
-                className="px-6 py-2.5 flex items-center justify-between gap-4 text-sm"
+                className="px-4 py-2.5 flex items-center justify-between gap-4 text-xs"
               >
-                <div className="min-w-0 flex items-center gap-3">
-                  <span className="font-medium text-slate-900 truncate">{cal.name}</span>
-                  <span className="text-xs text-slate-500">
+                <div className="min-w-0 flex items-center gap-2.5 flex-wrap">
+                  <span className="font-semibold text-slate-900 truncate">{cal.name}</span>
+                  <span className="text-slate-500">
                     {cal.category}
                     {cal.isScience ? ' · CA NGSS' : ''}
                   </span>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    ({stdCount} stds · {entryCount} paced days)
+                  </span>
                 </div>
-                <div className="shrink-0">
-                  {isAdmin && !isSeed && (
-                    confirmDeleteCalId === cal.id ? (
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void onDeleteCalendar(cal.id);
-                            setConfirmDeleteCalId(null);
-                          }}
-                          className="px-2 py-1 text-xs font-semibold text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
-                        >
-                          Confirm delete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteCalId(null)}
-                          className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteCalId(cal.id)}
-                        aria-label={`Remove ${cal.name}`}
-                        className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )
-                  )}
-                </div>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteTarget({
+                        kind: 'course',
+                        calendar: cal,
+                        standardCount: stdCount,
+                        entryCount,
+                      });
+                      setDeleteConfirmInput('');
+                      setDeleteErrorMsg(null);
+                    }}
+                    aria-label={`Delete ${cal.name}`}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+                )}
               </div>
             );
           })}
+          {calendars.length === 0 && (
+            <div className="px-4 py-6 text-center text-xs text-slate-500">
+              No course calendars in {yearConfig.label} yet. Use the form above to add one.
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Domain Access Control & Admins */}
+      {/* 4. Administrators (No UID Required) & Safety Backup */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <Lock className="w-4 h-4 text-slate-500" />
-            <h2>District Domain Lock (`ALLOWED_DOMAIN`)</h2>
-          </div>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Current setting:{' '}
-            <span className="font-mono font-semibold text-slate-900">
-              {ALLOWED_DOMAIN ? `@${ALLOWED_DOMAIN}` : 'Open for testing (any verified Google account)'}
-            </span>
-          </p>
-          <p className="text-xs text-slate-500 leading-relaxed">
-            Access control is enforced in both{' '}
-            <span className="font-mono">src/config/authConfig.ts</span> and{' '}
-            <span className="font-mono">firestore.rules</span> (<span className="font-mono">allowedDomain()</span>).
-          </p>
-        </div>
-
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <Shield className="w-4 h-4 text-slate-500" />
             <h2>Administrators</h2>
           </div>
 
-          <div className="text-xs text-slate-600 space-y-1">
-            <div>
-              Primary Admin: <span className="font-mono">{BOOTSTRAP_ADMIN_EMAIL}</span>
-            </div>
-            {admins.map((a) => (
-              <div key={a.uid} className="flex items-center justify-between py-1">
-                <span className="font-mono text-slate-700">
-                  {a.email} ({a.uid.slice(0, 8)}…)
-                </span>
-                {isAdmin && a.uid !== user.uid && (
-                  <button
-                    type="button"
-                    onClick={() => void onRevokeAdmin(a.uid)}
-                    className="text-xs text-red-600 hover:underline cursor-pointer"
-                  >
-                    Revoke
-                  </button>
-                )}
-              </div>
-            ))}
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Administrators can edit district Q1–Q4 dates, PD/holiday dates, create new school years,
+            and manage calendars. Select any signed-in staff member or enter their{' '}
+            <span className="font-mono">@{ALLOWED_DOMAIN}</span> email—no Firebase UID needed.
+          </p>
+
+          <div className="text-xs text-slate-700 space-y-1.5 border border-slate-200 rounded-lg p-3 bg-slate-50/50">
+            {mergedAdminEmails.map((email) => {
+              const isPrimary = email === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+              const isSelf = email === user.email?.toLowerCase();
+              const uidRecord = admins.find((a) => a.email.toLowerCase() === email);
+              const emailRecord = adminEmails.find((a) => a.email.toLowerCase() === email);
+
+              return (
+                <div key={email} className="flex items-center justify-between gap-2 py-0.5">
+                  <div className="font-mono text-slate-800 truncate">
+                    {email}
+                    {isPrimary && (
+                      <span className="ml-2 font-sans text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                        Primary Admin
+                      </span>
+                    )}
+                  </div>
+                  {isAdmin && !isPrimary && !isSelf && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (emailRecord) void onRevokeAdminEmail(emailRecord.email);
+                        if (uidRecord) void onRevokeAdminUid(uidRecord.uid);
+                      }}
+                      className="text-xs text-red-600 hover:underline cursor-pointer shrink-0"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           {isAdmin && (
-            <form onSubmit={handleGrantAdmin} className="pt-3 border-t border-slate-100 space-y-2">
-              <div className="text-xs font-semibold text-slate-700">Grant Admin Access</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  required
-                  value={newAdminUid}
-                  onChange={(e) => setNewAdminUid(e.target.value)}
-                  placeholder="Staff Firebase UID"
-                  className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
-                />
-                <input
-                  type="email"
-                  required
-                  value={newAdminEmail}
-                  onChange={(e) => setNewAdminEmail(e.target.value)}
-                  placeholder="Staff Email"
-                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
-                />
-              </div>
+            <form onSubmit={handleGrantAdminSubmit} className="pt-2 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-700">Add Administrator</div>
+
+              {staffProfiles.length > 0 && (
+                <select
+                  value={selectedStaffUid}
+                  onChange={(e) => {
+                    const uid = e.target.value;
+                    setSelectedStaffUid(uid);
+                    const profile = staffProfiles.find((s) => s.uid === uid);
+                    if (profile) {
+                      setNewAdminEmail(profile.email);
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                >
+                  <option value="">Choose a signed-in staff member...</option>
+                  {staffProfiles
+                    .slice()
+                    .sort((a, b) => a.displayName.localeCompare(b.displayName))
+                    .map((s) => (
+                      <option key={s.uid} value={s.uid}>
+                        {s.displayName} ({s.email})
+                      </option>
+                    ))}
+                </select>
+              )}
+
+              <input
+                type="email"
+                required
+                value={newAdminEmail}
+                onChange={(e) => {
+                  setNewAdminEmail(e.target.value);
+                  setSelectedStaffUid('');
+                }}
+                placeholder={`colleague@${ALLOWED_DOMAIN || 'gonzales.k12.ca.us'}`}
+                className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+              />
+
+              {adminStatusMsg && (
+                <p className="text-xs text-emerald-700 font-medium">{adminStatusMsg}</p>
+              )}
+
               <button
                 type="submit"
-                disabled={grantingAdmin}
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                disabled={grantingAdmin || !newAdminEmail.trim()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer disabled:opacity-50"
               >
-                {grantingAdmin ? 'Granting...' : 'Add Admin'}
+                <UserPlus className="w-3.5 h-3.5" />
+                {grantingAdmin ? 'Granting...' : 'Grant Admin Access'}
               </button>
             </form>
           )}
         </div>
+
+        {/* Access Lock & Backup */}
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Lock className="w-4 h-4 text-slate-500" />
+              <h2>District Domain Lock</h2>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Active domain restriction:{' '}
+              <span className="font-mono font-semibold text-slate-900">
+                @{ALLOWED_DOMAIN}
+              </span>
+            </p>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Only verified <span className="font-mono">@{ALLOWED_DOMAIN}</span> Google accounts
+              can sign in or read/write database records.
+            </p>
+          </div>
+
+          <div className="pt-4 border-t border-slate-100 space-y-2.5">
+            <div className="text-sm font-bold text-slate-900">Full Data Backup</div>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Download a JSON snapshot of all school years, district dates, calendars, standards,
+              and teacher pacing entries to store safely in Google Drive.
+            </p>
+            <button
+              type="button"
+              disabled={downloadingBackup}
+              onClick={() => void handleDownloadBackup()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {downloadingBackup ? 'Preparing Backup...' : 'Download Full JSON Backup'}
+            </button>
+          </div>
+        </div>
       </div>
+
+      {/* Safeguarded Delete Course / School Year Modal (requires typing "Yes") */}
+      {deleteTarget && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/50"
+            onClick={() => !deletingTarget && setDeleteTarget(null)}
+            aria-hidden="true"
+          />
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm Permanent Deletion"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (deleteConfirmInput.trim().toLowerCase() !== 'yes') return;
+              setDeletingTarget(true);
+              setDeleteErrorMsg(null);
+              try {
+                if (deleteTarget.kind === 'course') {
+                  await onDeleteCalendar(deleteTarget.calendar.id);
+                  setCalStatusMsg(`Deleted "${deleteTarget.calendar.name}".`);
+                } else {
+                  await onDeleteSchoolYear(deleteTarget.schoolYear);
+                  setNewYearResultMsg(
+                    `Deleted ${formatSchoolYearLabel(deleteTarget.schoolYear)} school year.`
+                  );
+                }
+                setDeleteTarget(null);
+              } catch (err) {
+                setDeleteErrorMsg(
+                  err instanceof Error ? err.message : 'Unable to complete deletion.'
+                );
+              } finally {
+                setDeletingTarget(false);
+              }
+            }}
+            className="relative z-10 w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden"
+          >
+            <div className="p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="p-2 rounded-lg bg-red-100 text-red-700 shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      {deleteTarget.kind === 'course'
+                        ? `Delete "${deleteTarget.calendar.name}"?`
+                        : `Delete ${formatSchoolYearLabel(deleteTarget.schoolYear)} School Year?`}
+                    </h2>
+                    <p className="text-xs font-semibold text-red-700 mt-0.5">
+                      Are you sure? This action cannot be undone.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={deletingTarget}
+                  onClick={() => setDeleteTarget(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {deleteTarget.kind === 'course' ? (
+                <div className="p-3 rounded-lg bg-red-50/70 border border-red-200 text-xs text-slate-700 space-y-1">
+                  <p>
+                    Deleting <strong className="text-slate-900">{deleteTarget.calendar.name}</strong>{' '}
+                    ({deleteTarget.calendar.category} · {yearConfig.label}) will permanently erase:
+                  </p>
+                  <ul className="list-disc list-inside font-medium text-slate-800 tabular-nums">
+                    <li>{deleteTarget.standardCount} standards in this course</li>
+                    <li>{deleteTarget.entryCount} paced calendar days</li>
+                  </ul>
+                </div>
+              ) : (
+                <div className="p-3 rounded-lg bg-red-50/70 border border-red-200 text-xs text-slate-700">
+                  Deleting <strong className="text-slate-900">{formatSchoolYearLabel(deleteTarget.schoolYear)}</strong>{' '}
+                  will permanently erase its grading schedule, non-student dates, all course
+                  calendars, all standards, and all teacher pacing entries for that school year.
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="confirm-delete-yes"
+                  className="block text-xs font-semibold text-slate-800 mb-1.5"
+                >
+                  To confirm permanent deletion, physically type{' '}
+                  <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded border border-slate-300">
+                    Yes
+                  </span>{' '}
+                  below:
+                </label>
+                <input
+                  id="confirm-delete-yes"
+                  type="text"
+                  autoFocus
+                  autoComplete="off"
+                  value={deleteConfirmInput}
+                  onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                  placeholder="Type Yes"
+                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-red-600"
+                />
+              </div>
+
+              {deleteErrorMsg && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                  {deleteErrorMsg}
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={deletingTarget}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  deletingTarget || deleteConfirmInput.trim().toLowerCase() !== 'yes'
+                }
+                className="px-4 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {deletingTarget
+                  ? 'Deleting...'
+                  : deleteTarget.kind === 'course'
+                  ? 'Permanently Delete Course'
+                  : 'Permanently Delete School Year'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
