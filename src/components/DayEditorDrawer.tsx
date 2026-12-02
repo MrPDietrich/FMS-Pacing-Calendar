@@ -1,5 +1,15 @@
-import { AlertCircle, CalendarRange, Check, Search, Trash2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CalendarRange,
+  Check,
+  Clock,
+  Edit3,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import type { PacingAdjustmentDecision } from '../services/pacingService';
 import {
   VALIDATION_LIMITS,
   type CalendarDoc,
@@ -10,11 +20,13 @@ import {
   type StandardType,
 } from '../types/pacing';
 import {
+  detectScheduledStandardDayChanges,
   formatLongDate,
   formatShortDate,
   getDatesInRange,
   getSchoolYearDateBounds,
   matchesNgssFilter,
+  type ScheduledStandardDayChange,
 } from '../utils/calendarUtils';
 import { DayTagBadge } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
@@ -24,6 +36,7 @@ interface DayEditorDrawerProps {
   calendar: CalendarDoc | undefined;
   yearConfig: SchoolYearConfigDoc;
   entry: EntryDoc | undefined;
+  entries: EntryDoc[];
   standards: StandardDoc[];
   ngssFilter: NgssFilter;
   onClose: () => void;
@@ -32,17 +45,44 @@ interface DayEditorDrawerProps {
     topic: string,
     notes: string,
     dayTag: string,
-    standardIds: string[]
+    standardIds: string[],
+    pacingDecisions?: Record<string, PacingAdjustmentDecision>
   ) => Promise<void>;
   onApplyRange: (
     dates: string[],
     topic: string,
     notes: string,
     dayTag: string,
-    standardIds: string[]
+    standardIds: string[],
+    pacingDecisions?: Record<string, PacingAdjustmentDecision>
   ) => Promise<void>;
-  onDeleteDay: (date: string) => Promise<void>;
+  onDeleteDay: (
+    date: string,
+    pacingDecisions?: Record<string, PacingAdjustmentDecision>
+  ) => Promise<void>;
 }
+
+type PendingAction =
+  | {
+      kind: 'single';
+      date: string;
+      topic: string;
+      notes: string;
+      dayTag: string;
+      standardIds: string[];
+    }
+  | {
+      kind: 'range';
+      dates: string[];
+      topic: string;
+      notes: string;
+      dayTag: string;
+      standardIds: string[];
+    }
+  | {
+      kind: 'delete';
+      date: string;
+    };
 
 const GROUP_META: { type: StandardType; heading: string }[] = [
   { type: 'essential', heading: 'Essential Standards' },
@@ -81,6 +121,7 @@ export function DayEditorDrawer({
   calendar,
   yearConfig,
   entry,
+  entries,
   standards,
   ngssFilter,
   onClose,
@@ -103,6 +144,14 @@ export function DayEditorDrawer({
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pendingConfirmation, setPendingConfirmation] = useState<{
+    action: PendingAction;
+    changes: ScheduledStandardDayChange[];
+  } | null>(null);
+  const [decisions, setDecisions] = useState<
+    Record<string, 'keep_plan' | 'adjust_plan'>
+  >({});
+  const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!dateStr) return;
@@ -116,17 +165,24 @@ export function DayEditorDrawer({
     setApplyRangeOpen(false);
     setRangeEndDate(dateStr);
     setConfirmDelete(false);
+    setPendingConfirmation(null);
+    setDecisions({});
+    setDecisionNotes({});
   }, [dateStr, entry]);
 
   useEffect(() => {
     function handleEsc(e: KeyboardEvent) {
       if (e.key === 'Escape' && dateStr) {
-        onClose();
+        if (pendingConfirmation) {
+          setPendingConfirmation(null);
+        } else {
+          onClose();
+        }
       }
     }
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [dateStr, onClose]);
+  }, [dateStr, onClose, pendingConfirmation]);
 
   const calendarStandards = useMemo(() => {
     if (!calendar) return [];
@@ -243,33 +299,124 @@ export function DayEditorDrawer({
     });
   };
 
-  const handleSave = async () => {
+  const executePendingAction = async (
+    action: PendingAction,
+    pacingDecisions?: Record<string, PacingAdjustmentDecision>
+  ) => {
     setSaving(true);
     try {
-      const finalTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
-      if (applyRangeOpen && rangeDates.length > 0) {
-        if (rangeDates.length === 1) {
-          await onSaveSingleDay(rangeDates[0], topic, notes, finalTag, activeSelectedIds);
-        } else {
-          await onApplyRange(rangeDates, topic, notes, finalTag, activeSelectedIds);
-        }
+      if (action.kind === 'single') {
+        await onSaveSingleDay(
+          action.date,
+          action.topic,
+          action.notes,
+          action.dayTag,
+          action.standardIds,
+          pacingDecisions
+        );
+      } else if (action.kind === 'range') {
+        await onApplyRange(
+          action.dates,
+          action.topic,
+          action.notes,
+          action.dayTag,
+          action.standardIds,
+          pacingDecisions
+        );
       } else {
-        await onSaveSingleDay(dateStr, topic, notes, finalTag, activeSelectedIds);
+        await onDeleteDay(action.date, pacingDecisions);
       }
+      setPendingConfirmation(null);
       onClose();
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async () => {
-    setSaving(true);
-    try {
-      await onDeleteDay(dateStr);
-      onClose();
-    } finally {
-      setSaving(false);
+  const triggerWithDayCheck = async (action: PendingAction) => {
+    const calendarAllStandards = standards.filter(
+      (s) => s.calendarId === calendar.id
+    );
+    const changes = detectScheduledStandardDayChanges(
+      calendar.id,
+      entries,
+      calendarAllStandards,
+      action.kind === 'single'
+        ? { type: 'single', date: action.date, standardIds: action.standardIds }
+        : action.kind === 'range'
+        ? { type: 'range', dates: action.dates, standardIds: action.standardIds }
+        : { type: 'delete', date: action.date }
+    );
+
+    if (changes.length === 0) {
+      await executePendingAction(action);
+      return;
     }
+
+    setDecisions({});
+    setDecisionNotes({});
+    setPendingConfirmation({ action, changes });
+  };
+
+  const handleSave = async () => {
+    const finalTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+    if (applyRangeOpen && rangeDates.length > 0) {
+      if (rangeDates.length === 1) {
+        await triggerWithDayCheck({
+          kind: 'single',
+          date: rangeDates[0],
+          topic,
+          notes,
+          dayTag: finalTag,
+          standardIds: activeSelectedIds,
+        });
+      } else {
+        await triggerWithDayCheck({
+          kind: 'range',
+          dates: rangeDates,
+          topic,
+          notes,
+          dayTag: finalTag,
+          standardIds: activeSelectedIds,
+        });
+      }
+    } else {
+      await triggerWithDayCheck({
+        kind: 'single',
+        date: dateStr,
+        topic,
+        notes,
+        dayTag: finalTag,
+        standardIds: activeSelectedIds,
+      });
+    }
+  };
+
+  const handleDelete = async () => {
+    await triggerWithDayCheck({
+      kind: 'delete',
+      date: dateStr,
+    });
+  };
+
+  const allChangesAnswered =
+    pendingConfirmation !== null &&
+    pendingConfirmation.changes.every(
+      (c) => decisions[c.standard.id] === 'keep_plan' || decisions[c.standard.id] === 'adjust_plan'
+    );
+
+  const handleConfirmPacingDecisions = async () => {
+    if (!pendingConfirmation || !allChangesAnswered) return;
+    const pacingDecisions: Record<string, PacingAdjustmentDecision> = {};
+    for (const c of pendingConfirmation.changes) {
+      const mode = decisions[c.standard.id]!;
+      const note = decisionNotes[c.standard.id];
+      pacingDecisions[c.standard.id] = {
+        mode,
+        ...(note && note.trim() ? { note: note.trim() } : {}),
+      };
+    }
+    await executePendingAction(pendingConfirmation.action, pacingDecisions);
   };
 
   const formattedUpdatedAt = entry?.updatedAt?.toDate
@@ -554,6 +701,11 @@ export function DayEditorDrawer({
                       : ''}
                   </span>
                 </div>
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  First-time scheduled days are saved as your initial plan automatically. If you
+                  add or remove days later, we&apos;ll ask whether students needed more/less time
+                  or if you&apos;re fixing the plan.
+                </p>
               </div>
             )}
           </div>
@@ -718,6 +870,221 @@ export function DayEditorDrawer({
             </div>
           </div>
         </div>
+
+        {pendingConfirmation && (
+          <div className="absolute inset-0 z-20 bg-white flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4 bg-amber-50/60">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Confirm Schedule Change
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                  {pendingConfirmation.changes.length === 1
+                    ? 'This standard already has scheduled days. Was this change because students needed more or less time, or are you revising/fixing an accidental entry?'
+                    : 'These standards already have scheduled days. For each one, choose whether students needed more/less time or if you are revising/fixing an accidental entry.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setPendingConfirmation(null)}
+                aria-label="Back to day editor"
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-white rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+              {pendingConfirmation.changes.length > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-xs font-medium text-slate-600">
+                    Apply to all {pendingConfirmation.changes.length} standards:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Record<string, 'keep_plan' | 'adjust_plan'> = {};
+                        for (const c of pendingConfirmation.changes) {
+                          next[c.standard.id] = 'keep_plan';
+                        }
+                        setDecisions(next);
+                      }}
+                      className="px-2.5 py-1 text-xs font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-lg transition-colors cursor-pointer"
+                    >
+                      All: More/Less Time
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Record<string, 'keep_plan' | 'adjust_plan'> = {};
+                        for (const c of pendingConfirmation.changes) {
+                          next[c.standard.id] = 'adjust_plan';
+                        }
+                        setDecisions(next);
+                      }}
+                      className="px-2.5 py-1 text-xs font-semibold text-indigo-800 bg-indigo-100 hover:bg-indigo-200 rounded-lg transition-colors cursor-pointer"
+                    >
+                      All: Fixing / Updating Plan
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {pendingConfirmation.changes.map((change) => {
+                const { standard, oldCount, newCount, currentPlanned } = change;
+                const stepDiff = newCount - oldCount;
+                const isIncrease = stepDiff > 0;
+                const varianceAfter = newCount - currentPlanned;
+                const varianceLabel =
+                  varianceAfter > 0
+                    ? `+${varianceAfter}d`
+                    : varianceAfter < 0
+                    ? `${varianceAfter}d`
+                    : 'On Plan (0d)';
+                const selectedMode = decisions[standard.id];
+
+                return (
+                  <div
+                    key={standard.id}
+                    className="border border-slate-200 rounded-xl p-4 bg-white space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <StandardCodePill code={standard.code} type={standard.type} />
+                          <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                            {oldCount}d → {newCount}d (
+                            {stepDiff > 0 ? `+${stepDiff}d` : `${stepDiff}d`})
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500 line-clamp-2">
+                          {standard.description}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-600 tabular-nums">
+                        Plan: {currentPlanned}d
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDecisions((prev) => ({
+                            ...prev,
+                            [standard.id]: 'keep_plan',
+                          }))
+                        }
+                        className={`text-left p-3 rounded-lg border-2 transition-colors cursor-pointer ${
+                          selectedMode === 'keep_plan'
+                            ? 'border-amber-600 bg-amber-50/70'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                          <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          <span>
+                            {newCount === 0
+                              ? 'Removed / skipped in pacing (needed less time)'
+                              : isIncrease
+                              ? 'Students needed more time than planned'
+                              : 'Students needed less time than planned'}
+                          </span>
+                        </div>
+                        <p className="mt-1 pl-5 text-[11px] text-slate-600">
+                          Keep {currentPlanned}d plan — Year Overview will show{' '}
+                          <span className="font-semibold text-slate-800">{varianceLabel}</span>.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDecisions((prev) => ({
+                            ...prev,
+                            [standard.id]: 'adjust_plan',
+                          }))
+                        }
+                        className={`text-left p-3 rounded-lg border-2 transition-colors cursor-pointer ${
+                          selectedMode === 'adjust_plan'
+                            ? 'border-indigo-600 bg-indigo-50/70'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                          <Edit3 className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                          <span>
+                            {newCount === 0
+                              ? 'Accidentally added / clearing entry (reset plan)'
+                              : 'Just fixing a mistake / updating initial plan'}
+                          </span>
+                        </div>
+                        <p className="mt-1 pl-5 text-[11px] text-slate-600">
+                          {newCount === 0
+                            ? `Clears the ${currentPlanned}d plan completely (returns to unscheduled with no variance).`
+                            : `Updates planned days to ${newCount}d so Year Overview stays On Plan (0d variance).`}
+                        </p>
+                      </button>
+                    </div>
+
+                    {selectedMode === 'keep_plan' && (
+                      <div>
+                        <label
+                          htmlFor={`pacing-note-${standard.id}`}
+                          className="block text-[11px] font-medium text-slate-600 mb-1"
+                        >
+                          Optional note for Year Overview
+                        </label>
+                        <input
+                          id={`pacing-note-${standard.id}`}
+                          type="text"
+                          maxLength={VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX}
+                          value={decisionNotes[standard.id] ?? ''}
+                          onChange={(e) =>
+                            setDecisionNotes((prev) => ({
+                              ...prev,
+                              [standard.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="e.g., Added extra reteach day / Mastered faster than expected"
+                          className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-amber-600"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setPendingConfirmation(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                Back
+              </button>
+              <div className="flex items-center gap-3">
+                {!allChangesAnswered && (
+                  <span className="text-[11px] text-slate-500">
+                    Select an option above to continue
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={saving || !allChangesAnswered}
+                  onClick={handleConfirmPacingDecisions}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {saving ? 'Saving...' : 'Confirm & Save'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </aside>
     </div>
   );

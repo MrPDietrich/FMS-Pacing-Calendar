@@ -1,10 +1,20 @@
-import { ArrowLeftRight, Loader2, RefreshCw, Sparkles } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchYearBundle, type YearBundle } from '../services/pacingService';
 import type { CalendarDoc, StandardDoc } from '../types/pacing';
 import {
   formatSchoolYearLabel,
   getCourseKey,
+  getEffectivePlannedDays,
   getQuarterForDate,
   type QuarterId,
 } from '../utils/calendarUtils';
@@ -29,12 +39,23 @@ const DAY_TAG_GROUPS: { key: string; label: string; matcher: (tag: string) => bo
   { key: 'REVIEW', label: 'Review', matcher: (t) => t === 'REVIEW' },
 ];
 
+interface DomainAggregate {
+  domain: string;
+  uniqueDates: Set<string>;
+  qDates: Record<QuarterId, Set<string>>;
+  tags: string[];
+  totalStandards: number;
+  coveredStandards: number;
+  essentialCount: number;
+}
+
 interface CalendarMetrics {
   qCovered: Record<QuarterId | 'S1' | 'S2' | 'YEAR', Set<string>>;
   qEssentialCovered: Record<QuarterId | 'S1' | 'S2' | 'YEAR', Set<string>>;
   totalActiveStandards: number;
   totalPacedDays: number;
   tagCounts: Record<string, number>;
+  domainStatsByKey: Map<string, DomainAggregate>;
   stdStatsByCode: Map<
     string,
     {
@@ -43,6 +64,7 @@ interface CalendarMetrics {
       domain: string;
       qDays: Record<QuarterId, number>;
       totalDays: number;
+      plannedDays: number | null;
       tags: string[];
     }
   >;
@@ -59,6 +81,7 @@ function computeCalendarMetrics(
     (s) => s.calendarId === calendar.id && s.type !== 'unassigned'
   );
   const stdById = new Map<string, StandardDoc>();
+  const domainStatsByKey = new Map<string, DomainAggregate>();
   const stdStatsByCode = new Map<
     string,
     {
@@ -67,6 +90,7 @@ function computeCalendarMetrics(
       domain: string;
       qDays: Record<QuarterId, number>;
       totalDays: number;
+      plannedDays: number | null;
       tags: string[];
     }
   >();
@@ -81,8 +105,31 @@ function computeCalendarMetrics(
         domain: s.domain,
         qDays: { Q1: 0, Q2: 0, Q3: 0, Q4: 0 },
         totalDays: 0,
+        plannedDays: typeof s.plannedDays === 'number' ? s.plannedDays : null,
         tags: [],
       });
+      const dLabel = s.domain.trim() || 'General';
+      const dKey = dLabel.toLowerCase();
+      let dStat = domainStatsByKey.get(dKey);
+      if (!dStat) {
+        dStat = {
+          domain: dLabel,
+          uniqueDates: new Set(),
+          qDates: {
+            Q1: new Set(),
+            Q2: new Set(),
+            Q3: new Set(),
+            Q4: new Set(),
+          },
+          tags: [],
+          totalStandards: 0,
+          coveredStandards: 0,
+          essentialCount: 0,
+        };
+        domainStatsByKey.set(dKey, dStat);
+      }
+      dStat.totalStandards++;
+      if (s.type === 'essential') dStat.essentialCount++;
     }
   }
 
@@ -133,10 +180,13 @@ function computeCalendarMetrics(
       }
     }
 
+    const entryDomainKeys = new Set<string>();
     for (const stdId of entry.standardIds) {
       const std = stdById.get(stdId);
       if (!std) continue;
       const codeKey = std.code.trim().toUpperCase();
+      const dKey = (std.domain.trim() || 'General').toLowerCase();
+      entryDomainKeys.add(dKey);
       qCovered.YEAR.add(codeKey);
       if (std.type === 'essential') qEssentialCovered.YEAR.add(codeKey);
 
@@ -161,6 +211,25 @@ function computeCalendarMetrics(
         }
       }
     }
+
+    for (const dKey of entryDomainKeys) {
+      const dStat = domainStatsByKey.get(dKey);
+      if (!dStat) continue;
+      dStat.uniqueDates.add(entry.date);
+      if (q) dStat.qDates[q].add(entry.date);
+      if (entry.dayTag && !dStat.tags.includes(entry.dayTag)) {
+        dStat.tags.push(entry.dayTag);
+      }
+    }
+  }
+
+  for (const stat of stdStatsByCode.values()) {
+    stat.plannedDays = getEffectivePlannedDays(stat.plannedDays, stat.totalDays);
+    if (stat.totalDays > 0) {
+      const dKey = (stat.domain.trim() || 'General').toLowerCase();
+      const dStat = domainStatsByKey.get(dKey);
+      if (dStat) dStat.coveredStandards++;
+    }
   }
 
   return {
@@ -169,6 +238,7 @@ function computeCalendarMetrics(
     totalActiveStandards: stdStatsByCode.size,
     totalPacedDays,
     tagCounts,
+    domainStatsByKey,
     stdStatsByCode,
   };
 }
@@ -188,6 +258,7 @@ export function ComparisonView({
   const [calIdA, setCalIdA] = useState(defaultCalendarIdA || '');
   const [calIdB, setCalIdB] = useState('');
   const [scopeWindow, setScopeWindow] = useState<'YEAR' | 'S1' | 'S2' | QuarterId>('YEAR');
+  const [expandedDomains, setExpandedDomains] = useState<Set<string>>(() => new Set());
 
   const [bundlesByYear, setBundlesByYear] = useState<Record<string, YearBundle>>({});
   const [loadingYears, setLoadingYears] = useState<Record<string, boolean>>({});
@@ -283,6 +354,57 @@ export function ComparisonView({
         };
       });
   }, [metricsA, metricsB]);
+
+  const domainGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        domainKey: string;
+        domainLabel: string;
+        rows: typeof combinedStandardRows;
+      }
+    >();
+
+    for (const row of combinedStandardRows) {
+      const label = row.domain.trim() || 'General';
+      const domainKey = label.toLowerCase();
+      let grp = map.get(domainKey);
+      if (!grp) {
+        grp = { domainKey, domainLabel: label, rows: [] };
+        map.set(domainKey, grp);
+      }
+      grp.rows.push(row);
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.domainKey === 'general') return 1;
+      if (b.domainKey === 'general') return -1;
+      return a.domainLabel.localeCompare(b.domainLabel);
+    });
+  }, [combinedStandardRows]);
+
+  const allDomainsExpanded =
+    domainGroups.length > 0 && domainGroups.every((g) => expandedDomains.has(g.domainKey));
+
+  const toggleDomainExpanded = (domainKey: string) => {
+    setExpandedDomains((prev) => {
+      const next = new Set(prev);
+      if (next.has(domainKey)) {
+        next.delete(domainKey);
+      } else {
+        next.add(domainKey);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllDomains = () => {
+    if (allDomainsExpanded) {
+      setExpandedDomains(new Set());
+    } else {
+      setExpandedDomains(new Set(domainGroups.map((g) => g.domainKey)));
+    }
+  };
 
   const isLoading = Boolean(loadingYears[yearA] || loadingYears[yearB]);
 
@@ -560,27 +682,50 @@ export function ComparisonView({
               </div>
             </div>
 
-            {/* Standard-by-Standard Diff Table */}
+            {/* Domain & Standard-by-Standard Diff Table */}
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900">
-                    Standard-by-Standard Pacing Comparison
+                    Domain &amp; Standard-by-Standard Pacing Comparison
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Instructional days and quarter placement matched by standard code.
+                    Grouped by domain overall — click any domain or expand all to compare individual substandards.
                   </p>
                 </div>
-                <span className="text-xs font-semibold text-slate-600 tabular-nums">
-                  {combinedStandardRows.length} standards
-                </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                    {domainGroups.length} {domainGroups.length === 1 ? 'domain' : 'domains'} ·{' '}
+                    {combinedStandardRows.length}{' '}
+                    {combinedStandardRows.length === 1 ? 'standard' : 'standards'}
+                  </span>
+                  {domainGroups.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={toggleAllDomains}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors cursor-pointer"
+                    >
+                      {allDomainsExpanded ? (
+                        <>
+                          <ChevronsDownUp className="w-3.5 h-3.5" />
+                          Collapse to Domains
+                        </>
+                      ) : (
+                        <>
+                          <ChevronsUpDown className="w-3.5 h-3.5" />
+                          Expand All Substandards
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs min-w-[760px]">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600">
-                      <th className="px-4 py-2.5">Standard</th>
+                      <th className="px-4 py-2.5">Domain / Standard</th>
                       <th className="px-3 py-2.5 text-indigo-900">
                         Calendar A ({formatSchoolYearLabel(yearA)})
                       </th>
@@ -591,10 +736,22 @@ export function ComparisonView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {combinedStandardRows.map((row) => {
-                      const aDays = row.a?.totalDays || 0;
-                      const bDays = row.b?.totalDays || 0;
-                      const delta = bDays - aDays;
+                    {domainGroups.map((group) => {
+                      const isExpanded = expandedDomains.has(group.domainKey);
+                      const domA = metricsA.domainStatsByKey.get(group.domainKey);
+                      const domB = metricsB.domainStatsByKey.get(group.domainKey);
+                      const domDaysA = domA?.uniqueDates.size || 0;
+                      const domDaysB = domB?.uniqueDates.size || 0;
+                      const domDelta = domDaysB - domDaysA;
+
+                      const fmtDomainQuarters = (qDates: Record<QuarterId, Set<string>> | undefined) => {
+                        if (!qDates) return '—';
+                        const parts = (['Q1', 'Q2', 'Q3', 'Q4'] as QuarterId[])
+                          .filter((q) => qDates[q].size > 0)
+                          .map((q) => `${q}:${qDates[q].size}d`);
+                        return parts.length > 0 ? parts.join(' · ') : '0d scheduled';
+                      };
+
                       const fmtQuarters = (qDays: Record<QuarterId, number> | undefined) => {
                         if (!qDays) return '—';
                         const parts = (['Q1', 'Q2', 'Q3', 'Q4'] as QuarterId[])
@@ -604,73 +761,198 @@ export function ComparisonView({
                       };
 
                       return (
-                        <tr key={row.codeKey} className="hover:bg-slate-50/60">
-                          <td className="px-4 py-2.5">
-                            <div className="flex items-center gap-2">
-                              <StandardCodePill code={row.code} type={row.type} />
-                              <span className="text-[11px] text-slate-500 truncate max-w-[200px]">
-                                {row.domain}
+                        <Fragment key={group.domainKey}>
+                          <tr className="bg-slate-50/80 hover:bg-slate-100/80 transition-colors">
+                            <td className="px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() => toggleDomainExpanded(group.domainKey)}
+                                aria-expanded={isExpanded}
+                                className="flex items-center gap-2 text-left group cursor-pointer"
+                              >
+                                <span className="w-5 h-5 rounded border border-slate-300 bg-white flex items-center justify-center text-slate-600 group-hover:border-indigo-400 group-hover:text-indigo-700 shrink-0">
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  )}
+                                </span>
+                                <div>
+                                  <div className="font-bold text-slate-900 group-hover:text-indigo-700">
+                                    {group.domainLabel}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {group.rows.length}{' '}
+                                    {group.rows.length === 1 ? 'substandard' : 'substandards'} ·{' '}
+                                    {isExpanded ? 'Click to collapse' : 'Click to view substandards'}
+                                  </div>
+                                </div>
+                              </button>
+                            </td>
+
+                            <td className="px-3 py-3 tabular-nums">
+                              {domA ? (
+                                <div className="space-y-1">
+                                  <div className="font-bold text-slate-900">
+                                    {domDaysA}d{' '}
+                                    <span className="font-medium text-indigo-700">
+                                      ({domA.coveredStandards}/{domA.totalStandards} stds)
+                                    </span>{' '}
+                                    <span className="font-normal text-slate-500">
+                                      ({fmtDomainQuarters(domA.qDates)})
+                                    </span>
+                                  </div>
+                                  {domA.tags.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {domA.tags.slice(0, 4).map((t) => (
+                                        <DayTagBadge key={t} tag={t} />
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">Not in A</span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3 tabular-nums">
+                              {domB ? (
+                                <div className="space-y-1">
+                                  <div className="font-bold text-slate-900">
+                                    {domDaysB}d{' '}
+                                    <span className="font-medium text-emerald-700">
+                                      ({domB.coveredStandards}/{domB.totalStandards} stds)
+                                    </span>{' '}
+                                    <span className="font-normal text-slate-500">
+                                      ({fmtDomainQuarters(domB.qDates)})
+                                    </span>
+                                  </div>
+                                  {domB.tags.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {domB.tags.slice(0, 4).map((t) => (
+                                        <DayTagBadge key={t} tag={t} />
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">Not in B</span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-3 text-center font-bold tabular-nums">
+                              <span
+                                className={
+                                  domDelta > 0
+                                    ? 'text-emerald-700'
+                                    : domDelta < 0
+                                    ? 'text-amber-700'
+                                    : 'text-slate-500'
+                                }
+                              >
+                                {domDelta > 0 ? `+${domDelta}d` : domDelta < 0 ? `${domDelta}d` : '0'}
                               </span>
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 tabular-nums">
-                            {row.a ? (
-                              <div className="space-y-1">
-                                <div className="font-semibold text-slate-900">
-                                  {aDays}d{' '}
-                                  <span className="font-normal text-slate-500">
-                                    ({fmtQuarters(row.a.qDays)})
-                                  </span>
-                                </div>
-                                {row.a.tags.length > 0 && (
-                                  <div className="flex flex-wrap gap-1">
-                                    {row.a.tags.slice(0, 3).map((t) => (
-                                      <DayTagBadge key={t} tag={t} />
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-slate-400">Not in A</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 tabular-nums">
-                            {row.b ? (
-                              <div className="space-y-1">
-                                <div className="font-semibold text-slate-900">
-                                  {bDays}d{' '}
-                                  <span className="font-normal text-slate-500">
-                                    ({fmtQuarters(row.b.qDays)})
-                                  </span>
-                                </div>
-                                {row.b.tags.length > 0 && (
-                                  <div className="flex flex-wrap gap-1">
-                                    {row.b.tags.slice(0, 3).map((t) => (
-                                      <DayTagBadge key={t} tag={t} />
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-slate-400">Not in B</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-center font-semibold tabular-nums">
-                            <span
-                              className={
-                                delta > 0
-                                  ? 'text-emerald-700'
-                                  : delta < 0
-                                  ? 'text-amber-700'
-                                  : 'text-slate-400'
-                              }
-                            >
-                              {delta > 0 ? `+${delta}d` : delta < 0 ? `${delta}d` : '0'}
-                            </span>
-                          </td>
-                        </tr>
+                            </td>
+                          </tr>
+
+                          {isExpanded &&
+                            group.rows.map((row) => {
+                              const aDays = row.a?.totalDays || 0;
+                              const bDays = row.b?.totalDays || 0;
+                              const delta = bDays - aDays;
+
+                              return (
+                                <tr
+                                  key={`${group.domainKey}__${row.codeKey}`}
+                                  className="bg-white hover:bg-slate-50/70"
+                                >
+                                  <td className="pl-11 pr-4 py-2.5">
+                                    <div className="flex items-center gap-2">
+                                      <StandardCodePill code={row.code} type={row.type} />
+                                      <span className="text-[11px] text-slate-500 capitalize">
+                                        {row.type}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="px-3 py-2.5 tabular-nums">
+                                    {row.a ? (
+                                      <div className="space-y-1">
+                                        <div className="font-semibold text-slate-900">
+                                          {aDays}d{' '}
+                                          {row.a.plannedDays !== null && (
+                                            <span className="text-[11px] font-medium text-indigo-700 mr-1">
+                                              (Plan: {row.a.plannedDays}d)
+                                            </span>
+                                          )}
+                                          <span className="font-normal text-slate-500">
+                                            ({fmtQuarters(row.a.qDays)})
+                                          </span>
+                                        </div>
+                                        {row.a.tags.length > 0 && (
+                                          <div className="flex flex-wrap gap-1">
+                                            {row.a.tags.slice(0, 3).map((t) => (
+                                              <DayTagBadge key={t} tag={t} />
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-slate-400">Not in A</span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2.5 tabular-nums">
+                                    {row.b ? (
+                                      <div className="space-y-1">
+                                        <div className="font-semibold text-slate-900">
+                                          {bDays}d{' '}
+                                          {row.b.plannedDays !== null && (
+                                            <span className="text-[11px] font-medium text-emerald-700 mr-1">
+                                              (Plan: {row.b.plannedDays}d)
+                                            </span>
+                                          )}
+                                          <span className="font-normal text-slate-500">
+                                            ({fmtQuarters(row.b.qDays)})
+                                          </span>
+                                        </div>
+                                        {row.b.tags.length > 0 && (
+                                          <div className="flex flex-wrap gap-1">
+                                            {row.b.tags.slice(0, 3).map((t) => (
+                                              <DayTagBadge key={t} tag={t} />
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-slate-400">Not in B</span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-center font-semibold tabular-nums">
+                                    <span
+                                      className={
+                                        delta > 0
+                                          ? 'text-emerald-700'
+                                          : delta < 0
+                                          ? 'text-amber-700'
+                                          : 'text-slate-400'
+                                      }
+                                    >
+                                      {delta > 0 ? `+${delta}d` : delta < 0 ? `${delta}d` : '0'}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                        </Fragment>
                       );
                     })}
+
+                    {domainGroups.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="px-6 py-8 text-center text-xs text-slate-500">
+                          No active standards found on either selected calendar yet.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>

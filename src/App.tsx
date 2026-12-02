@@ -52,12 +52,15 @@ import {
   exportFullBackupPayload,
   fetchYearBundle,
   grantAdminAccess,
+  importFullBackupPayload,
+  resetStandardPacingAndEntries,
   revokeAdminByEmail,
   revokeAdminByUid,
   saveEntry,
   saveSchoolYearConfig,
   seedInitialDataIfNeeded,
   updateStandard,
+  updateStandardPacingPlan,
   updateStandardType,
   upsertStaffProfile,
 } from './services/pacingService';
@@ -598,6 +601,7 @@ function PacingWorkspace() {
             calendar={selectedCalendar}
             calendars={calendars}
             standards={standards}
+            entries={entries}
             ngssFilter={ngssFilter}
             onChangeNgssFilter={setNgssFilter}
             syncState={syncState}
@@ -611,6 +615,11 @@ function PacingWorkspace() {
             }
             onUpdateStandard={(standardId, data) =>
               runWithSync(() => updateStandard(user, standardId, data))
+            }
+            onUpdatePacingPlan={(standardId, plannedDays, pacingNote) =>
+              runWithSync(() =>
+                updateStandardPacingPlan(user, standardId, plannedDays, pacingNote)
+              )
             }
             onDeleteStandard={(standardId) =>
               runWithSync(() => deleteStandard(standardId))
@@ -649,6 +658,24 @@ function PacingWorkspace() {
               setEditingDateStr(dateStr);
             }}
             onOpenDistrictSettings={() => setActiveTab('settings')}
+            onUpdatePacingPlan={(standardId, plannedDays, pacingNote) =>
+              runWithSync(() =>
+                updateStandardPacingPlan(user, standardId, plannedDays, pacingNote)
+              )
+            }
+            onResetStandardRecord={(standardId, options) =>
+              selectedCalendar
+                ? runWithSync(() =>
+                    resetStandardPacingAndEntries(
+                      user,
+                      selectedCalendar.id,
+                      standardId,
+                      entries,
+                      options
+                    )
+                  )
+                : Promise.resolve()
+            }
           />
         ) : effectiveTab === 'coverage' ? (
           <CoverageSummaryView
@@ -741,6 +768,9 @@ function PacingWorkspace() {
               runWithSync(() => revokeAdminByEmail(email))
             }
             onDownloadBackup={handleDownloadBackup}
+            onImportBackup={(payload, mode) =>
+              runWithSync(() => importFullBackupPayload(user, payload, mode))
+            }
           />
         )}
       </main>
@@ -750,10 +780,11 @@ function PacingWorkspace() {
         calendar={selectedCalendar}
         yearConfig={activeYearConfig}
         entry={activeEditingEntry}
+        entries={entries}
         standards={standards}
         ngssFilter={ngssFilter}
         onClose={() => setEditingDateStr(null)}
-        onSaveSingleDay={(date, topic, notes, dayTag, standardIds) =>
+        onSaveSingleDay={(date, topic, notes, dayTag, standardIds, pacingDecisions) =>
           selectedCalendar
             ? runWithSync(() =>
                 saveEntry(
@@ -764,12 +795,21 @@ function PacingWorkspace() {
                   notes,
                   dayTag,
                   standardIds,
-                  activeSchoolYear
+                  activeSchoolYear,
+                  {
+                    calendarEntries: entries.filter(
+                      (e) => e.calendarId === selectedCalendar.id
+                    ),
+                    calendarStandards: standards.filter(
+                      (s) => s.calendarId === selectedCalendar.id
+                    ),
+                    pacingDecisions,
+                  }
                 )
               )
             : Promise.resolve()
         }
-        onApplyRange={(dates, topic, notes, dayTag, standardIds) =>
+        onApplyRange={(dates, topic, notes, dayTag, standardIds, pacingDecisions) =>
           selectedCalendar
             ? runWithSync(() =>
                 applyEntryToDateRange(
@@ -780,14 +820,33 @@ function PacingWorkspace() {
                   notes,
                   dayTag,
                   standardIds,
-                  activeSchoolYear
+                  activeSchoolYear,
+                  {
+                    calendarEntries: entries.filter(
+                      (e) => e.calendarId === selectedCalendar.id
+                    ),
+                    calendarStandards: standards.filter(
+                      (s) => s.calendarId === selectedCalendar.id
+                    ),
+                    pacingDecisions,
+                  }
                 )
               )
             : Promise.resolve()
         }
-        onDeleteDay={(date) =>
+        onDeleteDay={(date, pacingDecisions) =>
           selectedCalendar
-            ? runWithSync(() => deleteEntry(selectedCalendar.id, date))
+            ? runWithSync(() =>
+                deleteEntry(selectedCalendar.id, date, user, {
+                  calendarEntries: entries.filter(
+                    (e) => e.calendarId === selectedCalendar.id
+                  ),
+                  calendarStandards: standards.filter(
+                    (s) => s.calendarId === selectedCalendar.id
+                  ),
+                  pacingDecisions,
+                })
+              )
             : Promise.resolve()
         }
       />

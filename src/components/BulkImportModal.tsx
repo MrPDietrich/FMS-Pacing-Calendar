@@ -113,7 +113,8 @@ export function BulkImportModal({
               Bulk Import Standards (JSON or CSV)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Expected fields: code, description, gradeLevel, domain, type, ngssModel
+              Expected fields: code, description, gradeLevel, domain, type, ngssModel (optional:
+              plannedDays, pacingNote)
             </p>
           </div>
           <button

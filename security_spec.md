@@ -25,3 +25,4 @@
 13. **Domain Bypass**: Verified Google account outside `@gonzales.k12.ca.us` (e.g., `@gmail.com`) attempting read/write.
 14. **Non-Admin District Calendar Tampering**: Non-admin staff attempting `update` on `/schoolYears/2026-2027` to alter Quarter dates or Holidays/PD days, or creating `/schoolYears/2027-2028`.
 15. **Staff Profile Impersonation**: Staff attempting `create`/`update` on `/staffProfiles/{anotherUid}` or spoofing another staff member's email.
+16. **Invalid Planned Days / Oversized Pacing Note**: Staff attempting to write `plannedDays: -5`, `plannedDays: 999`, or a 1,000-character `pacingNote` on `/standards/{standardId}`.

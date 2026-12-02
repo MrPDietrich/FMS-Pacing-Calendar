@@ -8,11 +8,13 @@ import {
   Plus,
   Shield,
   Trash2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ALLOWED_DOMAIN, BOOTSTRAP_ADMIN_EMAIL, SCHOOL_YEAR } from '../config/authConfig';
+import { parseFullBackupJson, type FullBackupPayload } from '../services/pacingService';
 import {
   CALENDAR_CATEGORIES,
   VALIDATION_LIMITS,
@@ -68,6 +70,15 @@ interface SettingsViewProps {
   onRevokeAdminUid: (uid: string) => Promise<void>;
   onRevokeAdminEmail: (email: string) => Promise<void>;
   onDownloadBackup: () => Promise<void>;
+  onImportBackup: (
+    payload: FullBackupPayload,
+    mode: 'missing-only' | 'merge-overwrite'
+  ) => Promise<{
+    schoolYearsRestored: number;
+    calendarsRestored: number;
+    standardsRestored: number;
+    entriesRestored: number;
+  }>;
 }
 
 type DeleteTarget =
@@ -96,6 +107,7 @@ export function SettingsView({
   onRevokeAdminUid,
   onRevokeAdminEmail,
   onDownloadBackup,
+  onImportBackup,
 }: SettingsViewProps) {
   // Add calendar state
   const [courseName, setCourseName] = useState('');
@@ -143,6 +155,17 @@ export function SettingsView({
   const [newYearError, setNewYearError] = useState<string | null>(null);
 
   const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const backupFileRef = useRef<HTMLInputElement>(null);
+  const [restoreCandidate, setRestoreCandidate] = useState<{
+    filename: string;
+    payload: FullBackupPayload;
+  } | null>(null);
+  const [restoreMode, setRestoreMode] = useState<'missing-only' | 'merge-overwrite'>(
+    'missing-only'
+  );
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [restoreErrorMsg, setRestoreErrorMsg] = useState<string | null>(null);
+  const [restoreSuccessMsg, setRestoreSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setStartMonth(yearConfig.startMonth);
@@ -1075,21 +1098,67 @@ export function SettingsView({
             </p>
           </div>
 
-          <div className="pt-4 border-t border-slate-100 space-y-2.5">
-            <div className="text-sm font-bold text-slate-900">Full Data Backup</div>
+          <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="text-sm font-bold text-slate-900">Full Data Backup &amp; Restore</div>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Download a JSON snapshot of all school years, district dates, calendars, standards,
-              and teacher pacing entries to store safely in Google Drive.
+              Your live calendar entries and standards live in Cloud Firestore—future UI updates or
+              GitHub pushes never erase existing data. Download a full JSON snapshot anytime, or
+              restore from a saved backup file.
             </p>
-            <button
-              type="button"
-              disabled={downloadingBackup}
-              onClick={() => void handleDownloadBackup()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer disabled:opacity-50"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {downloadingBackup ? 'Preparing Backup...' : 'Download Full JSON Backup'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={downloadingBackup}
+                onClick={() => void handleDownloadBackup()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {downloadingBackup ? 'Preparing Backup...' : 'Download Full JSON Backup'}
+              </button>
+
+              {isAdmin && (
+                <>
+                  <input
+                    ref={backupFileRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setRestoreErrorMsg(null);
+                      setRestoreSuccessMsg(null);
+                      try {
+                        const text = await file.text();
+                        const payload = parseFullBackupJson(text);
+                        setRestoreMode('missing-only');
+                        setRestoreCandidate({ filename: file.name, payload });
+                      } catch (err) {
+                        setRestoreErrorMsg(
+                          err instanceof Error ? err.message : 'Unable to read backup file.'
+                        );
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => backupFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Import / Restore JSON Backup
+                  </button>
+                </>
+              )}
+            </div>
+
+            {restoreErrorMsg && (
+              <p className="text-xs font-medium text-red-700">{restoreErrorMsg}</p>
+            )}
+            {restoreSuccessMsg && (
+              <p className="text-xs font-medium text-emerald-700">{restoreSuccessMsg}</p>
+            )}
           </div>
         </div>
       </div>
@@ -1232,6 +1301,138 @@ export function SettingsView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Restore Full JSON Backup Modal */}
+      {restoreCandidate && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/50"
+            onClick={() => !restoringBackup && setRestoreCandidate(null)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Restore Full JSON Backup"
+            className="relative z-10 w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Upload className="w-4 h-4 text-indigo-600" />
+                <h2 className="text-base font-bold text-slate-900">
+                  Import / Restore JSON Backup
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={restoringBackup}
+                onClick={() => setRestoreCandidate(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1 text-xs">
+                <div className="font-semibold text-slate-900 truncate">
+                  File: {restoreCandidate.filename}
+                </div>
+                {restoreCandidate.payload.exportedAt && (
+                  <div className="text-slate-500">
+                    Exported: {new Date(restoreCandidate.payload.exportedAt).toLocaleString()}
+                  </div>
+                )}
+                <div className="pt-1 font-medium text-slate-700 tabular-nums">
+                  {restoreCandidate.payload.schoolYears.length} school years ·{' '}
+                  {restoreCandidate.payload.calendars.length} courses ·{' '}
+                  {restoreCandidate.payload.standards.length} standards ·{' '}
+                  {restoreCandidate.payload.entries.length} paced calendar days
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setRestoreMode('missing-only')}
+                  className={`w-full text-left p-3.5 rounded-xl border-2 transition-colors cursor-pointer ${
+                    restoreMode === 'missing-only'
+                      ? 'border-indigo-600 bg-indigo-50/60'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-slate-900">
+                    Restore missing items only (Recommended — keeps current live edits)
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">
+                    Adds any school years, courses, standards, or pacing days from the backup that
+                    are not currently in Firestore without overwriting newer work.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRestoreMode('merge-overwrite')}
+                  className={`w-full text-left p-3.5 rounded-xl border-2 transition-colors cursor-pointer ${
+                    restoreMode === 'merge-overwrite'
+                      ? 'border-amber-600 bg-amber-50/60'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-slate-900">
+                    Restore &amp; overwrite matching records from backup
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">
+                    Adds missing records and reverts matching existing courses, standards, and
+                    calendar entries back to the values stored in this backup file.
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={restoringBackup}
+                onClick={() => setRestoreCandidate(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={restoringBackup}
+                onClick={async () => {
+                  setRestoringBackup(true);
+                  setRestoreErrorMsg(null);
+                  try {
+                    const res = await onImportBackup(restoreCandidate.payload, restoreMode);
+                    setRestoreCandidate(null);
+                    setRestoreSuccessMsg(
+                      `Restored ${res.schoolYearsRestored} school year(s), ${res.calendarsRestored} course(s), ${res.standardsRestored} standard(s), and ${res.entriesRestored} calendar entry(s).`
+                    );
+                  } catch (err) {
+                    setRestoreCandidate(null);
+                    setRestoreErrorMsg(
+                      err instanceof Error ? err.message : 'Backup restore failed.'
+                    );
+                  } finally {
+                    setRestoringBackup(false);
+                  }
+                }}
+                className={`px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer disabled:opacity-50 ${
+                  restoreMode === 'merge-overwrite'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-indigo-600 hover:bg-indigo-700'
+                }`}
+              >
+                {restoringBackup ? 'Restoring Backup...' : 'Restore Backup'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

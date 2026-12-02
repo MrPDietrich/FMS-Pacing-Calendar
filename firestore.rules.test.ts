@@ -141,4 +141,12 @@ export const DIRTY_DOZEN_TEST_CASES = [
     payload: { uid: 'other-teacher-uid', email: 'teacher@gonzales.k12.ca.us', displayName: 'Spoof', lastSeenAt: 'SERVER_TIMESTAMP' },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: '16. Out-of-range plannedDays (>365) or oversized pacingNote (>500 chars)',
+    auth: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', email_verified: true },
+    collection: 'standards',
+    docId: 'std-1',
+    payload: { plannedDays: 999, pacingNote: 'N'.repeat(600) },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

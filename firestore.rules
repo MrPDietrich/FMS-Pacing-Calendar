@@ -188,7 +188,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'calendarId', 'sourceStandardId', 'code', 'description', 'gradeLevel', 'domain',
-          'type', 'ngssModel', 'schoolYear', 'updatedBy', 'updatedByUid', 'updatedAt'
+          'type', 'ngssModel', 'plannedDays', 'pacingNote', 'schoolYear',
+          'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         isValidId(data.calendarId) &&
         (!('sourceStandardId' in data) || isValidId(data.sourceStandardId)) &&
@@ -198,6 +199,8 @@ service cloud.firestore {
         data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 120 &&
         data.type in ['essential', 'supporting', 'prerequisite', 'unassigned'] &&
         data.ngssModel in ['integrated', 'discipline-specific', 'both', 'none'] &&
+        (!('plannedDays' in data) || data.plannedDays == null || (data.plannedDays is int && data.plannedDays >= 0 && data.plannedDays <= 365)) &&
+        (!('pacingNote' in data) || (data.pacingNote is string && data.pacingNote.size() <= 500)) &&
         isValidSchoolYear(data.schoolYear) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120 &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
@@ -304,9 +307,15 @@ service cloud.firestore {
         incoming().schoolYear == existing().schoolYear &&
         (
           incoming().diff(existing()).affectedKeys().hasOnly(['type', 'updatedBy', 'updatedByUid', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['plannedDays', 'updatedBy', 'updatedByUid', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['plannedDays', 'pacingNote', 'updatedBy', 'updatedByUid', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'code', 'description', 'gradeLevel', 'domain', 'type', 'ngssModel',
             'updatedBy', 'updatedByUid', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'description', 'gradeLevel', 'domain', 'type', 'ngssModel',
+            'plannedDays', 'pacingNote', 'updatedBy', 'updatedByUid', 'updatedAt'
           ])
         );
       allow delete: if isAuthorizedStaff() && isValidId(standardId);

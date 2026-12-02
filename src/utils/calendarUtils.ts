@@ -413,6 +413,156 @@ export function matchesNgssFilter(
   return standard.ngssModel === ngssFilter;
 }
 
+export type PacingVarianceStatus = 'unset' | 'increased' | 'decreased' | 'on-plan';
+
+export interface PacingVariance {
+  planned: number | null;
+  actual: number;
+  diff: number | null;
+  status: PacingVarianceStatus;
+  shortLabel: string;
+  longLabel: string;
+}
+
+export function getEffectivePlannedDays(
+  plannedDays: number | null | undefined,
+  actualDays: number
+): number | null {
+  if (typeof plannedDays === 'number' && Number.isFinite(plannedDays)) {
+    return Math.min(Math.max(0, Math.round(plannedDays)), 365);
+  }
+  return actualDays > 0 ? Math.min(Math.max(0, Math.round(actualDays)), 365) : null;
+}
+
+export function computeStandardPacingVariance(
+  plannedDays: number | null | undefined,
+  actualDays: number
+): PacingVariance {
+  const planned = getEffectivePlannedDays(plannedDays, actualDays);
+  if (planned === null) {
+    return {
+      planned: null,
+      actual: actualDays,
+      diff: null,
+      status: 'unset',
+      shortLabel: '—',
+      longLabel: 'Not Scheduled Yet',
+    };
+  }
+  const diff = actualDays - planned;
+  if (diff > 0) {
+    return {
+      planned,
+      actual: actualDays,
+      diff,
+      status: 'increased',
+      shortLabel: `+${diff}d`,
+      longLabel: `+${diff}d (Took Longer)`,
+    };
+  }
+  if (diff < 0) {
+    return {
+      planned,
+      actual: actualDays,
+      diff,
+      status: 'decreased',
+      shortLabel: `${diff}d`,
+      longLabel: `${diff}d (Took Less)`,
+    };
+  }
+  return {
+    planned,
+    actual: actualDays,
+    diff: 0,
+    status: 'on-plan',
+    shortLabel: 'On Plan',
+    longLabel: 'On Plan (0d)',
+  };
+}
+
+export interface ScheduledStandardDayChange {
+  standard: StandardDoc;
+  oldCount: number;
+  newCount: number;
+  currentPlanned: number;
+}
+
+export function detectScheduledStandardDayChanges(
+  calendarId: string,
+  calendarEntries: EntryDoc[],
+  calendarStandards: StandardDoc[],
+  mutation:
+    | { type: 'single'; date: string; standardIds: string[] }
+    | { type: 'range'; dates: string[]; standardIds: string[] }
+    | { type: 'delete'; date: string }
+): ScheduledStandardDayChange[] {
+  const oldCounts = new Map<string, number>();
+  const simulated = new Map<string, string[]>();
+
+  for (const e of calendarEntries) {
+    if (e.calendarId !== calendarId) continue;
+    const uniqueIds = Array.from(new Set(e.standardIds));
+    simulated.set(e.date, uniqueIds);
+    for (const stdId of uniqueIds) {
+      oldCounts.set(stdId, (oldCounts.get(stdId) || 0) + 1);
+    }
+  }
+
+  if (mutation.type === 'single') {
+    simulated.set(mutation.date, Array.from(new Set(mutation.standardIds)));
+  } else if (mutation.type === 'range') {
+    const clean = Array.from(new Set(mutation.standardIds));
+    for (const d of mutation.dates) {
+      simulated.set(d, clean);
+    }
+  } else {
+    simulated.delete(mutation.date);
+  }
+
+  const newCounts = new Map<string, number>();
+  for (const ids of simulated.values()) {
+    for (const stdId of ids) {
+      newCounts.set(stdId, (newCounts.get(stdId) || 0) + 1);
+    }
+  }
+
+  const changes: ScheduledStandardDayChange[] = [];
+  for (const std of calendarStandards) {
+    if (std.calendarId !== calendarId) continue;
+    const oldC = oldCounts.get(std.id) || 0;
+    const newC = newCounts.get(std.id) || 0;
+
+    if (oldC > 0 && newC !== oldC) {
+      const currentPlanned =
+        typeof std.plannedDays === 'number' && Number.isFinite(std.plannedDays)
+          ? std.plannedDays
+          : oldC;
+      changes.push({
+        standard: std,
+        oldCount: oldC,
+        newCount: newC,
+        currentPlanned,
+      });
+    } else if (
+      oldC === 0 &&
+      newC > 0 &&
+      typeof std.plannedDays === 'number' &&
+      Number.isFinite(std.plannedDays) &&
+      std.plannedDays > 0 &&
+      std.plannedDays !== newC
+    ) {
+      changes.push({
+        standard: std,
+        oldCount: 0,
+        newCount: newC,
+        currentPlanned: std.plannedDays,
+      });
+    }
+  }
+
+  return changes;
+}
+
 export interface ParsedStandardImportRow {
   code: string;
   description: string;
@@ -420,6 +570,8 @@ export interface ParsedStandardImportRow {
   domain: string;
   type: 'essential' | 'supporting' | 'prerequisite' | 'unassigned';
   ngssModel: NgssModel;
+  plannedDays?: number | null;
+  pacingNote?: string;
 }
 
 function normalizeType(val: string | undefined): ParsedStandardImportRow['type'] {
@@ -437,6 +589,23 @@ function normalizeNgss(val: string | undefined): NgssModel {
   }
   if (v === 'preferred integrated') return 'integrated';
   return 'none';
+}
+
+function normalizePlannedDays(val: unknown): number | null | undefined {
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  if (typeof val === 'string') {
+    const trimmed = val.trim().toLowerCase();
+    if (!trimmed) return undefined;
+    if (trimmed === 'null' || trimmed === 'none') return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+    return Math.min(Math.round(parsed), 365);
+  }
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+    return Math.min(Math.round(val), 365);
+  }
+  return undefined;
 }
 
 function parseCsvLines(text: string): string[][] {
@@ -508,6 +677,11 @@ export function parseStandardsImport(rawText: string): {
         const code = String(item.code || '').trim();
         const description = String(item.description || '').trim();
         if (!code || !description) continue;
+        const plannedDays = normalizePlannedDays(item.plannedDays);
+        const pacingNote =
+          typeof item.pacingNote === 'string' && item.pacingNote.trim()
+            ? item.pacingNote.trim().slice(0, 500)
+            : undefined;
         rows.push({
           code: code.slice(0, 40),
           description: description.slice(0, 1500),
@@ -515,6 +689,8 @@ export function parseStandardsImport(rawText: string): {
           domain: String(item.domain || 'General').trim().slice(0, 120) || 'General',
           type: normalizeType(item.type),
           ngssModel: normalizeNgss(item.ngssModel),
+          ...(plannedDays !== undefined ? { plannedDays } : {}),
+          ...(pacingNote ? { pacingNote } : {}),
         });
       }
       if (rows.length === 0) {
@@ -550,6 +726,16 @@ export function parseStandardsImport(rawText: string): {
     domain: hasHeader ? headerRow.indexOf('domain') : 3,
     type: hasHeader ? headerRow.indexOf('type') : 4,
     ngssModel: hasHeader ? headerRow.indexOf('ngssmodel') : 5,
+    plannedDays: hasHeader
+      ? headerRow.indexOf('planneddays') !== -1
+        ? headerRow.indexOf('planneddays')
+        : headerRow.indexOf('planned_days')
+      : 6,
+    pacingNote: hasHeader
+      ? headerRow.indexOf('pacingnote') !== -1
+        ? headerRow.indexOf('pacingnote')
+        : headerRow.indexOf('pacing_note')
+      : 7,
   };
 
   const rows: ParsedStandardImportRow[] = [];
@@ -557,6 +743,10 @@ export function parseStandardsImport(rawText: string): {
     const code = (r[colIdx.code] || '').trim();
     const description = (r[colIdx.description] || '').trim();
     if (!code || !description) continue;
+    const plannedDays =
+      colIdx.plannedDays >= 0 ? normalizePlannedDays(r[colIdx.plannedDays]) : undefined;
+    const pacingNoteRaw =
+      colIdx.pacingNote >= 0 ? (r[colIdx.pacingNote] || '').trim().slice(0, 500) : '';
     rows.push({
       code: code.slice(0, 40),
       description: description.slice(0, 1500),
@@ -566,6 +756,8 @@ export function parseStandardsImport(rawText: string): {
         (colIdx.domain >= 0 ? r[colIdx.domain] : '')?.trim().slice(0, 120) || 'General',
       type: normalizeType(colIdx.type >= 0 ? r[colIdx.type] : undefined),
       ngssModel: normalizeNgss(colIdx.ngssModel >= 0 ? r[colIdx.ngssModel] : undefined),
+      ...(plannedDays !== undefined ? { plannedDays } : {}),
+      ...(pacingNoteRaw ? { pacingNote: pacingNoteRaw } : {}),
     });
   }
 

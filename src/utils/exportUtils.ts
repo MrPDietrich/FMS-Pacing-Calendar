@@ -12,6 +12,7 @@ import type {
 import {
   buildMonthGrid,
   buildSchoolYearMonths,
+  computeStandardPacingVariance,
   formatShortDate,
   getQuarterForDate,
   matchesNgssFilter,
@@ -170,6 +171,8 @@ function computeOverviewRows(
         : `${sorted.length}d (${formatShortDate(sorted[0])}–${formatShortDate(sorted[sorted.length - 1])})`;
     };
 
+    const variance = computeStandardPacingVariance(std.plannedDays, allDates.length);
+
     return {
       code: std.code,
       type: std.type,
@@ -181,7 +184,10 @@ function computeOverviewRows(
       q3: fmt(datesByQ.Q3),
       q4: fmt(datesByQ.Q4),
       s2Count: datesByQ.Q3.length + datesByQ.Q4.length,
+      plannedDays: variance.planned !== null ? String(variance.planned) : '—',
       totalDays: allDates.length,
+      varianceLabel: variance.shortLabel,
+      pacingNote: std.pacingNote?.trim() || '',
       description: std.description,
     };
   });
@@ -288,16 +294,19 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
       { width: 18 },
       { width: 10 },
       { width: 10 },
-      { width: 48 },
+      { width: 10 },
+      { width: 12 },
+      { width: 30 },
+      { width: 46 },
     ];
-    overviewWs.mergeCells(1, 1, 1, 12);
+    overviewWs.mergeCells(1, 1, 1, 15);
     const title = overviewWs.getCell(1, 1);
     title.value = `${ctx.calendar.name} — ${ctx.yearConfig.label} Standards Year Overview`;
     title.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
     title.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
     overviewWs.getRow(1).height = 26;
 
-    overviewWs.mergeCells(2, 1, 2, 12);
+    overviewWs.mergeCells(2, 1, 2, 15);
     const qInfo = overviewWs.getCell(2, 1);
     const { q1, q2, q3, q4 } = ctx.yearConfig.quarters;
     qInfo.value = `Semester 1: Q1 (${q1.start} to ${q1.end}) · Q2 (${q2.start} to ${q2.end})   |   Semester 2: Q3 (${q3.start} to ${q3.end}) · Q4 (${q4.start} to ${q4.end})`;
@@ -315,7 +324,10 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
       'Q3 (S2)',
       'Q4 (S2)',
       'S2 Days',
-      'Year Days',
+      'Planned',
+      'Actual',
+      'Diff (+/-)',
+      'Adjustment Note',
       'Standard Description',
     ];
     const hRow = overviewWs.getRow(3);
@@ -347,7 +359,10 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
         r.q3,
         r.q4,
         r.s2Count,
+        r.plannedDays,
         r.totalDays,
+        r.varianceLabel,
+        r.pacingNote,
         r.description,
       ];
       row.alignment = { vertical: 'top', wrapText: true };
@@ -544,7 +559,10 @@ export async function exportCalendarToGoogleSheets(
       'Q3 (S2)',
       'Q4 (S2)',
       'S2 Days',
-      'Year Days',
+      'Planned',
+      'Actual',
+      'Diff (+/-)',
+      'Adjustment Note',
       'Standard Description',
     ];
     const sheetId = monthsToExport.length + 1;
@@ -555,7 +573,7 @@ export async function exportCalendarToGoogleSheets(
         title: 'Year Overview',
         gridProperties: {
           rowCount: Math.max(4, 3 + overviewRows.length),
-          columnCount: 12,
+          columnCount: 15,
           frozenRowCount: 3,
         },
       },
@@ -575,7 +593,7 @@ export async function exportCalendarToGoogleSheets(
                     verticalAlignment: 'MIDDLE',
                   }
                 ),
-                ...Array.from({ length: 11 }, () =>
+                ...Array.from({ length: 14 }, () =>
                   makeSheetTextCell('', { bg: { red: 0.933, green: 0.949, blue: 1 } })
                 ),
               ],
@@ -586,7 +604,7 @@ export async function exportCalendarToGoogleSheets(
                   `Semester 1: Q1 (${q1.start} to ${q1.end}) · Q2 (${q2.start} to ${q2.end})  |  Semester 2: Q3 (${q3.start} to ${q3.end}) · Q4 (${q4.start} to ${q4.end})`,
                   { fontSize: 9, bg: { red: 0.973, green: 0.98, blue: 0.988 } }
                 ),
-                ...Array.from({ length: 11 }, () =>
+                ...Array.from({ length: 14 }, () =>
                   makeSheetTextCell('', { bg: { red: 0.973, green: 0.98, blue: 0.988 } })
                 ),
               ],
@@ -615,7 +633,10 @@ export async function exportCalendarToGoogleSheets(
                 makeSheetTextCell(r.q3, { bordered: true }),
                 makeSheetTextCell(r.q4, { bordered: true }),
                 makeSheetTextCell(String(r.s2Count), { bordered: true }),
+                makeSheetTextCell(r.plannedDays, { bordered: true }),
                 makeSheetTextCell(String(r.totalDays), { bold: true, bordered: true }),
+                makeSheetTextCell(r.varianceLabel, { bold: true, bordered: true }),
+                makeSheetTextCell(r.pacingNote, { bordered: true }),
                 makeSheetTextCell(r.description, { bordered: true }),
               ],
             })),
@@ -638,13 +659,16 @@ export async function exportCalendarToGoogleSheets(
             { pixelSize: 145 },
             { pixelSize: 75 },
             { pixelSize: 80 },
-            { pixelSize: 380 },
+            { pixelSize: 80 },
+            { pixelSize: 90 },
+            { pixelSize: 220 },
+            { pixelSize: 360 },
           ],
         },
       ],
       merges: [
-        { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 12 },
-        { sheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 12 },
+        { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 15 },
+        { sheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 15 },
       ],
     });
   }

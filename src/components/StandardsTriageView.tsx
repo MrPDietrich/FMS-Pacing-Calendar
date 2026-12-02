@@ -1,7 +1,9 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Edit3,
+  Info,
   Loader2,
   Plus,
   Search,
@@ -13,14 +15,20 @@ import { useMemo, useState } from 'react';
 import {
   VALIDATION_LIMITS,
   type CalendarDoc,
+  type EntryDoc,
   type NgssFilter,
   type NgssModel,
   type StandardDoc,
   type StandardType,
   type SyncState,
 } from '../types/pacing';
-import { matchesNgssFilter, type ParsedStandardImportRow } from '../utils/calendarUtils';
+import {
+  computeStandardPacingVariance,
+  matchesNgssFilter,
+  type ParsedStandardImportRow,
+} from '../utils/calendarUtils';
 import { BulkImportModal, type BulkImportMode } from './BulkImportModal';
+import { EditPacingPlanModal } from './EditPacingPlanModal';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
 
@@ -28,6 +36,7 @@ interface StandardsTriageViewProps {
   calendar: CalendarDoc | undefined;
   calendars: CalendarDoc[];
   standards: StandardDoc[];
+  entries: EntryDoc[];
   ngssFilter: NgssFilter;
   onChangeNgssFilter: (next: NgssFilter) => void;
   syncState: SyncState;
@@ -53,6 +62,11 @@ interface StandardsTriageViewProps {
       type: StandardType;
       ngssModel: NgssModel;
     }
+  ) => Promise<void>;
+  onUpdatePacingPlan: (
+    standardId: string,
+    plannedDays: number | null,
+    pacingNote?: string
   ) => Promise<void>;
   onDeleteStandard: (standardId: string) => Promise<void>;
   onClearAllStandards: (standardIds: string[]) => Promise<void>;
@@ -99,12 +113,14 @@ export function StandardsTriageView({
   calendar,
   calendars,
   standards,
+  entries,
   ngssFilter,
   onChangeNgssFilter,
   syncState,
   onQuickClassify,
   onCreateStandard,
   onUpdateStandard,
+  onUpdatePacingPlan,
   onDeleteStandard,
   onClearAllStandards,
   onBulkImport,
@@ -115,6 +131,7 @@ export function StandardsTriageView({
   const [typeFilter, setTypeFilter] = useState<'all' | StandardType>('all');
 
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [pacingPlanStd, setPacingPlanStd] = useState<StandardDoc | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -129,6 +146,18 @@ export function StandardsTriageView({
   const [formType, setFormType] = useState<StandardType>('essential');
   const [formNgss, setFormNgss] = useState<NgssModel>('none');
   const [formSaving, setFormSaving] = useState(false);
+
+  const actualDaysByStandard = useMemo(() => {
+    const countsMap = new Map<string, number>();
+    if (!calendar) return countsMap;
+    for (const entry of entries) {
+      if (entry.calendarId !== calendar.id) continue;
+      for (const stdId of entry.standardIds) {
+        countsMap.set(stdId, (countsMap.get(stdId) || 0) + 1);
+      }
+    }
+    return countsMap;
+  }, [entries, calendar]);
 
   const allCalendarStandards = useMemo(() => {
     if (!calendar) return [];
@@ -290,6 +319,17 @@ export function StandardsTriageView({
         </div>
       </div>
 
+      {/* Automatic Pacing Note */}
+      <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl px-4 py-2.5 flex items-start gap-2.5 text-xs text-indigo-950">
+        <Info className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+        <p className="leading-relaxed">
+          <span className="font-semibold">Automatic Pacing Tracking:</span> No manual setup needed—when
+          you place a standard on the calendar, the system automatically saves that initial plan and
+          tracks any days added (<span className="font-semibold">+Nd</span>) or removed (
+          <span className="font-semibold">−Nd</span>) in Year Overview.
+        </p>
+      </div>
+
       {/* Filters Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="relative">
@@ -347,37 +387,74 @@ export function StandardsTriageView({
 
       {/* Standards Catalog List */}
       <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden">
-        {filtered.map((std) => (
-          <div
-            key={std.id}
-            className="p-4 sm:px-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 hover:bg-slate-50/60 transition-colors"
-          >
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="flex items-center flex-wrap gap-2">
-                <StandardCodePill code={std.code} type={std.type} />
-                <span className="text-xs text-slate-500">
-                  Grade {std.gradeLevel}
-                  <span aria-hidden="true" className="mx-1.5">·</span>
-                  {std.domain}
-                  {calendar.isScience && std.ngssModel !== 'none' && (
-                    <>
-                      <span aria-hidden="true" className="mx-1.5">·</span>
-                      <span className="capitalize">
-                        {std.ngssModel === 'both'
-                          ? 'Integrated & Discipline-Specific'
-                          : std.ngssModel}
+        {filtered.map((std) => {
+          const actualDays = actualDaysByStandard.get(std.id) || 0;
+          const variance = computeStandardPacingVariance(std.plannedDays, actualDays);
+          return (
+            <div
+              key={std.id}
+              className="p-4 sm:px-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 hover:bg-slate-50/60 transition-colors"
+            >
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex items-center flex-wrap gap-2">
+                  <StandardCodePill code={std.code} type={std.type} />
+                  <span className="text-xs text-slate-500">
+                    Grade {std.gradeLevel}
+                    <span aria-hidden="true" className="mx-1.5">·</span>
+                    {std.domain}
+                    {calendar.isScience && std.ngssModel !== 'none' && (
+                      <>
+                        <span aria-hidden="true" className="mx-1.5">·</span>
+                        <span className="capitalize">
+                          {std.ngssModel === 'both'
+                            ? 'Integrated & Discipline-Specific'
+                            : std.ngssModel}
+                        </span>
+                      </>
+                    )}
+                  </span>
+
+                  {variance.status !== 'unset' && (
+                    <button
+                      type="button"
+                      onClick={() => setPacingPlanStd(std)}
+                      title="View pacing summary or add a reflection note"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-[11px] font-medium text-slate-700 transition-colors tabular-nums cursor-pointer"
+                    >
+                      <Clock className="w-3 h-3 text-slate-500" />
+                      <span>
+                        Plan: <strong className="text-slate-900">{variance.planned}d</strong>
                       </span>
-                    </>
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span>
+                        Actual: <strong className="text-slate-900">{actualDays}d</strong>
+                      </span>
+                      <span
+                        className={`ml-0.5 px-1.5 py-0.2 rounded font-semibold ${
+                          variance.status === 'increased'
+                            ? 'bg-amber-100 text-amber-900'
+                            : variance.status === 'decreased'
+                            ? 'bg-sky-100 text-sky-900'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {variance.shortLabel}
+                      </span>
+                    </button>
                   )}
-                </span>
+                </div>
+                <p className="text-sm text-slate-800 leading-relaxed">
+                  {std.description}
+                </p>
+                {std.pacingNote && (
+                  <p className="text-xs text-indigo-900 bg-indigo-50/70 border border-indigo-100 rounded px-2.5 py-1 inline-block">
+                    <span className="font-semibold">Time Note:</span> {std.pacingNote}
+                  </p>
+                )}
+                <div className="text-[11px] text-slate-400">
+                  Updated by {std.updatedBy}
+                </div>
               </div>
-              <p className="text-sm text-slate-800 leading-relaxed">
-                {std.description}
-              </p>
-              <div className="text-[11px] text-slate-400">
-                Updated by {std.updatedBy}
-              </div>
-            </div>
 
             {/* 4-Way Classification Selector + Edit/Delete */}
             <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -450,8 +527,9 @@ export function StandardsTriageView({
                 )}
               </div>
             </div>
-          </div>
-        ))}
+            </div>
+          );
+        })}
 
         {filtered.length === 0 && (
           <div className="p-10 text-center space-y-3">
@@ -688,6 +766,16 @@ export function StandardsTriageView({
         defaultCalendarId={calendar.id}
         onClose={() => setBulkOpen(false)}
         onImport={onBulkImport}
+      />
+
+      {/* Read-Only Plan Summary & Optional Reflection Note Modal */}
+      <EditPacingPlanModal
+        standard={pacingPlanStd}
+        actualDays={pacingPlanStd ? actualDaysByStandard.get(pacingPlanStd.id) || 0 : 0}
+        onClose={() => setPacingPlanStd(null)}
+        onSave={async (stdId, plannedDays, pacingNote) => {
+          await onUpdatePacingPlan(stdId, plannedDays, pacingNote);
+        }}
       />
     </div>
   );

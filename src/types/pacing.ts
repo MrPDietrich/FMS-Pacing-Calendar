@@ -89,6 +89,8 @@ export interface StandardDoc {
   domain: string;
   type: StandardType;
   ngssModel: NgssModel;
+  plannedDays?: number | null;
+  pacingNote?: string;
   schoolYear: string;
   updatedBy: string;
   updatedByUid: string;
@@ -139,6 +141,8 @@ export const VALIDATION_LIMITS = {
   STANDARD_DESC_MAX: 1500,
   STANDARD_GRADE_MAX: 16,
   STANDARD_DOMAIN_MAX: 120,
+  STANDARD_PLANNED_DAYS_MAX: 365,
+  STANDARD_PACING_NOTE_MAX: 500,
   ENTRY_TOPIC_MAX: 160,
   ENTRY_NOTES_MAX: 2000,
   ENTRY_DAY_TAG_MAX: 32,

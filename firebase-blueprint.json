@@ -197,6 +197,16 @@
           "enum": ["integrated", "discipline-specific", "both", "none"],
           "description": "CA NGSS course model for Science standards."
         },
+        "plannedDays": {
+          "type": "integer",
+          "description": "Optional anticipated instructional days (0-365) planned for this standard."
+        },
+        "pacingNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Optional staff reflection note explaining why actual days increased or decreased."
+        },
         "schoolYear": {
           "type": "string",
           "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
