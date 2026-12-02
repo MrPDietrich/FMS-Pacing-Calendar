@@ -4,6 +4,7 @@ import {
   CalendarCog,
   CalendarPlus,
   Download,
+  FileText,
   Lock,
   Plus,
   Shield,
@@ -1159,6 +1160,34 @@ export function SettingsView({
             {restoreSuccessMsg && (
               <p className="text-xs font-medium text-emerald-700">{restoreSuccessMsg}</p>
             )}
+          </div>
+
+          <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <FileText className="w-4 h-4 text-slate-500" />
+              <span>User Guides (PDF)</span>
+            </div>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Download quick-start PDF handbooks to share with teachers and administrators.
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <a
+                href="./TEACHER_GUIDE.pdf"
+                download="TEACHER_GUIDE.pdf"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Teacher Guide (PDF)
+              </a>
+              <a
+                href="./ADMIN_GUIDE.pdf"
+                download="ADMIN_GUIDE.pdf"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Admin Guide (PDF)
+              </a>
+            </div>
           </div>
         </div>
       </div>
