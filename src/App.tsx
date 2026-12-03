@@ -575,6 +575,11 @@ function PacingWorkspace() {
             onSelectCourse={(calId, targetTab = 'calendar') =>
               handleSelectCourse(calId, targetTab)
             }
+            onJumpToCourseDate={(calId, dateStr) => {
+              handleSelectCourse(calId, 'calendar');
+              setMonthKey(dateStr.slice(0, 7));
+              setEditingDateStr(dateStr);
+            }}
             onOpenSettings={() => setActiveTab('settings')}
             onOpenCompare={() => setActiveTab('compare')}
           />

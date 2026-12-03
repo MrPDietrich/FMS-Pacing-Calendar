@@ -1,5 +1,16 @@
-import { ArrowLeftRight, CalendarDays, ChevronRight, Search, Settings } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  Calendar,
+  CalendarDays,
+  ChevronRight,
+  Clock,
+  Layers,
+  Search,
+  Settings,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CALENDAR_CATEGORIES,
   type CalendarCategory,
@@ -9,7 +20,15 @@ import {
   type StandardDoc,
   type ViewTab,
 } from '../types/pacing';
-import { formatShortDate } from '../utils/calendarUtils';
+import {
+  formatLongDate,
+  formatShortDate,
+  getQuarterForDate,
+  getSchoolYearDateBounds,
+  getTodayIso,
+} from '../utils/calendarUtils';
+import { DayTagBadge } from './DayTagBadge';
+import { StandardCodePill } from './StandardBadge';
 
 interface LandingDirectoryViewProps {
   yearConfig: SchoolYearConfigDoc;
@@ -17,6 +36,7 @@ interface LandingDirectoryViewProps {
   standards: StandardDoc[];
   entries: EntryDoc[];
   onSelectCourse: (calendarId: string, targetTab?: ViewTab) => void;
+  onJumpToCourseDate: (calendarId: string, dateStr: string) => void;
   onOpenSettings: () => void;
   onOpenCompare: () => void;
 }
@@ -30,6 +50,7 @@ interface DepartmentTheme {
   titleHover: string;
   chevronHover: string;
   linkHover: string;
+  badgeClasses: string;
 }
 
 const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
@@ -42,6 +63,7 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
     titleHover: 'group-hover:text-indigo-700',
     chevronHover: 'group-hover:text-indigo-600',
     linkHover: 'hover:text-indigo-700',
+    badgeClasses: 'bg-indigo-50 text-indigo-800 border-indigo-200',
   },
   '7th Grade Core': {
     cardBorder: 'border-emerald-200 border-t-[3px] border-t-emerald-600',
@@ -52,6 +74,7 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
     titleHover: 'group-hover:text-emerald-700',
     chevronHover: 'group-hover:text-emerald-600',
     linkHover: 'hover:text-emerald-700',
+    badgeClasses: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   },
   '8th Grade Core': {
     cardBorder: 'border-sky-200 border-t-[3px] border-t-sky-600',
@@ -62,6 +85,7 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
     titleHover: 'group-hover:text-sky-700',
     chevronHover: 'group-hover:text-sky-600',
     linkHover: 'hover:text-sky-700',
+    badgeClasses: 'bg-sky-50 text-sky-800 border-sky-200',
   },
   VAPA: {
     cardBorder: 'border-violet-200 border-t-[3px] border-t-violet-600',
@@ -72,6 +96,7 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
     titleHover: 'group-hover:text-violet-700',
     chevronHover: 'group-hover:text-violet-600',
     linkHover: 'hover:text-violet-700',
+    badgeClasses: 'bg-violet-50 text-violet-800 border-violet-200',
   },
   PE: {
     cardBorder: 'border-amber-200 border-t-[3px] border-t-amber-500',
@@ -82,6 +107,7 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
     titleHover: 'group-hover:text-amber-800',
     chevronHover: 'group-hover:text-amber-700',
     linkHover: 'hover:text-amber-800',
+    badgeClasses: 'bg-amber-50 text-amber-800 border-amber-200',
   },
   SDC: {
     cardBorder: 'border-teal-200 border-t-[3px] border-t-teal-600',
@@ -92,8 +118,91 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
     titleHover: 'group-hover:text-teal-700',
     chevronHover: 'group-hover:text-teal-600',
     linkHover: 'hover:text-teal-700',
+    badgeClasses: 'bg-teal-50 text-teal-800 border-teal-200',
   },
 };
+
+const QUICK_ASSESSMENT_FILTERS = [
+  'BM1',
+  'BM2',
+  'BM3',
+  'BM4',
+  'PM1',
+  'PM2',
+  'PM3',
+  'PM4',
+  'CFA',
+  'CA',
+] as const;
+
+const STANDARD_DAY_TAG_OPTIONS = [
+  'BM1',
+  'BM2',
+  'BM3',
+  'BM4',
+  'PM1',
+  'PM2',
+  'PM3',
+  'PM4',
+  'CFA',
+  'CA',
+  'Flex Day',
+  'Activity',
+  'Reteach',
+  'Review',
+] as const;
+
+const INITIAL_RESULT_LIMIT = 80;
+
+function hasScheduledContent(entry: EntryDoc): boolean {
+  return Boolean(
+    entry.topic.trim() ||
+      entry.notes.trim() ||
+      (entry.dayTag || '').trim() ||
+      entry.standardIds.length > 0
+  );
+}
+
+function matchesDayTagFilter(tag: string | undefined, filterValue: string): boolean {
+  if (filterValue === 'all') return true;
+  const upper = (tag || '').trim().toUpperCase();
+  if (!upper) return false;
+  if (filterValue === '__ALL_ASSESSMENTS__') {
+    return (
+      upper === 'CFA' ||
+      upper === 'CA' ||
+      upper.startsWith('BM') ||
+      upper.startsWith('PM')
+    );
+  }
+  if (filterValue === '__ALL_BM__') {
+    return upper.startsWith('BM');
+  }
+  if (filterValue === '__ALL_PM__') {
+    return upper.startsWith('PM');
+  }
+  return upper === filterValue.toUpperCase();
+}
+
+function getWeekdayShort(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!y || !m || !d) return '';
+  return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short' });
+}
+
+function isWeekendDate(dateStr: string): boolean {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!y || !m || !d) return false;
+  const dow = new Date(y, m - 1, d).getDay();
+  return dow === 0 || dow === 6;
+}
+
+interface MatchedEntryRow {
+  entry: EntryDoc;
+  calendar: CalendarDoc;
+  resolvedStandards: StandardDoc[];
+  quarter: string | null;
+}
 
 export function LandingDirectoryView({
   yearConfig,
@@ -101,10 +210,68 @@ export function LandingDirectoryView({
   standards,
   entries,
   onSelectCourse,
+  onJumpToCourseDate,
   onOpenSettings,
   onOpenCompare,
 }: LandingDirectoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedDate, setSelectedDate] = useState('');
+  const [selectedDayTag, setSelectedDayTag] = useState<string>('all');
+  const [selectedDepartment, setSelectedDepartment] = useState<string>('all');
+  const [resultGrouping, setResultGrouping] = useState<'timeline' | 'course'>('timeline');
+  const [showUnscheduledForDate, setShowUnscheduledForDate] = useState(false);
+  const [showAllResults, setShowAllResults] = useState(false);
+
+  const { minDate, maxDate } = useMemo(
+    () => getSchoolYearDateBounds(yearConfig),
+    [yearConfig]
+  );
+
+  // Clear stale date filter if the user switches to a different school year
+  useEffect(() => {
+    setSelectedDate((prev) => {
+      if (!prev) return '';
+      return prev >= minDate && prev <= maxDate ? prev : '';
+    });
+    setShowUnscheduledForDate(false);
+    setShowAllResults(false);
+  }, [yearConfig.schoolYear, minDate, maxDate]);
+
+  const calendarById = useMemo(() => {
+    const map = new Map<string, CalendarDoc>();
+    for (const cal of calendars) {
+      map.set(cal.id, cal);
+    }
+    return map;
+  }, [calendars]);
+
+  const standardById = useMemo(() => {
+    const map = new Map<string, StandardDoc>();
+    for (const std of standards) {
+      map.set(std.id, std);
+    }
+    return map;
+  }, [standards]);
+
+  const nonStudentDayByDate = useMemo(() => {
+    const map = new Map<string, SchoolYearConfigDoc['nonStudentDays'][number]>();
+    for (const item of yearConfig.nonStudentDays) {
+      map.set(item.date, item);
+    }
+    return map;
+  }, [yearConfig.nonStudentDays]);
+
+  const customDayTags = useMemo(() => {
+    const presetSet = new Set(STANDARD_DAY_TAG_OPTIONS.map((t) => t.toUpperCase()));
+    const extras = new Set<string>();
+    for (const e of entries) {
+      const clean = (e.dayTag || '').trim();
+      if (clean && !presetSet.has(clean.toUpperCase())) {
+        extras.add(clean);
+      }
+    }
+    return Array.from(extras).sort((a, b) => a.localeCompare(b));
+  }, [entries]);
 
   const statsByCalendar = useMemo(() => {
     const stdCount = new Map<string, number>();
@@ -119,7 +286,7 @@ export function LandingDirectoryView({
     }
 
     for (const e of entries) {
-      if (e.topic || e.dayTag || e.standardIds.length > 0) {
+      if (hasScheduledContent(e)) {
         entryCount.set(e.calendarId, (entryCount.get(e.calendarId) || 0) + 1);
       }
     }
@@ -127,20 +294,209 @@ export function LandingDirectoryView({
     return { stdCount, essentialCount, entryCount };
   }, [standards, entries]);
 
+  // Filter directory cards below (by department + search text when relevant)
   const filteredCalendars = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return calendars;
-    return calendars.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) || c.category.toLowerCase().includes(q)
+    const tokens = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return calendars.filter((c) => {
+      if (selectedDepartment !== 'all' && c.category !== selectedDepartment) {
+        return false;
+      }
+      if (tokens.length === 0) return true;
+      const hay = `${c.name} ${c.category}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+  }, [calendars, searchQuery, selectedDepartment]);
+
+  // Determine whether cross-calendar entry search should be displayed
+  const trimmedQuery = searchQuery.trim();
+  const hasEntryFilter =
+    Boolean(selectedDate) || selectedDayTag !== 'all' || trimmedQuery.length > 0;
+
+  const entrySearchData = useMemo(() => {
+    if (!hasEntryFilter) {
+      return {
+        rows: [] as MatchedEntryRow[],
+        unscheduledCalendars: [] as CalendarDoc[],
+        shouldShowPanel: false,
+      };
+    }
+
+    const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean);
+    const activeEntries = entries.filter(hasScheduledContent);
+
+    const matched: MatchedEntryRow[] = [];
+
+    for (const entry of activeEntries) {
+      const cal = calendarById.get(entry.calendarId);
+      if (!cal) continue;
+      if (selectedDepartment !== 'all' && cal.category !== selectedDepartment) continue;
+      if (selectedDate && entry.date !== selectedDate) continue;
+      if (!matchesDayTagFilter(entry.dayTag, selectedDayTag)) continue;
+
+      const resolvedStandards: StandardDoc[] = [];
+      for (const sid of entry.standardIds) {
+        const s = standardById.get(sid);
+        if (s) resolvedStandards.push(s);
+      }
+
+      if (tokens.length > 0) {
+        const entryContentHay = [
+          entry.dayTag || '',
+          entry.topic,
+          entry.notes,
+          entry.date,
+          formatShortDate(entry.date),
+          ...resolvedStandards.map((s) => `${s.code} ${s.domain} ${s.description}`),
+        ]
+          .join(' ')
+          .toLowerCase();
+
+        const fullHay = `${cal.name} ${cal.category} ${entryContentHay}`.toLowerCase();
+
+        // Every token must appear across course + entry
+        if (!tokens.every((t) => fullHay.includes(t))) continue;
+
+        // If the user hasn't picked a specific date or day-tag, avoid dumping hundreds
+        // of entries when the query only typed a course/department name like "Math".
+        if (!selectedDate && selectedDayTag === 'all') {
+          const matchesEntrySpecificContent = tokens.some((t) =>
+            entryContentHay.includes(t)
+          );
+          if (!matchesEntrySpecificContent) continue;
+        }
+      }
+
+      matched.push({
+        entry,
+        calendar: cal,
+        resolvedStandards,
+        quarter: getQuarterForDate(entry.date, yearConfig.quarters),
+      });
+    }
+
+    matched.sort((a, b) => {
+      if (a.entry.date !== b.entry.date) {
+        return a.entry.date.localeCompare(b.entry.date);
+      }
+      const catDiff =
+        CALENDAR_CATEGORIES.indexOf(a.calendar.category) -
+        CALENDAR_CATEGORIES.indexOf(b.calendar.category);
+      if (catDiff !== 0) return catDiff;
+      return a.calendar.order - b.calendar.order;
+    });
+
+    const validSelectedDate = /^\d{4}-\d{2}-\d{2}$/.test(selectedDate)
+      ? selectedDate
+      : '';
+
+    const scheduledAnyOnDateIds = new Set(
+      validSelectedDate
+        ? activeEntries
+            .filter((e) => e.date === validSelectedDate)
+            .map((e) => e.calendarId)
+        : []
     );
-  }, [calendars, searchQuery]);
+
+    const unscheduledCalendars =
+      validSelectedDate && selectedDayTag === 'all' && trimmedQuery.length === 0
+        ? calendars
+            .filter((cal) => {
+              if (selectedDepartment !== 'all' && cal.category !== selectedDepartment) {
+                return false;
+              }
+              return !scheduledAnyOnDateIds.has(cal.id);
+            })
+            .sort((a, b) => {
+              const catDiff =
+                CALENDAR_CATEGORIES.indexOf(a.category) -
+                CALENDAR_CATEGORIES.indexOf(b.category);
+              if (catDiff !== 0) return catDiff;
+              return a.order - b.order;
+            })
+        : [];
+
+    // Show panel if date or dayTag filter is active, OR if query matched entry content,
+    // OR if query didn't match any course name (so we show a helpful "0 matching entries" message).
+    const shouldShowPanel =
+      Boolean(selectedDate) ||
+      selectedDayTag !== 'all' ||
+      matched.length > 0 ||
+      filteredCalendars.length === 0;
+
+    return {
+      rows: matched,
+      unscheduledCalendars,
+      shouldShowPanel,
+    };
+  }, [
+    hasEntryFilter,
+    trimmedQuery,
+    entries,
+    calendarById,
+    standardById,
+    selectedDepartment,
+    selectedDate,
+    selectedDayTag,
+    yearConfig.quarters,
+    calendars,
+    filteredCalendars.length,
+  ]);
+
+  const groupedByCourse = useMemo(() => {
+    const map = new Map<
+      string,
+      { calendar: CalendarDoc; items: MatchedEntryRow[] }
+    >();
+    for (const row of entrySearchData.rows) {
+      const existing = map.get(row.calendar.id);
+      if (existing) {
+        existing.items.push(row);
+      } else {
+        map.set(row.calendar.id, { calendar: row.calendar, items: [row] });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const catDiff =
+        CALENDAR_CATEGORIES.indexOf(a.calendar.category) -
+        CALENDAR_CATEGORIES.indexOf(b.calendar.category);
+      if (catDiff !== 0) return catDiff;
+      return a.calendar.order - b.calendar.order;
+    });
+  }, [entrySearchData.rows]);
+
+  const uniqueCourseMatchCount = groupedByCourse.length;
+  const visibleRows = showAllResults
+    ? entrySearchData.rows
+    : entrySearchData.rows.slice(0, INITIAL_RESULT_LIMIT);
+
+  const selectedDateNonStudent = selectedDate
+    ? nonStudentDayByDate.get(selectedDate)
+    : undefined;
+  const selectedDateQuarter = selectedDate
+    ? getQuarterForDate(selectedDate, yearConfig.quarters)
+    : null;
+  const selectedDateIsWeekend = selectedDate ? isWeekendDate(selectedDate) : false;
+
+  const hasAnyFilter =
+    Boolean(selectedDate) ||
+    selectedDayTag !== 'all' ||
+    selectedDepartment !== 'all' ||
+    trimmedQuery.length > 0;
+
+  const clearAllFilters = () => {
+    setSearchQuery('');
+    setSelectedDate('');
+    setSelectedDayTag('all');
+    setSelectedDepartment('all');
+    setShowUnscheduledForDate(false);
+    setShowAllResults(false);
+  };
 
   const { q1, q2, q3, q4 } = yearConfig.quarters;
 
   return (
     <div className="space-y-5">
-      {/* Directory Header */}
+      {/* Directory Header & Cross-Calendar Search */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -152,22 +508,13 @@ export function LandingDirectoryView({
               <span aria-hidden="true">·</span>
               <span>{CALENDAR_CATEGORIES.length} Departments</span>
               <span aria-hidden="true">·</span>
-              <span>Select a course to open its monthly pacing calendar</span>
+              <span>
+                Search across all calendars by date, assessment (BM1, PM3, CFA), standard, or topic
+              </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter courses or departments..."
-                className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
-              />
-            </div>
-
             <button
               type="button"
               onClick={onOpenCompare}
@@ -185,6 +532,157 @@ export function LandingDirectoryView({
               <Settings className="w-3.5 h-3.5" />
               Manage & Settings
             </button>
+          </div>
+        </div>
+
+        {/* Dynamic Multi-Calendar Search Controls */}
+        <div className="pt-4 border-t border-slate-100 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+            {/* Keyword / Assessment / Standard / Course Search */}
+            <div className="relative md:col-span-5">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                aria-label="Search across all calendars by topic, assessment, standard, or course"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setShowAllResults(false);
+                }}
+                placeholder="Search BM1, PM3, CFA, standard (7.EE.4), topic, or course..."
+                className="w-full pl-9 pr-8 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search text"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Specific Date Lookup */}
+            <div className="md:col-span-3 flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <input
+                  type="date"
+                  aria-label="Filter all courses by date"
+                  value={selectedDate}
+                  min={minDate}
+                  max={maxDate}
+                  onChange={(e) => {
+                    setSelectedDate(e.target.value);
+                    setShowUnscheduledForDate(false);
+                    setShowAllResults(false);
+                  }}
+                  className="w-full px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDate(getTodayIso());
+                  setShowUnscheduledForDate(false);
+                }}
+                title="See what's happening across all courses today"
+                className="px-2.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                Today
+              </button>
+            </div>
+
+            {/* Assessment / Day Type Filter */}
+            <div className="md:col-span-2">
+              <select
+                aria-label="Filter by assessment or day type"
+                value={selectedDayTag}
+                onChange={(e) => {
+                  setSelectedDayTag(e.target.value);
+                  setShowAllResults(false);
+                }}
+                className="w-full px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600 cursor-pointer"
+              >
+                <option value="all">All Day Types</option>
+                <option value="__ALL_ASSESSMENTS__">All Assessments (BM, PM, CFA, CA)</option>
+                <option value="__ALL_BM__">All Benchmarks (BM1–BM4)</option>
+                <option value="__ALL_PM__">All Progress Mon. (PM1–PM4)</option>
+                {STANDARD_DAY_TAG_OPTIONS.map((tag) => (
+                  <option key={tag} value={tag}>
+                    {tag}
+                  </option>
+                ))}
+                {customDayTags.map((tag) => (
+                  <option key={tag} value={tag}>
+                    {tag}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Department Filter */}
+            <div className="md:col-span-2 flex items-center gap-1.5">
+              <select
+                aria-label="Filter by department"
+                value={selectedDepartment}
+                onChange={(e) => {
+                  setSelectedDepartment(e.target.value);
+                  setShowAllResults(false);
+                }}
+                className="w-full px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600 cursor-pointer"
+              >
+                <option value="all">All Departments</option>
+                {CALENDAR_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Quick Assessment Jump Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                Quick find:
+              </span>
+              {QUICK_ASSESSMENT_FILTERS.map((tag) => {
+                const active = selectedDayTag.toUpperCase() === tag;
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDayTag((prev) =>
+                        prev.toUpperCase() === tag ? 'all' : tag
+                      );
+                      setShowAllResults(false);
+                    }}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+
+            {hasAnyFilter && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 hover:text-indigo-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                Clear all filters
+              </button>
+            )}
           </div>
         </div>
 
@@ -214,6 +712,321 @@ export function LandingDirectoryView({
         </div>
       </div>
 
+      {/* Cross-Calendar Dynamic Search Results Panel */}
+      {entrySearchData.shouldShowPanel && (
+        <section
+          aria-label="Across All Courses Search Results"
+          className="bg-white border border-indigo-200 rounded-xl overflow-hidden shadow-xs"
+        >
+          <div className="px-5 py-3.5 bg-indigo-50/70 border-b border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Calendar className="w-4 h-4 text-indigo-700 shrink-0" />
+                <h2 className="text-sm font-bold text-slate-900">
+                  {/^\d{4}-\d{2}-\d{2}$/.test(selectedDate)
+                    ? `Across All Courses — ${formatLongDate(selectedDate)}`
+                    : 'Across All Courses — Calendar Search Results'}
+                </h2>
+                {selectedDate && (selectedDate < minDate || selectedDate > maxDate) && (
+                  <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-amber-100 text-amber-900">
+                    Outside {yearConfig.label} dates
+                  </span>
+                )}
+                {selectedDateQuarter && (
+                  <span className="px-1.5 py-0.5 text-[11px] font-bold rounded bg-indigo-100 text-indigo-800">
+                    {selectedDateQuarter}
+                  </span>
+                )}
+                {selectedDateIsWeekend && (
+                  <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded bg-slate-200 text-slate-700">
+                    Weekend
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 tabular-nums">
+                {entrySearchData.rows.length === 0
+                  ? 'No matching calendar entries found for the current filters.'
+                  : selectedDate
+                  ? `${entrySearchData.rows.length} ${
+                      entrySearchData.rows.length === 1 ? 'course has' : 'courses have'
+                    } an entry scheduled on this date`
+                  : `${entrySearchData.rows.length} ${
+                      entrySearchData.rows.length === 1 ? 'scheduled day' : 'scheduled days'
+                    } across ${uniqueCourseMatchCount} ${
+                      uniqueCourseMatchCount === 1 ? 'course' : 'courses'
+                    }`}
+              </p>
+            </div>
+
+            {!selectedDate && entrySearchData.rows.length > 0 && (
+              <div className="inline-flex items-center p-1 bg-white border border-slate-200 rounded-lg shrink-0 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setResultGrouping('timeline')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    resultGrouping === 'timeline'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  Timeline
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResultGrouping('course')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    resultGrouping === 'course'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  By Course
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Non-student day banner if a specific date is selected */}
+          {selectedDateNonStudent && (
+            <div className="px-5 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs text-amber-950">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                <strong>
+                  {selectedDateNonStudent.type === 'pd'
+                    ? 'District PD Day (Non-Student)'
+                    : selectedDateNonStudent.type === 'break'
+                    ? 'District Break (No School)'
+                    : 'District Holiday (No School)'}
+                  :
+                </strong>{' '}
+                {selectedDateNonStudent.label}
+              </span>
+            </div>
+          )}
+
+          {/* Results Content */}
+          {entrySearchData.rows.length > 0 && (
+            <>
+              {!selectedDate && resultGrouping === 'course' ? (
+                <div className="divide-y divide-slate-200">
+                  {groupedByCourse.map(({ calendar, items }) => {
+                    const deptTheme = DEPARTMENT_THEMES[calendar.category];
+                    return (
+                      <div key={calendar.id} className="p-4 sm:px-5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onSelectCourse(calendar.id, 'calendar')}
+                              className="text-sm font-bold text-slate-900 hover:text-indigo-700 cursor-pointer"
+                            >
+                              {calendar.name}
+                            </button>
+                            <span
+                              className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${deptTheme.badgeClasses}`}
+                            >
+                              {calendar.category}
+                            </span>
+                            <span className="text-xs text-slate-500 tabular-nums">
+                              {items.length} {items.length === 1 ? 'day' : 'days'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+                          {items.map(({ entry, resolvedStandards, quarter }) => (
+                            <button
+                              key={entry.id}
+                              type="button"
+                              onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
+                              className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-indigo-50/50 hover:border-indigo-300 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+                            >
+                              <div className="min-w-0 space-y-1.5 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                    {getWeekdayShort(entry.date)}, {formatShortDate(entry.date)}
+                                  </span>
+                                  {quarter && (
+                                    <span className="text-[10px] font-semibold text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                                      {quarter}
+                                    </span>
+                                  )}
+                                  {entry.dayTag && <DayTagBadge tag={entry.dayTag} />}
+                                </div>
+
+                                {entry.topic && (
+                                  <div className="text-xs font-semibold text-slate-800">
+                                    {entry.topic}
+                                  </div>
+                                )}
+                                {entry.notes && (
+                                  <p className="text-xs text-slate-600 line-clamp-2">
+                                    {entry.notes}
+                                  </p>
+                                )}
+                                {resolvedStandards.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    {resolvedStandards.slice(0, 4).map((std) => (
+                                      <StandardCodePill
+                                        key={std.id}
+                                        code={std.code}
+                                        type={std.type}
+                                        title={std.description}
+                                      />
+                                    ))}
+                                    {resolvedStandards.length > 4 && (
+                                      <span className="text-[11px] font-medium text-slate-500">
+                                        +{resolvedStandards.length - 4} more
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-700 shrink-0 mt-0.5">
+                                Open
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {visibleRows.map(({ entry, calendar, resolvedStandards, quarter }) => {
+                    const deptTheme = DEPARTMENT_THEMES[calendar.category];
+                    return (
+                      <div
+                        key={entry.id}
+                        className="px-5 py-3.5 hover:bg-slate-50/90 transition-colors flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {!selectedDate && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-bold text-slate-900 bg-slate-100 border border-slate-200 rounded tabular-nums">
+                                {getWeekdayShort(entry.date)}, {formatShortDate(entry.date)}
+                                {quarter ? ` · ${quarter}` : ''}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
+                              className="text-sm font-bold text-slate-900 hover:text-indigo-700 cursor-pointer"
+                            >
+                              {calendar.name}
+                            </button>
+                            <span
+                              className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${deptTheme.badgeClasses}`}
+                            >
+                              {calendar.category}
+                            </span>
+                            {entry.dayTag && <DayTagBadge tag={entry.dayTag} />}
+                          </div>
+
+                          {entry.topic ? (
+                            <div className="text-xs font-semibold text-slate-800">
+                              {entry.topic}
+                            </div>
+                          ) : (
+                            <div className="text-xs italic text-slate-400">
+                              No lesson topic title entered
+                            </div>
+                          )}
+
+                          {entry.notes && (
+                            <p className="text-xs text-slate-600 line-clamp-2">
+                              {entry.notes}
+                            </p>
+                          )}
+
+                          {resolvedStandards.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {resolvedStandards.slice(0, 6).map((std) => (
+                                <StandardCodePill
+                                  key={std.id}
+                                  code={std.code}
+                                  type={std.type}
+                                  title={std.description}
+                                />
+                              ))}
+                              {resolvedStandards.length > 6 && (
+                                <span className="text-[11px] font-medium text-slate-500">
+                                  +{resolvedStandards.length - 6} more
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg whitespace-nowrap shrink-0 self-start cursor-pointer"
+                        >
+                          Open Day
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {!showAllResults && entrySearchData.rows.length > INITIAL_RESULT_LIMIT && (
+                    <div className="px-5 py-3 bg-slate-50 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setShowAllResults(true)}
+                        className="text-xs font-semibold text-indigo-700 hover:text-indigo-800 cursor-pointer"
+                      >
+                        Show all {entrySearchData.rows.length} matching entries (showing first{' '}
+                        {INITIAL_RESULT_LIMIT})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Optional Unscheduled Courses list when checking a specific date */}
+          {selectedDate && entrySearchData.unscheduledCalendars.length > 0 && (
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowUnscheduledForDate((prev) => !prev)}
+                className="text-xs font-semibold text-slate-700 hover:text-indigo-700 cursor-pointer"
+              >
+                {showUnscheduledForDate ? 'Hide' : 'Show'}{' '}
+                {entrySearchData.unscheduledCalendars.length}{' '}
+                {entrySearchData.unscheduledCalendars.length === 1 ? 'course' : 'courses'} with no
+                entry scheduled on {formatShortDate(selectedDate)}
+              </button>
+
+              {showUnscheduledForDate && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {entrySearchData.unscheduledCalendars.map((cal) => (
+                    <button
+                      key={cal.id}
+                      type="button"
+                      onClick={() => onJumpToCourseDate(cal.id, selectedDate)}
+                      title={`Open ${cal.name} on ${formatShortDate(selectedDate)}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200 rounded-md cursor-pointer"
+                    >
+                      <span>{cal.name}</span>
+                      <span className="text-[10px] text-slate-400">({cal.category})</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Department Columns / Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-start">
         {CALENDAR_CATEGORIES.map((category) => {
@@ -233,12 +1046,8 @@ export function LandingDirectoryView({
               <div
                 className={`px-5 py-3.5 flex items-center justify-between gap-2 ${theme.headerBg}`}
               >
-                <h2 className={`text-sm font-bold ${theme.headerTitle}`}>
-                  {category}
-                </h2>
-                <span
-                  className={`text-xs font-semibold tabular-nums ${theme.headerCount}`}
-                >
+                <h2 className={`text-sm font-bold ${theme.headerTitle}`}>{category}</h2>
+                <span className={`text-xs font-semibold tabular-nums ${theme.headerCount}`}>
                   {items.length} {items.length === 1 ? 'course' : 'courses'}
                 </span>
               </div>
@@ -250,10 +1059,7 @@ export function LandingDirectoryView({
                   const pacedDays = statsByCalendar.entryCount.get(cal.id) || 0;
 
                   return (
-                    <div
-                      key={cal.id}
-                      className={`group transition-colors ${theme.rowHover}`}
-                    >
+                    <div key={cal.id} className={`group transition-colors ${theme.rowHover}`}>
                       <button
                         type="button"
                         onClick={() => onSelectCourse(cal.id, 'calendar')}
@@ -336,14 +1142,14 @@ export function LandingDirectoryView({
         })}
       </div>
 
-      {filteredCalendars.length === 0 && (
+      {filteredCalendars.length === 0 && !entrySearchData.shouldShowPanel && (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
           <p className="text-sm text-slate-600">
             No courses match &ldquo;{searchQuery}&rdquo;.
           </p>
           <button
             type="button"
-            onClick={() => setSearchQuery('')}
+            onClick={clearAllFilters}
             className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
           >
             Clear search
