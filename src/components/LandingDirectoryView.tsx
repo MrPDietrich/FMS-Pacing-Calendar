@@ -23,10 +23,12 @@ import {
 import {
   formatLongDate,
   formatShortDate,
+  getEffectiveComboInfo,
   getQuarterForDate,
   getSchoolYearDateBounds,
   getTodayIso,
 } from '../utils/calendarUtils';
+import { CourseComboBadge } from './CourseComboBadge';
 import { DayTagBadge, parseDayTags } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
 
@@ -298,15 +300,24 @@ export function LandingDirectoryView({
     return { stdCount, essentialCount, entryCount };
   }, [standards, entries]);
 
+  const comboCourseCount = useMemo(
+    () => calendars.filter((c) => getEffectiveComboInfo(c).isCombo).length,
+    [calendars]
+  );
+
   // Filter directory cards below (by department + search text when relevant)
   const filteredCalendars = useMemo(() => {
     const tokens = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return calendars.filter((c) => {
-      if (selectedDepartment !== 'all' && c.category !== selectedDepartment) {
+      const comboInfo = getEffectiveComboInfo(c);
+      if (selectedDepartment === '__COMBO__') {
+        if (!comboInfo.isCombo) return false;
+      } else if (selectedDepartment !== 'all' && c.category !== selectedDepartment) {
         return false;
       }
       if (tokens.length === 0) return true;
-      const hay = `${c.name} ${c.category}`.toLowerCase();
+      const comboHay = comboInfo.isCombo ? `combo ${comboInfo.comboGrades}` : '';
+      const hay = `${c.name} ${c.category} ${comboHay}`.toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
   }, [calendars, searchQuery, selectedDepartment]);
@@ -333,7 +344,11 @@ export function LandingDirectoryView({
     for (const entry of activeEntries) {
       const cal = calendarById.get(entry.calendarId);
       if (!cal) continue;
-      if (selectedDepartment !== 'all' && cal.category !== selectedDepartment) continue;
+      if (selectedDepartment === '__COMBO__') {
+        if (!getEffectiveComboInfo(cal).isCombo) continue;
+      } else if (selectedDepartment !== 'all' && cal.category !== selectedDepartment) {
+        continue;
+      }
       if (selectedDate && entry.date !== selectedDate) continue;
       if (!matchesDayTagFilter(entry.dayTag, selectedDayTag)) continue;
 
@@ -405,7 +420,9 @@ export function LandingDirectoryView({
       validSelectedDate && selectedDayTag === 'all' && trimmedQuery.length === 0
         ? calendars
             .filter((cal) => {
-              if (selectedDepartment !== 'all' && cal.category !== selectedDepartment) {
+              if (selectedDepartment === '__COMBO__') {
+                if (!getEffectiveComboInfo(cal).isCombo) return false;
+              } else if (selectedDepartment !== 'all' && cal.category !== selectedDepartment) {
                 return false;
               }
               return !scheduledAnyOnDateIds.has(cal.id);
@@ -638,6 +655,11 @@ export function LandingDirectoryView({
                 className="w-full px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600 cursor-pointer"
               >
                 <option value="all">All Departments</option>
+                {comboCourseCount > 0 && (
+                  <option value="__COMBO__">
+                    Combo-Grade Classes ({comboCourseCount})
+                  </option>
+                )}
                 {CALENDAR_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
@@ -675,6 +697,29 @@ export function LandingDirectoryView({
                   </button>
                 );
               })}
+              {comboCourseCount > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 mx-0.5">
+                    |
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDepartment((prev) =>
+                        prev === '__COMBO__' ? 'all' : '__COMBO__'
+                      );
+                      setShowAllResults(false);
+                    }}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                      selectedDepartment === '__COMBO__'
+                        ? 'bg-purple-700 text-white border-purple-700'
+                        : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
+                    }`}
+                  >
+                    Combo Classes ({comboCourseCount})
+                  </button>
+                </>
+              )}
             </div>
 
             {hasAnyFilter && (
@@ -828,6 +873,7 @@ export function LandingDirectoryView({
                             >
                               {calendar.name}
                             </button>
+                            <CourseComboBadge calendar={calendar} compact />
                             <span
                               className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${deptTheme.badgeClasses}`}
                             >
@@ -924,6 +970,7 @@ export function LandingDirectoryView({
                             >
                               {calendar.name}
                             </button>
+                            <CourseComboBadge calendar={calendar} compact />
                             <span
                               className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${deptTheme.badgeClasses}`}
                             >
@@ -1070,10 +1117,13 @@ export function LandingDirectoryView({
                         className="w-full text-left px-5 py-3.5 flex items-center justify-between gap-3 cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-indigo-600"
                       >
                         <div className="min-w-0 space-y-1">
-                          <div
-                            className={`text-sm font-semibold text-slate-900 transition-colors truncate ${theme.titleHover}`}
-                          >
-                            {cal.name}
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`text-sm font-semibold text-slate-900 transition-colors truncate ${theme.titleHover}`}
+                            >
+                              {cal.name}
+                            </span>
+                            <CourseComboBadge calendar={cal} compact />
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
                             <span>{essentials} essential</span>

@@ -4,6 +4,7 @@ import {
   CalendarCog,
   CalendarPlus,
   Download,
+  Edit3,
   FileText,
   Lock,
   Plus,
@@ -36,8 +37,10 @@ import {
   formatSchoolYearLabel,
   formatShortDate,
   getDatesInRange,
+  getEffectiveComboInfo,
   getNextSchoolYear,
 } from '../utils/calendarUtils';
+import { CourseComboBadge } from './CourseComboBadge';
 
 interface SettingsViewProps {
   user: User;
@@ -64,7 +67,19 @@ interface SettingsViewProps {
   onCreateCalendar: (
     name: string,
     category: CalendarCategory,
-    isScience: boolean
+    isScience: boolean,
+    isCombo?: boolean,
+    comboGrades?: string
+  ) => Promise<void>;
+  onUpdateCalendar: (
+    calendarId: string,
+    data: {
+      name: string;
+      category: CalendarCategory;
+      isScience: boolean;
+      isCombo: boolean;
+      comboGrades: string;
+    }
   ) => Promise<void>;
   onDeleteCalendar: (calendarId: string) => Promise<void>;
   onGrantAdmin: (email: string, matchedUid?: string) => Promise<void>;
@@ -103,6 +118,7 @@ export function SettingsView({
   onCreateNewSchoolYear,
   onDeleteSchoolYear,
   onCreateCalendar,
+  onUpdateCalendar,
   onDeleteCalendar,
   onGrantAdmin,
   onRevokeAdminUid,
@@ -114,8 +130,19 @@ export function SettingsView({
   const [courseName, setCourseName] = useState('');
   const [category, setCategory] = useState<CalendarCategory>('VAPA');
   const [isScience, setIsScience] = useState(false);
+  const [isCombo, setIsCombo] = useState(false);
+  const [comboGrades, setComboGrades] = useState('');
   const [creatingCal, setCreatingCal] = useState(false);
   const [calStatusMsg, setCalStatusMsg] = useState<string | null>(null);
+
+  // Edit calendar modal state
+  const [editingCalendar, setEditingCalendar] = useState<CalendarDoc | null>(null);
+  const [editCalName, setEditCalName] = useState('');
+  const [editCalCategory, setEditCalCategory] = useState<CalendarCategory>('VAPA');
+  const [editCalIsScience, setEditCalIsScience] = useState(false);
+  const [editCalIsCombo, setEditCalIsCombo] = useState(false);
+  const [editCalComboGrades, setEditCalComboGrades] = useState('');
+  const [savingCalEdit, setSavingCalEdit] = useState(false);
 
   // Safeguarded typed-"Yes" delete modal state (course calendars & school years)
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
@@ -340,12 +367,50 @@ export function SettingsView({
     setCreatingCal(true);
     setCalStatusMsg(null);
     try {
-      await onCreateCalendar(courseName, category, isScience);
+      await onCreateCalendar(
+        courseName,
+        category,
+        isScience,
+        isCombo,
+        isCombo ? comboGrades : ''
+      );
       setCalStatusMsg(`Added "${courseName.trim()}" and switched to it.`);
       setCourseName('');
       setIsScience(false);
+      setIsCombo(false);
+      setComboGrades('');
     } finally {
       setCreatingCal(false);
+    }
+  };
+
+  const openEditCalendarModal = (cal: CalendarDoc) => {
+    const comboInfo = getEffectiveComboInfo(cal);
+    setEditingCalendar(cal);
+    setEditCalName(cal.name);
+    setEditCalCategory(cal.category);
+    setEditCalIsScience(cal.isScience);
+    setEditCalIsCombo(comboInfo.isCombo);
+    setEditCalComboGrades(comboInfo.comboGrades);
+  };
+
+  const handleSaveCalendarEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCalendar || !editCalName.trim() || !isAdmin) return;
+    setSavingCalEdit(true);
+    setCalStatusMsg(null);
+    try {
+      await onUpdateCalendar(editingCalendar.id, {
+        name: editCalName,
+        category: editCalCategory,
+        isScience: editCalIsScience,
+        isCombo: editCalIsCombo,
+        comboGrades: editCalIsCombo ? editCalComboGrades : '',
+      });
+      setCalStatusMsg(`Updated "${editCalName.trim()}".`);
+      setEditingCalendar(null);
+    } finally {
+      setSavingCalEdit(false);
     }
   };
 
@@ -848,74 +913,122 @@ export function SettingsView({
           </div>
         </div>
 
-        <form
-          onSubmit={handleAddCalendar}
-          className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
-        >
-          <div className="sm:col-span-5">
-            <label
-              htmlFor="new-cal-name"
-              className="block text-xs font-semibold text-slate-700 mb-1"
-            >
-              Course / Calendar Name
-            </label>
-            <input
-              id="new-cal-name"
-              type="text"
-              required
-              disabled={!isAdmin}
-              maxLength={VALIDATION_LIMITS.CALENDAR_NAME_MAX}
-              value={courseName}
-              onChange={(e) => setCourseName(e.target.value)}
-              placeholder="e.g., 7th Grade ELD or VAPA Choir"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
-            />
+        <form onSubmit={handleAddCalendar} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-5">
+              <label
+                htmlFor="new-cal-name"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Course / Calendar Name
+              </label>
+              <input
+                id="new-cal-name"
+                type="text"
+                required
+                disabled={!isAdmin}
+                maxLength={VALIDATION_LIMITS.CALENDAR_NAME_MAX}
+                value={courseName}
+                onChange={(e) => setCourseName(e.target.value)}
+                placeholder="e.g., 6-8th SDC ELA or 7-8th Combo PE"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <label
+                htmlFor="new-cal-cat"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Department Category
+              </label>
+              <select
+                id="new-cal-cat"
+                disabled={!isAdmin}
+                value={category}
+                onChange={(e) => {
+                  const nextCat = e.target.value as CalendarCategory;
+                  setCategory(nextCat);
+                  if (nextCat === 'SDC' && !isCombo) {
+                    setIsCombo(true);
+                    setComboGrades('6-8');
+                  }
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
+              >
+                {CALENDAR_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-2 pb-2">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!isAdmin}
+                  checked={isScience}
+                  onChange={(e) => setIsScience(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                CA NGSS Science
+              </label>
+            </div>
+
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={!isAdmin || creatingCal || !courseName.trim()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {creatingCal ? 'Adding...' : 'Add Calendar'}
+              </button>
+            </div>
           </div>
 
-          <div className="sm:col-span-3">
-            <label
-              htmlFor="new-cal-cat"
-              className="block text-xs font-semibold text-slate-700 mb-1"
-            >
-              Department Category
-            </label>
-            <select
-              id="new-cal-cat"
-              disabled={!isAdmin}
-              value={category}
-              onChange={(e) => setCategory(e.target.value as CalendarCategory)}
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
-            >
-              {CALENDAR_CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="sm:col-span-2 pb-2">
+          <div className="flex flex-wrap items-center gap-3 pt-1">
             <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 disabled={!isAdmin}
-                checked={isScience}
-                onChange={(e) => setIsScience(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                checked={isCombo}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setIsCombo(checked);
+                  if (checked && !comboGrades.trim()) {
+                    setComboGrades(
+                      category === 'PE' ? '7-8' : category === 'SDC' ? '6-8' : '6-8'
+                    );
+                  }
+                }}
+                className="rounded border-slate-300 text-purple-600 focus:ring-purple-500"
               />
-              CA NGSS Science
+              Combo Grade Class (e.g., 7–8 PE or 6–8 SDC)
             </label>
-          </div>
 
-          <div className="sm:col-span-2">
-            <button
-              type="submit"
-              disabled={!isAdmin || creatingCal || !courseName.trim()}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {creatingCal ? 'Adding...' : 'Add Calendar'}
-            </button>
+            {isCombo && (
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="new-cal-combo-grades"
+                  className="text-xs font-medium text-slate-600"
+                >
+                  Grades:
+                </label>
+                <input
+                  id="new-cal-combo-grades"
+                  type="text"
+                  disabled={!isAdmin}
+                  maxLength={VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX}
+                  value={comboGrades}
+                  onChange={(e) => setComboGrades(e.target.value)}
+                  placeholder="6-8 or 7-8"
+                  className="w-28 px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
+                />
+              </div>
+            )}
           </div>
         </form>
 
@@ -923,7 +1036,7 @@ export function SettingsView({
           <p className="text-xs font-medium text-emerald-700">{calStatusMsg}</p>
         )}
 
-        <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-72 overflow-y-auto">
+        <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-80 overflow-y-auto">
           {calendars.map((cal) => {
             const stdCount = standards.filter((s) => s.calendarId === cal.id).length;
             const entryCount = entries.filter((e) => e.calendarId === cal.id).length;
@@ -932,8 +1045,9 @@ export function SettingsView({
                 key={cal.id}
                 className="px-4 py-2.5 flex items-center justify-between gap-4 text-xs"
               >
-                <div className="min-w-0 flex items-center gap-2.5 flex-wrap">
+                <div className="min-w-0 flex items-center gap-2 flex-wrap">
                   <span className="font-semibold text-slate-900 truncate">{cal.name}</span>
+                  <CourseComboBadge calendar={cal} compact />
                   <span className="text-slate-500">
                     {cal.category}
                     {cal.isScience ? ' · CA NGSS' : ''}
@@ -943,24 +1057,35 @@ export function SettingsView({
                   </span>
                 </div>
                 {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDeleteTarget({
-                        kind: 'course',
-                        calendar: cal,
-                        standardCount: stdCount,
-                        entryCount,
-                      });
-                      setDeleteConfirmInput('');
-                      setDeleteErrorMsg(null);
-                    }}
-                    aria-label={`Delete ${cal.name}`}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openEditCalendarModal(cal)}
+                      aria-label={`Edit ${cal.name}`}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteTarget({
+                          kind: 'course',
+                          calendar: cal,
+                          standardCount: stdCount,
+                          entryCount,
+                        });
+                        setDeleteConfirmInput('');
+                        setDeleteErrorMsg(null);
+                      }}
+                      aria-label={`Delete ${cal.name}`}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete
+                    </button>
+                  </div>
                 )}
               </div>
             );
@@ -1460,6 +1585,149 @@ export function SettingsView({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Course Calendar Modal */}
+      {editingCalendar && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/50"
+            onClick={() => !savingCalEdit && setEditingCalendar(null)}
+            aria-hidden="true"
+          />
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Edit ${editingCalendar.name}`}
+            onSubmit={handleSaveCalendarEdit}
+            className="relative z-10 w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-indigo-600" />
+                <h2 className="text-base font-bold text-slate-900">
+                  Edit Course Calendar
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={savingCalEdit}
+                onClick={() => setEditingCalendar(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div>
+                <label
+                  htmlFor="edit-cal-name"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Course / Calendar Name
+                </label>
+                <input
+                  id="edit-cal-name"
+                  type="text"
+                  required
+                  maxLength={VALIDATION_LIMITS.CALENDAR_NAME_MAX}
+                  value={editCalName}
+                  onChange={(e) => setEditCalName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-cal-cat"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Department Category
+                </label>
+                <select
+                  id="edit-cal-cat"
+                  value={editCalCategory}
+                  onChange={(e) => setEditCalCategory(e.target.value as CalendarCategory)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                >
+                  {CALENDAR_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editCalIsScience}
+                    onChange={(e) => setEditCalIsScience(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  CA NGSS Science course
+                </label>
+
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editCalIsCombo}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setEditCalIsCombo(checked);
+                      if (checked && !editCalComboGrades.trim()) {
+                        setEditCalComboGrades(editCalCategory === 'PE' ? '7-8' : '6-8');
+                      }
+                    }}
+                    className="rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                  />
+                  Combo Grade Class
+                </label>
+
+                {editCalIsCombo && (
+                  <div className="pl-6">
+                    <label
+                      htmlFor="edit-cal-combo-grades"
+                      className="block text-[11px] font-semibold text-slate-600 mb-1"
+                    >
+                      Grade Span (e.g., 7-8, 6-8)
+                    </label>
+                    <input
+                      id="edit-cal-combo-grades"
+                      type="text"
+                      maxLength={VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX}
+                      value={editCalComboGrades}
+                      onChange={(e) => setEditCalComboGrades(e.target.value)}
+                      placeholder="6-8 or 7-8"
+                      className="w-36 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={savingCalEdit}
+                onClick={() => setEditingCalendar(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCalEdit || !editCalName.trim()}
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-45"
+              >
+                {savingCalEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

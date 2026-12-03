@@ -72,6 +72,8 @@ export interface CalendarDoc {
   name: string;
   category: CalendarCategory;
   isScience: boolean;
+  isCombo?: boolean;
+  comboGrades?: string;
   order: number;
   schoolYear: string;
   createdByUid: string;
@@ -137,6 +139,7 @@ export const VALIDATION_LIMITS = {
   SCHOOL_YEAR_PATTERN: /^20[2-4][0-9]-20[2-4][0-9]$/,
   MONTH_PATTERN: /^20[2-4][0-9]-(0[1-9]|1[0-2])$/,
   CALENDAR_NAME_MAX: 80,
+  CALENDAR_COMBO_GRADES_MAX: 16,
   STANDARD_CODE_MAX: 40,
   STANDARD_DESC_MAX: 1500,
   STANDARD_GRADE_MAX: 16,

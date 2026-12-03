@@ -97,6 +97,7 @@ service cloud.firestore {
         'vapa-fms-spanish',
         'vapa-fms-spanish-1',
         '6th-grade-pe',
+        '7-8-grade-pe',
         '7th-grade-pe',
         '8th-grade-pe',
         '6-8-sdc-ela-social-studies',
@@ -166,14 +167,16 @@ service cloud.firestore {
           'createdByUid', 'updatedBy', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'courseKey', 'name', 'category', 'isScience', 'order', 'schoolYear',
-          'createdByUid', 'updatedBy', 'updatedAt'
+          'id', 'courseKey', 'name', 'category', 'isScience', 'isCombo', 'comboGrades',
+          'order', 'schoolYear', 'createdByUid', 'updatedBy', 'updatedAt'
         ]) &&
         data.id is string && data.id == calendarId &&
         (!('courseKey' in data) || isValidId(data.courseKey)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         isValidCategory(data.category) &&
         data.isScience is bool &&
+        (!('isCombo' in data) || data.isCombo is bool) &&
+        (!('comboGrades' in data) || (data.comboGrades is string && data.comboGrades.size() <= 16)) &&
         data.order is int && data.order >= 0 && data.order <= 1000 &&
         isValidSchoolYear(data.schoolYear) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
@@ -288,7 +291,8 @@ service cloud.firestore {
         incoming().createdByUid == existing().createdByUid &&
         incoming().schoolYear == existing().schoolYear &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'category', 'isScience', 'order', 'courseKey', 'updatedBy', 'updatedAt'
+          'name', 'category', 'isScience', 'isCombo', 'comboGrades',
+          'order', 'courseKey', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(calendarId);
     }

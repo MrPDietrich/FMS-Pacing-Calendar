@@ -105,6 +105,16 @@
           "type": "boolean",
           "description": "Whether this calendar supports CA NGSS Integrated vs Discipline-Specific model filtering."
         },
+        "isCombo": {
+          "type": "boolean",
+          "description": "Whether this course calendar serves a combination of grade levels (e.g., 7-8 PE or 6-8 SDC)."
+        },
+        "comboGrades": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16,
+          "description": "Grade span label for combination-grade courses (e.g., 7-8 or 6-8)."
+        },
         "order": {
           "type": "integer",
           "description": "Display sort order within the calendar switcher."

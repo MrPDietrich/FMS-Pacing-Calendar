@@ -28,6 +28,7 @@ import {
   type PacingVarianceStatus,
   type QuarterId,
 } from '../utils/calendarUtils';
+import { CourseComboBadge } from './CourseComboBadge';
 import { DayTagBadge, parseDayTags } from './DayTagBadge';
 import { EditPacingPlanModal } from './EditPacingPlanModal';
 import { NgssToggle } from './NgssToggle';
@@ -74,6 +75,7 @@ export function YearOverviewView({
   onResetStandardRecord,
 }: YearOverviewViewProps) {
   const [typeFilter, setTypeFilter] = useState<'all' | Exclude<StandardType, 'unassigned'>>('all');
+  const [gradeFilter, setGradeFilter] = useState('all');
   const [varianceFilter, setVarianceFilter] = useState<'all' | PacingVarianceStatus>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingPlanStd, setEditingPlanStd] = useState<StandardDoc | null>(null);
@@ -230,10 +232,23 @@ export function YearOverviewView({
     };
   }, [baseActiveStandards, actualDaysByStandard]);
 
+  const availableGrades = useMemo(
+    () => Array.from(new Set(baseActiveStandards.map((s) => s.gradeLevel))).sort(),
+    [baseActiveStandards]
+  );
+
+  const effectiveGradeFilter =
+    gradeFilter === 'all' || availableGrades.includes(gradeFilter)
+      ? gradeFilter
+      : 'all';
+
   const courseStandards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return baseActiveStandards.filter((s) => {
       if (typeFilter !== 'all' && s.type !== typeFilter) return false;
+      if (effectiveGradeFilter !== 'all' && s.gradeLevel !== effectiveGradeFilter) {
+        return false;
+      }
       if (varianceFilter !== 'all') {
         const actual = actualDaysByStandard.get(s.id) || 0;
         const v = computeStandardPacingVariance(s.plannedDays, actual);
@@ -247,7 +262,14 @@ export function YearOverviewView({
         (s.pacingNote || '').toLowerCase().includes(q)
       );
     });
-  }, [baseActiveStandards, typeFilter, varianceFilter, searchQuery, actualDaysByStandard]);
+  }, [
+    baseActiveStandards,
+    typeFilter,
+    effectiveGradeFilter,
+    varianceFilter,
+    searchQuery,
+    actualDaysByStandard,
+  ]);
 
   const quarterCoverageTotals = useMemo(() => {
     const totals: Record<QuarterId | 'S1' | 'S2' | 'YEAR', number> = {
@@ -325,9 +347,12 @@ export function YearOverviewView({
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <h1 className="text-lg font-bold text-slate-900">
-              {calendar.name} — {yearConfig.label} Whole-Year Standards Overview
-            </h1>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-lg font-bold text-slate-900">
+                {calendar.name} — {yearConfig.label} Whole-Year Standards Overview
+              </h1>
+              <CourseComboBadge calendar={calendar} />
+            </div>
             <p className="text-xs text-slate-500 mt-0.5">
               See when each standard is taught across Semester 1 (Q1–Q2) and Semester 2 (Q3–Q4),
               including assessment milestones and pacing gaps.
@@ -517,58 +542,98 @@ export function YearOverviewView({
       </div>
 
       {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'all', label: 'All Active Standards' },
-              { id: 'essential', label: 'Essential' },
-              { id: 'supporting', label: 'Supporting' },
-              { id: 'prerequisite', label: 'Prerequisite' },
-            ] as const
-          ).map((tab) => (
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'All Active Standards' },
+                { id: 'essential', label: 'Essential' },
+                { id: 'supporting', label: 'Supporting' },
+                { id: 'prerequisite', label: 'Prerequisite' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTypeFilter(tab.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  typeFilter === tab.id
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              aria-label="Filter by Time Variance"
+              value={varianceFilter}
+              onChange={(e) =>
+                setVarianceFilter(e.target.value as 'all' | PacingVarianceStatus)
+              }
+              className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+            >
+              <option value="all">All Time Variance</option>
+              <option value="increased">Increased Time (+)</option>
+              <option value="decreased">Decreased Time (−)</option>
+              <option value="on-plan">On Plan (0d)</option>
+              <option value="unset">Not Scheduled Yet</option>
+            </select>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter code, domain, notes..."
+                className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
+              />
+            </div>
+          </div>
+        </div>
+
+        {availableGrades.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-100">
+            <span className="text-[11px] font-semibold text-slate-500 mr-1">
+              Grade Level:
+            </span>
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setTypeFilter(tab.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                typeFilter === tab.id
-                  ? 'bg-slate-900 text-white border-slate-900'
+              onClick={() => setGradeFilter('all')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                effectiveGradeFilter === 'all'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
-              {tab.label}
+              All Grades ({baseActiveStandards.length})
             </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            aria-label="Filter by Time Variance"
-            value={varianceFilter}
-            onChange={(e) =>
-              setVarianceFilter(e.target.value as 'all' | PacingVarianceStatus)
-            }
-            className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
-          >
-            <option value="all">All Time Variance</option>
-            <option value="increased">Increased Time (+)</option>
-            <option value="decreased">Decreased Time (−)</option>
-            <option value="on-plan">On Plan (0d)</option>
-            <option value="unset">Not Scheduled Yet</option>
-          </select>
-
-          <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter code, domain, notes..."
-              className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
-            />
+            {availableGrades.map((grade) => {
+              const gCount = baseActiveStandards.filter(
+                (s) => s.gradeLevel === grade
+              ).length;
+              return (
+                <button
+                  key={grade}
+                  type="button"
+                  onClick={() => setGradeFilter(grade)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer tabular-nums ${
+                    effectiveGradeFilter === grade
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Grade {grade} ({gCount})
+                </button>
+              );
+            })}
           </div>
-        </div>
+        )}
       </div>
 
       {/* Whole-Year Scope & Sequence Matrix */}

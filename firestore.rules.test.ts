@@ -149,4 +149,12 @@ export const DIRTY_DOZEN_TEST_CASES = [
     payload: { plannedDays: 999, pacingNote: 'N'.repeat(600) },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: '17. Oversized comboGrades (>16 chars) on calendar write',
+    auth: { uid: 'admin-1', email: 'pdietrich@gonzales.k12.ca.us', email_verified: true },
+    collection: 'calendars',
+    docId: '6-8-sdc-ela-social-studies',
+    payload: { isCombo: true, comboGrades: '6-7-8-9-10-11-12-invalid' },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

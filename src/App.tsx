@@ -41,11 +41,13 @@ import {
   applyEntryToDateRange,
   bulkImportStandards,
   clearCalendarStandards,
+  consolidateLegacyPeComboCourses,
   copyCoursePacingFromPriorYear,
   createCustomCalendar,
   createNewSchoolYear,
   createStandard,
   deleteCalendar,
+  deleteEntriesRange,
   deleteEntry,
   deleteSchoolYear,
   deleteStandard,
@@ -59,6 +61,7 @@ import {
   saveEntry,
   saveSchoolYearConfig,
   seedInitialDataIfNeeded,
+  updateCalendarDetails,
   updateStandard,
   updateStandardPacingPlan,
   updateStandardType,
@@ -113,6 +116,7 @@ function PacingWorkspace() {
 
   const syncTimerRef = useRef<number | null>(null);
   const preferredCourseKeyRef = useRef<string | null>(null);
+  const peConsolidatedYearsRef = useRef<Set<string>>(new Set());
 
   if (fatalError) {
     throw fatalError;
@@ -383,6 +387,41 @@ function PacingWorkspace() {
       unsubEntries();
     };
   }, [user, activeSchoolYear]);
+
+  // One-time admin consolidation of legacy separate 7th/8th PE courses into 7th-8th Grade PE
+  useEffect(() => {
+    if (!user || !isAdmin || calendars.length === 0) return;
+    const legacyPe = calendars.filter((c) => {
+      const key = getCourseKey(c);
+      return key === '7th-grade-pe' || key === '8th-grade-pe';
+    });
+    if (legacyPe.length === 0) return;
+    if (peConsolidatedYearsRef.current.has(activeSchoolYear)) return;
+
+    peConsolidatedYearsRef.current.add(activeSchoolYear);
+    let cancelled = false;
+
+    void consolidateLegacyPeComboCourses(user, activeSchoolYear)
+      .then((targetCalId) => {
+        if (cancelled || !targetCalId) return;
+        const selectedWasLegacyPe =
+          (selectedCalendarId && legacyPe.some((c) => c.id === selectedCalendarId)) ||
+          preferredCourseKeyRef.current === '7th-grade-pe' ||
+          preferredCourseKeyRef.current === '8th-grade-pe';
+
+        if (selectedWasLegacyPe) {
+          preferredCourseKeyRef.current = '7-8-grade-pe';
+          setSelectedCalendarId(targetCalId);
+        }
+      })
+      .catch((err) => {
+        console.error('Unable to consolidate legacy PE courses:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, isAdmin, calendars, activeSchoolYear, selectedCalendarId]);
 
   const availableSchoolYears = useMemo(() => {
     const set = new Set<string>([SCHOOL_YEAR]);
@@ -742,7 +781,9 @@ function PacingWorkspace() {
             onCreateCalendar={async (
               name: string,
               cat: CalendarCategory,
-              sci: boolean
+              sci: boolean,
+              isCombo?: boolean,
+              comboGrades?: string
             ) => {
               const nextOrder =
                 calendars.reduce((max, c) => Math.max(max, c.order), 0) + 1;
@@ -753,11 +794,15 @@ function PacingWorkspace() {
                   cat,
                   sci,
                   nextOrder,
-                  activeSchoolYear
+                  activeSchoolYear,
+                  { isCombo, comboGrades }
                 )
               );
               setSelectedCalendarId(newId);
             }}
+            onUpdateCalendar={(calendarId, data) =>
+              runWithSync(() => updateCalendarDetails(user, calendarId, data))
+            }
             onDeleteCalendar={async (id) => {
               if (selectedCalendarId === id) {
                 preferredCourseKeyRef.current = null;
@@ -814,7 +859,15 @@ function PacingWorkspace() {
               )
             : Promise.resolve()
         }
-        onApplyRange={(dates, topic, notes, dayTag, standardIds, pacingDecisions) =>
+        onApplyRange={(
+          dates,
+          topic,
+          notes,
+          dayTag,
+          standardIds,
+          pacingDecisions,
+          clearDates
+        ) =>
           selectedCalendar
             ? runWithSync(() =>
                 applyEntryToDateRange(
@@ -834,7 +887,8 @@ function PacingWorkspace() {
                       (s) => s.calendarId === selectedCalendar.id
                     ),
                     pacingDecisions,
-                  }
+                  },
+                  clearDates
                 )
               )
             : Promise.resolve()
@@ -843,6 +897,21 @@ function PacingWorkspace() {
           selectedCalendar
             ? runWithSync(() =>
                 deleteEntry(selectedCalendar.id, date, user, {
+                  calendarEntries: entries.filter(
+                    (e) => e.calendarId === selectedCalendar.id
+                  ),
+                  calendarStandards: standards.filter(
+                    (s) => s.calendarId === selectedCalendar.id
+                  ),
+                  pacingDecisions,
+                })
+              )
+            : Promise.resolve()
+        }
+        onDeleteSeries={(dates, pacingDecisions) =>
+          selectedCalendar
+            ? runWithSync(() =>
+                deleteEntriesRange(selectedCalendar.id, dates, user, {
                   calendarEntries: entries.filter(
                     (e) => e.calendarId === selectedCalendar.id
                   ),

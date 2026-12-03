@@ -36,6 +36,7 @@ import {
   exportCalendarToGoogleSheets,
   exportCalendarToXlsx,
 } from '../utils/exportUtils';
+import { CourseComboBadge } from './CourseComboBadge';
 import { DayTagBadge, getDayTagTheme } from './DayTagBadge';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
@@ -246,9 +247,12 @@ export function CalendarView({
       <div className="hidden print-only mb-3 border-b border-slate-300 pb-2">
         <div className="flex items-baseline justify-between">
           <div>
-            <h1 className="text-xl font-bold text-slate-900">
-              {calendar?.name || 'Course'} — {currentMonth.label}
-            </h1>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-xl font-bold text-slate-900">
+                {calendar?.name || 'Course'} — {currentMonth.label}
+              </h1>
+              <CourseComboBadge calendar={calendar} compact />
+            </div>
             <p className="text-xs text-slate-600 mt-0.5">
               {yearConfig.label} Middle School Pacing Calendar · {calendar?.category}
             </p>
@@ -383,6 +387,8 @@ export function CalendarView({
               {monthQuarters.join(' / ')}
             </span>
           )}
+
+          <CourseComboBadge calendar={calendar} />
 
           {calendar?.isScience && (
             <div className="ml-1">

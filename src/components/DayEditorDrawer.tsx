@@ -2,13 +2,16 @@ import {
   AlertCircle,
   CalendarRange,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Edit3,
+  RotateCcw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PacingAdjustmentDecision } from '../services/pacingService';
 import {
   VALIDATION_LIMITS,
@@ -20,14 +23,18 @@ import {
   type StandardType,
 } from '../types/pacing';
 import {
+  buildSchoolYearMonths,
   detectScheduledStandardDayChanges,
+  findContiguousEntrySeries,
   formatLongDate,
   formatShortDate,
   getDatesInRange,
   getSchoolYearDateBounds,
+  getTodayIso,
   matchesNgssFilter,
   type ScheduledStandardDayChange,
 } from '../utils/calendarUtils';
+import { CourseComboBadge } from './CourseComboBadge';
 import { DayTagBadge, formatDayTags, parseDayTags } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
 
@@ -54,10 +61,15 @@ interface DayEditorDrawerProps {
     notes: string,
     dayTag: string,
     standardIds: string[],
-    pacingDecisions?: Record<string, PacingAdjustmentDecision>
+    pacingDecisions?: Record<string, PacingAdjustmentDecision>,
+    clearDates?: string[]
   ) => Promise<void>;
   onDeleteDay: (
     date: string,
+    pacingDecisions?: Record<string, PacingAdjustmentDecision>
+  ) => Promise<void>;
+  onDeleteSeries: (
+    dates: string[],
     pacingDecisions?: Record<string, PacingAdjustmentDecision>
   ) => Promise<void>;
 }
@@ -74,6 +86,7 @@ type PendingAction =
   | {
       kind: 'range';
       dates: string[];
+      clearDates?: string[];
       topic: string;
       notes: string;
       dayTag: string;
@@ -82,6 +95,10 @@ type PendingAction =
   | {
       kind: 'delete';
       date: string;
+    }
+  | {
+      kind: 'deleteRange';
+      dates: string[];
     };
 
 const GROUP_META: { type: StandardType; heading: string }[] = [
@@ -129,6 +146,7 @@ export function DayEditorDrawer({
   onSaveSingleDay,
   onApplyRange,
   onDeleteDay,
+  onDeleteSeries,
 }: DayEditorDrawerProps) {
   const [topic, setTopic] = useState('');
   const [notes, setNotes] = useState('');
@@ -138,10 +156,15 @@ export function DayEditorDrawer({
   const [tagLimitWarning, setTagLimitWarning] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [standardGradeFilter, setStandardGradeFilter] = useState('all');
   const [showUnassigned, setShowUnassigned] = useState(false);
 
   const [applyRangeOpen, setApplyRangeOpen] = useState(false);
+  const [rangeStartDate, setRangeStartDate] = useState('');
   const [rangeEndDate, setRangeEndDate] = useState('');
+  const [rangeSelectStep, setRangeSelectStep] = useState<'start' | 'end'>('end');
+  const [pickerMonthKey, setPickerMonthKey] = useState('');
+  const [hoveredPickerDate, setHoveredPickerDate] = useState<string | null>(null);
   const [includeWeekendsInRange, setIncludeWeekendsInRange] = useState(false);
   const [skipNonStudentDays, setSkipNonStudentDays] = useState(true);
 
@@ -156,8 +179,44 @@ export function DayEditorDrawer({
   >({});
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
 
+  const nonStudentMap = useMemo(() => {
+    const map = new Map<string, (typeof yearConfig.nonStudentDays)[number]>();
+    for (const d of yearConfig.nonStudentDays) {
+      map.set(d.date, d);
+    }
+    return map;
+  }, [yearConfig.nonStudentDays]);
+
+  const nonStudentDateSet = useMemo(
+    () => new Set(yearConfig.nonStudentDays.map((d) => d.date)),
+    [yearConfig.nonStudentDays]
+  );
+
+  const detectedSeries = useMemo(() => {
+    if (!dateStr || !calendar) return null;
+    return findContiguousEntrySeries(
+      calendar.id,
+      dateStr,
+      entries,
+      yearConfig.nonStudentDays
+    );
+  }, [calendar, dateStr, entries, yearConfig.nonStudentDays]);
+
+  const isMultiDaySeries = Boolean(detectedSeries && detectedSeries.dates.length > 1);
+  const lastInitKeyRef = useRef<string>('');
+
   useEffect(() => {
-    if (!dateStr) return;
+    if (!dateStr) {
+      lastInitKeyRef.current = '';
+      return;
+    }
+    const seriesDatesKey = detectedSeries?.dates.join(',') ?? '';
+    const initKey = `${calendar?.id ?? ''}::${dateStr}::${entry?.topic ?? ''}::${entry?.notes ?? ''}::${entry?.dayTag ?? ''}::${entry?.standardIds.join(',') ?? ''}::${seriesDatesKey}`;
+    if (lastInitKeyRef.current === initKey) {
+      return;
+    }
+    lastInitKeyRef.current = initKey;
+
     const initialTag = entry?.dayTag ?? '';
     setTopic(entry?.topic ?? '');
     setNotes(entry?.notes ?? '');
@@ -167,13 +226,42 @@ export function DayEditorDrawer({
     setTagLimitWarning(null);
     setSelectedIds(entry?.standardIds ?? []);
     setSearchQuery('');
-    setApplyRangeOpen(false);
-    setRangeEndDate(dateStr);
+    setStandardGradeFilter('all');
+    setHoveredPickerDate(null);
+
+    if (detectedSeries && detectedSeries.dates.length > 1) {
+      const seriesHasWeekend = detectedSeries.dates.some((d) => {
+        const [y, m, day] = d.split('-').map(Number);
+        const dow = new Date(y, m - 1, day).getDay();
+        return dow === 0 || dow === 6;
+      });
+      const seriesHasNonStudent = detectedSeries.dates.some((d) =>
+        nonStudentDateSet.has(d)
+      );
+      setApplyRangeOpen(true);
+      setRangeStartDate(detectedSeries.startDate);
+      setRangeEndDate(detectedSeries.endDate);
+      setRangeSelectStep('end');
+      setPickerMonthKey(detectedSeries.startDate.slice(0, 7));
+      setIncludeWeekendsInRange(seriesHasWeekend);
+      setSkipNonStudentDays(!seriesHasNonStudent);
+    } else {
+      const [y, m, day] = dateStr.split('-').map(Number);
+      const dow = new Date(y, m - 1, day).getDay();
+      setApplyRangeOpen(false);
+      setRangeStartDate(dateStr);
+      setRangeEndDate(dateStr);
+      setRangeSelectStep('end');
+      setPickerMonthKey(dateStr.slice(0, 7));
+      setIncludeWeekendsInRange(dow === 0 || dow === 6);
+      setSkipNonStudentDays(!nonStudentDateSet.has(dateStr));
+    }
+
     setConfirmDelete(false);
     setPendingConfirmation(null);
     setDecisions({});
     setDecisionNotes({});
-  }, [dateStr, entry]);
+  }, [calendar?.id, dateStr, entry, detectedSeries, nonStudentDateSet]);
 
   useEffect(() => {
     function handleEsc(e: KeyboardEvent) {
@@ -198,10 +286,24 @@ export function DayEditorDrawer({
     );
   }, [standards, calendar, ngssFilter]);
 
+  const availableStandardGrades = useMemo(
+    () => Array.from(new Set(calendarStandards.map((s) => s.gradeLevel))).sort(),
+    [calendarStandards]
+  );
+
+  const effectiveGradeFilter =
+    standardGradeFilter === 'all' ||
+    availableStandardGrades.includes(standardGradeFilter)
+      ? standardGradeFilter
+      : 'all';
+
   const filteredStandards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return calendarStandards.filter((s) => {
       if (!showUnassigned && s.type === 'unassigned' && !selectedIds.includes(s.id)) {
+        return false;
+      }
+      if (effectiveGradeFilter !== 'all' && s.gradeLevel !== effectiveGradeFilter) {
         return false;
       }
       if (!q) return true;
@@ -211,19 +313,25 @@ export function DayEditorDrawer({
         s.domain.toLowerCase().includes(q)
       );
     });
-  }, [calendarStandards, showUnassigned, selectedIds, searchQuery]);
-
-  const nonStudentDateSet = useMemo(
-    () => new Set(yearConfig.nonStudentDays.map((d) => d.date)),
-    [yearConfig.nonStudentDays]
-  );
+  }, [
+    calendarStandards,
+    showUnassigned,
+    selectedIds,
+    effectiveGradeFilter,
+    searchQuery,
+  ]);
 
   const bounds = useMemo(() => getSchoolYearDateBounds(yearConfig), [yearConfig]);
 
+  const schoolMonths = useMemo(
+    () => buildSchoolYearMonths(yearConfig.startMonth, yearConfig.endMonth),
+    [yearConfig.startMonth, yearConfig.endMonth]
+  );
+
   const rangeDates = useMemo(() => {
-    if (!dateStr || !rangeEndDate) return [];
+    if (!rangeStartDate || !rangeEndDate || rangeEndDate < rangeStartDate) return [];
     return getDatesInRange(
-      dateStr,
+      rangeStartDate,
       rangeEndDate,
       includeWeekendsInRange,
       bounds.minDate,
@@ -231,13 +339,77 @@ export function DayEditorDrawer({
       skipNonStudentDays ? nonStudentDateSet : undefined
     );
   }, [
-    dateStr,
+    rangeStartDate,
     rangeEndDate,
     includeWeekendsInRange,
     bounds.minDate,
     bounds.maxDate,
     skipNonStudentDays,
     nonStudentDateSet,
+  ]);
+
+  const removedSeriesDates = useMemo(() => {
+    if (!isMultiDaySeries || !detectedSeries) return [];
+    const nextSet = new Set(rangeDates);
+    return detectedSeries.dates.filter((d) => !nextSet.has(d));
+  }, [isMultiDaySeries, detectedSeries, rangeDates]);
+
+  const activePickerMonth = useMemo(() => {
+    const matched = schoolMonths.find((m) => m.key === pickerMonthKey);
+    if (matched) return matched;
+    if (rangeStartDate) {
+      const startMatched = schoolMonths.find((m) => m.key === rangeStartDate.slice(0, 7));
+      if (startMatched) return startMatched;
+    }
+    return schoolMonths[0];
+  }, [schoolMonths, pickerMonthKey, rangeStartDate]);
+
+  const activePickerMonthIndex = schoolMonths.findIndex(
+    (m) => m.key === activePickerMonth?.key
+  );
+
+  const pickerCalendarSlots = useMemo(() => {
+    if (!activePickerMonth) return [];
+    const { year, monthIndex } = activePickerMonth;
+    const firstDow = new Date(year, monthIndex, 1).getDay();
+    const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+    const slots: Array<{
+      iso: string;
+      dayNum: number;
+      dow: number;
+      isWeekend: boolean;
+      nonStudent: (typeof yearConfig.nonStudentDays)[number] | undefined;
+      isDisabled: boolean;
+    } | null> = Array.from({ length: firstDow }, () => null);
+
+    const mm = String(monthIndex + 1).padStart(2, '0');
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dd = String(day).padStart(2, '0');
+      const iso = `${year}-${mm}-${dd}`;
+      const dow = new Date(year, monthIndex, day).getDay();
+      const isWeekend = dow === 0 || dow === 6;
+      const nonStudent = nonStudentMap.get(iso);
+      const outOfBounds = iso < bounds.minDate || iso > bounds.maxDate;
+      const isSkipped =
+        (isWeekend && !includeWeekendsInRange) ||
+        (Boolean(nonStudent) && skipNonStudentDays);
+      slots.push({
+        iso,
+        dayNum: day,
+        dow,
+        isWeekend,
+        nonStudent,
+        isDisabled: outOfBounds || isSkipped,
+      });
+    }
+    return slots;
+  }, [
+    activePickerMonth,
+    nonStudentMap,
+    bounds.minDate,
+    bounds.maxDate,
+    includeWeekendsInRange,
+    skipNonStudentDays,
   ]);
 
   const existingStandardIdSet = useMemo(
@@ -324,10 +496,13 @@ export function DayEditorDrawer({
           action.notes,
           action.dayTag,
           action.standardIds,
-          pacingDecisions
+          pacingDecisions,
+          action.clearDates
         );
-      } else {
+      } else if (action.kind === 'delete') {
         await onDeleteDay(action.date, pacingDecisions);
+      } else {
+        await onDeleteSeries(action.dates, pacingDecisions);
       }
       setPendingConfirmation(null);
       onClose();
@@ -347,8 +522,15 @@ export function DayEditorDrawer({
       action.kind === 'single'
         ? { type: 'single', date: action.date, standardIds: action.standardIds }
         : action.kind === 'range'
-        ? { type: 'range', dates: action.dates, standardIds: action.standardIds }
-        : { type: 'delete', date: action.date }
+        ? {
+            type: 'range',
+            dates: action.dates,
+            standardIds: action.standardIds,
+            clearDates: action.clearDates,
+          }
+        : action.kind === 'delete'
+        ? { type: 'delete', date: action.date }
+        : { type: 'deleteRange', dates: action.dates }
     );
 
     if (changes.length === 0) {
@@ -363,8 +545,9 @@ export function DayEditorDrawer({
 
   const handleSave = async () => {
     const finalTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
-    if (applyRangeOpen && rangeDates.length > 0) {
-      if (rangeDates.length === 1) {
+    if (applyRangeOpen) {
+      if (rangeDates.length === 0) return;
+      if (rangeDates.length === 1 && removedSeriesDates.length === 0) {
         await triggerWithDayCheck({
           kind: 'single',
           date: rangeDates[0],
@@ -377,6 +560,7 @@ export function DayEditorDrawer({
         await triggerWithDayCheck({
           kind: 'range',
           dates: rangeDates,
+          clearDates: removedSeriesDates,
           topic,
           notes,
           dayTag: finalTag,
@@ -395,12 +579,49 @@ export function DayEditorDrawer({
     }
   };
 
-  const handleDelete = async () => {
+  const handleDeleteSingleDay = async () => {
     await triggerWithDayCheck({
       kind: 'delete',
       date: dateStr,
     });
   };
+
+  const handleDeleteWholeSeries = async () => {
+    if (!detectedSeries) return;
+    await triggerWithDayCheck({
+      kind: 'deleteRange',
+      dates: detectedSeries.dates,
+    });
+  };
+
+  const handlePickerDayClick = (clickedIso: string) => {
+    setHoveredPickerDate(null);
+    if (rangeSelectStep === 'start') {
+      setRangeStartDate(clickedIso);
+      setRangeEndDate('');
+      setRangeSelectStep('end');
+      return;
+    }
+
+    if (!rangeStartDate || clickedIso < rangeStartDate) {
+      setRangeStartDate(clickedIso);
+      setRangeEndDate('');
+      setRangeSelectStep('end');
+      return;
+    }
+
+    setRangeEndDate(clickedIso);
+  };
+
+  const todayIso = getTodayIso();
+  const previewEndDate =
+    rangeSelectStep === 'end' &&
+    rangeStartDate &&
+    !rangeEndDate &&
+    hoveredPickerDate &&
+    hoveredPickerDate >= rangeStartDate
+      ? hoveredPickerDate
+      : rangeEndDate;
 
   const allChangesAnswered =
     pendingConfirmation !== null &&
@@ -459,8 +680,11 @@ export function DayEditorDrawer({
       >
         <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-xs font-medium text-slate-500 truncate">
-              {calendar.name} ({yearConfig.label})
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-medium text-slate-500 truncate">
+                {calendar.name} ({yearConfig.label})
+              </span>
+              <CourseComboBadge calendar={calendar} compact />
             </div>
             <div className="flex items-center gap-2.5 flex-wrap mt-0.5">
               <h2 className="text-lg font-bold text-slate-900">
@@ -701,16 +925,31 @@ export function DayEditorDrawer({
             </div>
           </div>
 
-          {/* Multi-Day Range Copy */}
+          {/* Multi-Day Range Copy & Visual Calendar Picker */}
           <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                 <CalendarRange className="w-4 h-4 text-slate-500" />
-                <span>Apply across multiple days</span>
+                <span>
+                  {isMultiDaySeries && detectedSeries
+                    ? `Multi-day event (${detectedSeries.dates.length} days: ${formatShortDate(detectedSeries.startDate)} – ${formatShortDate(detectedSeries.endDate)})`
+                    : 'Apply across multiple days'}
+                </span>
               </div>
               <button
                 type="button"
-                onClick={() => setApplyRangeOpen((prev) => !prev)}
+                onClick={() => {
+                  setApplyRangeOpen((prev) => {
+                    const next = !prev;
+                    if (next && !rangeStartDate) {
+                      setRangeStartDate(dateStr);
+                      setRangeEndDate(dateStr);
+                      setRangeSelectStep('end');
+                      setPickerMonthKey(dateStr.slice(0, 7));
+                    }
+                    return next;
+                  });
+                }}
                 className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
               >
                 {applyRangeOpen ? 'Single day only' : 'Set date range'}
@@ -719,36 +958,258 @@ export function DayEditorDrawer({
 
             {applyRangeOpen && (
               <div className="mt-3 pt-3 border-t border-slate-200 space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                      Start Date
-                    </label>
-                    <input
-                      type="date"
-                      value={dateStr}
-                      disabled
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-100 border border-slate-200 rounded-lg text-slate-600"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="range-end-date"
-                      className="block text-[11px] font-medium text-slate-500 mb-1"
-                    >
-                      Through Date
-                    </label>
-                    <input
-                      id="range-end-date"
-                      type="date"
-                      min={dateStr}
-                      max={bounds.maxDate}
-                      value={rangeEndDate}
-                      onChange={(e) => setRangeEndDate(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-indigo-600"
-                    />
-                  </div>
+                {/* Clickable Start / End indicators */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRangeSelectStep('start');
+                      if (rangeStartDate) {
+                        setPickerMonthKey(rangeStartDate.slice(0, 7));
+                      }
+                    }}
+                    className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                      rangeSelectStep === 'start'
+                        ? 'bg-white border-indigo-600 ring-2 ring-indigo-100'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                      <span>Start Date</span>
+                      {rangeSelectStep === 'start' && (
+                        <span className="text-indigo-600 font-semibold">Click day</span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-xs font-bold text-slate-900">
+                      {rangeStartDate ? formatShortDate(rangeStartDate) : 'Select day'}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRangeSelectStep('end');
+                      if (rangeEndDate) {
+                        setPickerMonthKey(rangeEndDate.slice(0, 7));
+                      }
+                    }}
+                    className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                      rangeSelectStep === 'end'
+                        ? 'bg-white border-indigo-600 ring-2 ring-indigo-100'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                      <span>End Date</span>
+                      {rangeSelectStep === 'end' && (
+                        <span className="text-indigo-600 font-semibold">Click day</span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-xs font-bold text-slate-900">
+                      {rangeEndDate
+                        ? formatShortDate(rangeEndDate)
+                        : hoveredPickerDate && rangeStartDate && hoveredPickerDate >= rangeStartDate
+                        ? `${formatShortDate(hoveredPickerDate)}...`
+                        : 'Select end day'}
+                    </div>
+                  </button>
                 </div>
+
+                {/* Visual Booking-Style Mini Calendar */}
+                {activePickerMonth && (
+                  <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs">
+                    <div className="flex items-center justify-between mb-3">
+                      <button
+                        type="button"
+                        disabled={activePickerMonthIndex <= 0}
+                        onClick={() => {
+                          if (activePickerMonthIndex > 0) {
+                            setPickerMonthKey(schoolMonths[activePickerMonthIndex - 1].key);
+                          }
+                        }}
+                        aria-label="Previous month"
+                        className="w-7 h-7 rounded-full border border-slate-200 bg-white flex items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+
+                      <div className="text-sm font-bold text-slate-900">
+                        {activePickerMonth.label}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={
+                          activePickerMonthIndex < 0 ||
+                          activePickerMonthIndex >= schoolMonths.length - 1
+                        }
+                        onClick={() => {
+                          if (
+                            activePickerMonthIndex >= 0 &&
+                            activePickerMonthIndex < schoolMonths.length - 1
+                          ) {
+                            setPickerMonthKey(schoolMonths[activePickerMonthIndex + 1].key);
+                          }
+                        }}
+                        aria-label="Next month"
+                        className="w-7 h-7 rounded-full border border-slate-200 bg-white flex items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-7 mb-1">
+                      {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((dowLabel) => (
+                        <div
+                          key={dowLabel}
+                          className="text-center text-[11px] font-semibold text-slate-500 py-1"
+                        >
+                          {dowLabel}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div
+                      className="grid grid-cols-7 gap-y-1"
+                      onMouseLeave={() => setHoveredPickerDate(null)}
+                    >
+                      {pickerCalendarSlots.map((slot, idx) => {
+                        if (!slot) {
+                          return <div key={`empty-${idx}`} className="h-9" />;
+                        }
+
+                        const { iso, dayNum, isWeekend, nonStudent, isDisabled } = slot;
+                        const isStart = Boolean(rangeStartDate && iso === rangeStartDate);
+                        const isEnd = Boolean(previewEndDate && iso === previewEndDate);
+                        const hasMultiSpan = Boolean(
+                          rangeStartDate && previewEndDate && previewEndDate > rangeStartDate
+                        );
+                        const isInRange = Boolean(
+                          rangeStartDate &&
+                            previewEndDate &&
+                            iso > rangeStartDate &&
+                            iso < previewEndDate
+                        );
+                        const isPreviewBand = Boolean(
+                          rangeStartDate &&
+                            !rangeEndDate &&
+                            previewEndDate &&
+                            iso > rangeStartDate &&
+                            iso <= previewEndDate
+                        );
+
+                        const titleParts: string[] = [formatShortDate(iso)];
+                        if (nonStudent) {
+                          const kindLabel =
+                            nonStudent.type === 'pd' ? 'PD Day' : 'No School / Holiday';
+                          titleParts.push(
+                            `${nonStudent.label} (${kindLabel}${
+                              skipNonStudentDays ? ' · skipped' : ''
+                            })`
+                          );
+                        } else if (isWeekend && !includeWeekendsInRange) {
+                          titleParts.push('Weekend (skipped)');
+                        }
+
+                        return (
+                          <div
+                            key={iso}
+                            className="relative h-9 flex items-center justify-center"
+                          >
+                            {isInRange && (
+                              <div
+                                className={`absolute inset-y-0.5 inset-x-0 pointer-events-none ${
+                                  isPreviewBand ? 'bg-sky-100/60' : 'bg-sky-100/90'
+                                }`}
+                              />
+                            )}
+                            {isStart && hasMultiSpan && !isEnd && (
+                              <div
+                                className={`absolute inset-y-0.5 left-1/2 right-0 pointer-events-none ${
+                                  isPreviewBand ? 'bg-sky-100/60' : 'bg-sky-100/90'
+                                }`}
+                              />
+                            )}
+                            {isEnd && hasMultiSpan && !isStart && (
+                              <div
+                                className={`absolute inset-y-0.5 left-0 right-1/2 pointer-events-none ${
+                                  isPreviewBand ? 'bg-sky-100/60' : 'bg-sky-100/90'
+                                }`}
+                              />
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={isDisabled}
+                              title={titleParts.join(' · ')}
+                              onMouseEnter={() => {
+                                if (!isDisabled && rangeSelectStep === 'end' && !rangeEndDate) {
+                                  setHoveredPickerDate(iso);
+                                }
+                              }}
+                              onClick={() => handlePickerDayClick(iso)}
+                              className={`relative z-10 w-8 h-8 rounded-full flex flex-col items-center justify-center text-xs leading-none transition-colors ${
+                                isStart || (isEnd && Boolean(rangeEndDate))
+                                  ? 'bg-slate-900 text-white font-bold shadow-xs cursor-pointer'
+                                  : isEnd && isPreviewBand
+                                  ? 'bg-slate-700 text-white font-bold cursor-pointer'
+                                  : isDisabled
+                                  ? 'text-slate-300 cursor-not-allowed'
+                                  : isInRange
+                                  ? 'text-slate-900 font-semibold hover:bg-sky-200/70 cursor-pointer'
+                                  : 'text-slate-800 font-medium hover:bg-slate-100 cursor-pointer'
+                              } ${
+                                iso === todayIso &&
+                                !isStart &&
+                                !(isEnd && Boolean(rangeEndDate))
+                                  ? 'ring-1 ring-slate-900/40 font-bold'
+                                  : ''
+                              }`}
+                            >
+                              <span>{dayNum}</span>
+                              {nonStudent && (
+                                <span
+                                  className={`mt-0.5 w-1.5 h-1.5 rounded-full ${
+                                    nonStudent.type === 'pd'
+                                      ? isStart || isEnd
+                                        ? 'bg-blue-300'
+                                        : 'bg-blue-900'
+                                      : 'bg-yellow-400'
+                                  }`}
+                                />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500 flex-wrap">
+                      <span>
+                        {rangeSelectStep === 'start'
+                          ? 'Step 1 of 2: Click a start day on the calendar.'
+                          : !rangeEndDate
+                          ? 'Step 2 of 2: Click an end day on the calendar.'
+                          : isMultiDaySeries
+                          ? 'Click any day to change the End Date, or click Start Date above.'
+                          : 'Click any day to adjust End Date, or pick a new range.'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRangeStartDate('');
+                          setRangeEndDate('');
+                          setRangeSelectStep('start');
+                          setHoveredPickerDate(null);
+                        }}
+                        className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Pick new range
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-3">
@@ -782,6 +1243,21 @@ export function DayEditorDrawer({
                       : ''}
                   </span>
                 </div>
+
+                {removedSeriesDates.length > 0 && (
+                  <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-800">
+                    {removedSeriesDates.length}{' '}
+                    {removedSeriesDates.length === 1 ? 'day' : 'days'} removed from this
+                    series ({formatShortDate(removedSeriesDates[0])}
+                    {removedSeriesDates.length > 1
+                      ? ` – ${formatShortDate(
+                          removedSeriesDates[removedSeriesDates.length - 1]
+                        )}`
+                      : ''}
+                    ) will be cleared on save.
+                  </div>
+                )}
+
                 <p className="text-[11px] text-slate-500 leading-snug">
                   First-time scheduled days are saved as your initial plan automatically. If you
                   add or remove days later, we&apos;ll ask whether students needed more/less time
@@ -818,6 +1294,39 @@ export function DayEditorDrawer({
                 className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
               />
             </div>
+
+            {availableStandardGrades.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 mr-0.5">
+                  Grade:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setStandardGradeFilter('all')}
+                  className={`px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                    effectiveGradeFilter === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  All
+                </button>
+                {availableStandardGrades.map((grade) => (
+                  <button
+                    key={grade}
+                    type="button"
+                    onClick={() => setStandardGradeFilter(grade)}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                      effectiveGradeFilter === grade
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Gr {grade}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="space-y-4">
               {GROUP_META.map((group) => {
@@ -894,62 +1403,111 @@ export function DayEditorDrawer({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              {entry &&
-                (confirmDelete ? (
-                  <div className="inline-flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={handleDelete}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      Confirm clear
-                    </button>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => setConfirmDelete(false)}
-                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Clear day
-                  </button>
-                ))}
+          {entry && confirmDelete && isMultiDaySeries && detectedSeries ? (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 space-y-2.5">
+              <div className="text-xs font-semibold text-red-900">
+                This day is part of a {detectedSeries.dates.length}-day series (
+                {formatShortDate(detectedSeries.startDate)} –{' '}
+                {formatShortDate(detectedSeries.endDate)}). Remove just this day or the whole
+                series?
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleDeleteSingleDay}
+                  className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-white border border-red-300 rounded-lg hover:bg-red-100 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Remove only {formatShortDate(dateStr)}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleDeleteWholeSeries}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Remove entire {detectedSeries.dates.length}-day series
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer ml-auto"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
+          ) : (
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                {entry &&
+                  (confirmDelete ? (
+                    <div className="inline-flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleDeleteSingleDay}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Confirm clear
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setConfirmDelete(false)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {isMultiDaySeries ? 'Remove day / series' : 'Clear day'}
+                    </button>
+                  ))}
+              </div>
 
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={saving || (applyRangeOpen && rangeDates.length === 0)}
-                onClick={handleSave}
-                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {saving
-                  ? 'Saving...'
-                  : applyRangeOpen && rangeDates.length > 1
-                  ? `Apply to ${rangeDates.length} days`
-                  : 'Save entry'}
-              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || (applyRangeOpen && rangeDates.length === 0)}
+                  onClick={handleSave}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {saving
+                    ? 'Saving...'
+                    : applyRangeOpen
+                    ? !rangeEndDate
+                      ? 'Select end date'
+                      : removedSeriesDates.length > 0
+                      ? `Update ${rangeDates.length} ${
+                          rangeDates.length === 1 ? 'day' : 'days'
+                        } (clear ${removedSeriesDates.length})`
+                      : isMultiDaySeries
+                      ? `Update ${rangeDates.length} ${
+                          rangeDates.length === 1 ? 'day' : 'days'
+                        }`
+                      : rangeDates.length > 1
+                      ? `Apply to ${rangeDates.length} days`
+                      : 'Save entry'
+                    : 'Save entry'}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {pendingConfirmation && (

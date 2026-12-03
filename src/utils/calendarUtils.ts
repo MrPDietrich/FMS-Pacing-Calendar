@@ -153,6 +153,46 @@ export function getCourseKey(cal: Pick<CalendarDoc, 'id' | 'courseKey'>): string
   return cal.id.replace(/^\d{4}-\d{4}__/, '');
 }
 
+const DEFAULT_COMBO_COURSE_GRADES: Record<string, string> = {
+  '7-8-grade-pe': '7-8',
+  '7th-grade-pe': '7-8',
+  '8th-grade-pe': '7-8',
+  '6-8-sdc-ela-social-studies': '6-8',
+  '6-8-sdc-math-science': '6-8',
+};
+
+export function getEffectiveComboInfo(
+  cal: Pick<CalendarDoc, 'id' | 'courseKey' | 'isCombo' | 'comboGrades' | 'category'> | undefined
+): { isCombo: boolean; comboGrades: string } {
+  if (!cal) return { isCombo: false, comboGrades: '' };
+  const key = getCourseKey(cal);
+  const fallbackSpan =
+    DEFAULT_COMBO_COURSE_GRADES[key] || (cal.category === 'SDC' ? '6-8' : '');
+
+  if (typeof cal.isCombo === 'boolean') {
+    if (!cal.isCombo) return { isCombo: false, comboGrades: '' };
+    return {
+      isCombo: true,
+      comboGrades: cal.comboGrades?.trim() || fallbackSpan,
+    };
+  }
+
+  if (fallbackSpan) {
+    return { isCombo: true, comboGrades: fallbackSpan };
+  }
+
+  return { isCombo: false, comboGrades: '' };
+}
+
+export function formatComboLabel(
+  cal: Pick<CalendarDoc, 'id' | 'courseKey' | 'isCombo' | 'comboGrades' | 'category'> | undefined
+): string | null {
+  const { isCombo, comboGrades } = getEffectiveComboInfo(cal);
+  if (!isCombo) return null;
+  if (!comboGrades) return 'Combo';
+  return `${comboGrades} Combo`;
+}
+
 export interface CalendarCell {
   dateStr: string; // YYYY-MM-DD
   dayNumber: number;
@@ -480,6 +520,107 @@ export function computeStandardPacingVariance(
   };
 }
 
+export interface EntrySeriesInfo {
+  startDate: string;
+  endDate: string;
+  dates: string[];
+}
+
+function getEntrySeriesSignature(
+  entry: Pick<EntryDoc, 'topic' | 'notes' | 'dayTag' | 'standardIds'>
+): string {
+  const topic = (entry.topic || '').trim();
+  const notes = (entry.notes || '').trim();
+  const dayTag = (entry.dayTag || '').trim();
+  const sortedIds = [...(entry.standardIds || [])].sort().join('|');
+  return `${topic}\u0000${notes}\u0000${dayTag}\u0000${sortedIds}`;
+}
+
+function hasEntrySeriesContent(
+  entry: Pick<EntryDoc, 'topic' | 'notes' | 'dayTag' | 'standardIds'>
+): boolean {
+  return Boolean(
+    entry.topic?.trim() ||
+      entry.notes?.trim() ||
+      entry.dayTag?.trim() ||
+      entry.standardIds.length > 0
+  );
+}
+
+function shiftIsoDate(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function isWeekendIso(dateStr: string): boolean {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = new Date(y, m - 1, d).getDay();
+  return dow === 0 || dow === 6;
+}
+
+/**
+ * Finds the contiguous multi-day lesson series containing `dateStr` by matching
+ * identical saved entries across neighboring instructional days (spanning over
+ * weekends and district non-student days).
+ */
+export function findContiguousEntrySeries(
+  calendarId: string,
+  dateStr: string,
+  entries: EntryDoc[],
+  nonStudentDays: NonStudentDay[] = []
+): EntrySeriesInfo {
+  const entryByDate = new Map<string, EntryDoc>();
+  for (const e of entries) {
+    if (e.calendarId === calendarId) {
+      entryByDate.set(e.date, e);
+    }
+  }
+
+  const anchor = entryByDate.get(dateStr);
+  if (!anchor || !hasEntrySeriesContent(anchor)) {
+    return { startDate: dateStr, endDate: dateStr, dates: [dateStr] };
+  }
+
+  const targetSig = getEntrySeriesSignature(anchor);
+  const nonStudentSet = new Set(nonStudentDays.map((d) => d.date));
+  const seriesDates: string[] = [dateStr];
+
+  for (const direction of [-1, 1] as const) {
+    let steps = 1;
+    while (steps <= 120) {
+      const candidateDate = shiftIsoDate(dateStr, direction * steps);
+      const candidateEntry = entryByDate.get(candidateDate);
+
+      if (candidateEntry) {
+        if (getEntrySeriesSignature(candidateEntry) === targetSig) {
+          seriesDates.push(candidateDate);
+          steps++;
+          continue;
+        }
+        break;
+      }
+
+      if (isWeekendIso(candidateDate) || nonStudentSet.has(candidateDate)) {
+        steps++;
+        continue;
+      }
+
+      break;
+    }
+  }
+
+  seriesDates.sort((a, b) => a.localeCompare(b));
+  return {
+    startDate: seriesDates[0],
+    endDate: seriesDates[seriesDates.length - 1],
+    dates: seriesDates,
+  };
+}
+
 export interface ScheduledStandardDayChange {
   standard: StandardDoc;
   oldCount: number;
@@ -493,8 +634,9 @@ export function detectScheduledStandardDayChanges(
   calendarStandards: StandardDoc[],
   mutation:
     | { type: 'single'; date: string; standardIds: string[] }
-    | { type: 'range'; dates: string[]; standardIds: string[] }
+    | { type: 'range'; dates: string[]; standardIds: string[]; clearDates?: string[] }
     | { type: 'delete'; date: string }
+    | { type: 'deleteRange'; dates: string[] }
 ): ScheduledStandardDayChange[] {
   const oldCounts = new Map<string, number>();
   const simulated = new Map<string, string[]>();
@@ -511,12 +653,24 @@ export function detectScheduledStandardDayChanges(
   if (mutation.type === 'single') {
     simulated.set(mutation.date, Array.from(new Set(mutation.standardIds)));
   } else if (mutation.type === 'range') {
+    const keepSet = new Set(mutation.dates);
+    if (mutation.clearDates) {
+      for (const clearDate of mutation.clearDates) {
+        if (!keepSet.has(clearDate)) {
+          simulated.delete(clearDate);
+        }
+      }
+    }
     const clean = Array.from(new Set(mutation.standardIds));
     for (const d of mutation.dates) {
       simulated.set(d, clean);
     }
-  } else {
+  } else if (mutation.type === 'delete') {
     simulated.delete(mutation.date);
+  } else {
+    for (const d of mutation.dates) {
+      simulated.delete(d);
+    }
   }
 
   const newCounts = new Map<string, number>();

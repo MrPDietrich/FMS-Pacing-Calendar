@@ -12,12 +12,14 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchYearBundle, type YearBundle } from '../services/pacingService';
 import type { CalendarDoc, StandardDoc } from '../types/pacing';
 import {
+  formatComboLabel,
   formatSchoolYearLabel,
   getCourseKey,
   getEffectivePlannedDays,
   getQuarterForDate,
   type QuarterId,
 } from '../utils/calendarUtils';
+import { CourseComboBadge } from './CourseComboBadge';
 import { DayTagBadge, parseDayTags } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
 
@@ -456,8 +458,11 @@ export function ComparisonView({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
           {/* Calendar A */}
           <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/35 space-y-2.5">
-            <div className="text-xs font-bold text-indigo-950 uppercase tracking-wide">
-              Calendar A (Baseline)
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-indigo-950 uppercase tracking-wide">
+                Calendar A (Baseline)
+              </span>
+              <CourseComboBadge calendar={calendarA} compact />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <select
@@ -478,19 +483,25 @@ export function ComparisonView({
                 onChange={(e) => setCalIdA(e.target.value)}
                 className="px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
               >
-                {(bundleA?.calendars || []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                {(bundleA?.calendars || []).map((c) => {
+                  const comboLabel = formatComboLabel(c);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {comboLabel ? `${c.name} (${comboLabel})` : c.name}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           </div>
 
           {/* Calendar B */}
           <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/35 space-y-2.5">
-            <div className="text-xs font-bold text-emerald-950 uppercase tracking-wide">
-              Calendar B (Comparison)
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-emerald-950 uppercase tracking-wide">
+                Calendar B (Comparison)
+              </span>
+              <CourseComboBadge calendar={calendarB} compact />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <select
@@ -511,11 +522,14 @@ export function ComparisonView({
                 onChange={(e) => setCalIdB(e.target.value)}
                 className="px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
               >
-                {(bundleB?.calendars || []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                {(bundleB?.calendars || []).map((c) => {
+                  const comboLabel = formatComboLabel(c);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {comboLabel ? `${c.name} (${comboLabel})` : c.name}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           </div>

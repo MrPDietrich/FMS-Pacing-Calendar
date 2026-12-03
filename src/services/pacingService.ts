@@ -114,6 +114,19 @@ export async function seedInitialDataIfNeeded(user: User): Promise<void> {
             name: cal.name.slice(0, VALIDATION_LIMITS.CALENDAR_NAME_MAX),
             category: cal.category,
             isScience: cal.isScience,
+            ...(cal.isCombo
+              ? {
+                  isCombo: true,
+                  ...(cal.comboGrades
+                    ? {
+                        comboGrades: cal.comboGrades.slice(
+                          0,
+                          VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX
+                        ),
+                      }
+                    : {}),
+                }
+              : {}),
             order: cal.order,
             schoolYear: SCHOOL_YEAR,
             createdByUid: user.uid,
@@ -286,6 +299,8 @@ export async function createNewSchoolYear(params: {
     name: string;
     category: CalendarCategory;
     isScience: boolean;
+    isCombo?: boolean;
+    comboGrades?: string;
     order: number;
   }> = [];
 
@@ -294,12 +309,20 @@ export async function createNewSchoolYear(params: {
     const newCalId = `${targetYear}__${courseKey}`.slice(0, VALIDATION_LIMITS.ID_MAX);
     calendarIdMap.set(srcCal.id, newCalId);
     if (!existingTargetCalIds.has(newCalId)) {
+      const cleanComboGrades =
+        typeof srcCal.comboGrades === 'string'
+          ? srcCal.comboGrades
+              .trim()
+              .slice(0, VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX)
+          : '';
       newCalendarsPayload.push({
         id: newCalId,
         courseKey,
         name: srcCal.name.slice(0, VALIDATION_LIMITS.CALENDAR_NAME_MAX),
         category: srcCal.category,
         isScience: srcCal.isScience,
+        ...(typeof srcCal.isCombo === 'boolean' ? { isCombo: srcCal.isCombo } : {}),
+        ...(cleanComboGrades ? { comboGrades: cleanComboGrades } : {}),
         order: srcCal.order,
       });
     }
@@ -315,6 +338,8 @@ export async function createNewSchoolYear(params: {
         name: cal.name,
         category: cal.category,
         isScience: cal.isScience,
+        ...(typeof cal.isCombo === 'boolean' ? { isCombo: cal.isCombo } : {}),
+        ...(cal.comboGrades ? { comboGrades: cal.comboGrades } : {}),
         order: cal.order,
         schoolYear: targetYear,
         createdByUid: user.uid,
@@ -795,6 +820,14 @@ export async function importFullBackupPayload(
       : 'VAPA';
     const name = String(raw.name || 'Course').trim().slice(0, VALIDATION_LIMITS.CALENDAR_NAME_MAX) || 'Course';
     const isScience = Boolean(raw.isScience);
+    const hasExplicitCombo = typeof raw.isCombo === 'boolean';
+    const isCombo = hasExplicitCombo ? Boolean(raw.isCombo) : undefined;
+    const comboGrades =
+      typeof raw.comboGrades === 'string'
+        ? raw.comboGrades
+            .trim()
+            .slice(0, VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX)
+        : '';
     const order =
       typeof raw.order === 'number' && Number.isFinite(raw.order)
         ? Math.min(Math.max(0, Math.round(raw.order)), 1000)
@@ -811,6 +844,8 @@ export async function importFullBackupPayload(
         name,
         category,
         isScience,
+        ...(typeof isCombo === 'boolean' ? { isCombo } : {}),
+        ...(comboGrades ? { comboGrades } : {}),
         order,
         schoolYear: sy,
         createdByUid: user.uid,
@@ -825,6 +860,8 @@ export async function importFullBackupPayload(
           name,
           category,
           isScience,
+          ...(typeof isCombo === 'boolean' ? { isCombo } : {}),
+          ...(comboGrades || isCombo === false ? { comboGrades } : {}),
           order,
           ...(courseKey ? { courseKey } : {}),
           updatedBy,
@@ -1203,7 +1240,8 @@ export async function applyEntryToDateRange(
   dayTag: string,
   standardIds: string[],
   schoolYear: string = SCHOOL_YEAR,
-  context?: CalendarEntryMutationContext
+  context?: CalendarEntryMutationContext,
+  clearDates: string[] = []
 ): Promise<void> {
   const path = 'entries';
   try {
@@ -1216,23 +1254,39 @@ export async function applyEntryToDateRange(
     const cleanNotes = notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX);
     const cleanDayTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
 
-    for (let i = 0; i < dates.length; i += 15) {
-      const chunk = dates.slice(i, i + 15);
+    const dateSet = new Set(dates);
+    const datesToDelete = Array.from(new Set(clearDates)).filter(
+      (d) => !dateSet.has(d)
+    );
+    const deleteSet = new Set(datesToDelete);
+
+    const ops: Array<{ kind: 'set' | 'delete'; date: string }> = [
+      ...dates.map((date) => ({ kind: 'set' as const, date })),
+      ...datesToDelete.map((date) => ({ kind: 'delete' as const, date })),
+    ];
+
+    for (let i = 0; i < ops.length; i += 15) {
+      const chunk = ops.slice(i, i + 15);
       const batch = writeBatch(db);
-      for (const date of chunk) {
-        const entryId = `${calendarId}__${date}`;
-        batch.set(doc(db, 'entries', entryId), {
-          calendarId,
-          date,
-          topic: cleanTopic,
-          notes: cleanNotes,
-          dayTag: cleanDayTag,
-          standardIds: cleanIds,
-          schoolYear,
-          updatedBy,
-          updatedByUid: user.uid,
-          updatedAt: serverTimestamp(),
-        });
+      for (const op of chunk) {
+        const entryId = `${calendarId}__${op.date}`;
+        const entryRef = doc(db, 'entries', entryId);
+        if (op.kind === 'set') {
+          batch.set(entryRef, {
+            calendarId,
+            date: op.date,
+            topic: cleanTopic,
+            notes: cleanNotes,
+            dayTag: cleanDayTag,
+            standardIds: cleanIds,
+            schoolYear,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.delete(entryRef);
+        }
       }
       await batch.commit();
     }
@@ -1240,9 +1294,12 @@ export async function applyEntryToDateRange(
     if (context) {
       const simulated = new Map<string, string[]>();
       const touched = new Set<string>(cleanIds);
-      const dateSet = new Set(dates);
       for (const e of context.calendarEntries) {
         if (e.calendarId !== calendarId) continue;
+        if (deleteSet.has(e.date)) {
+          e.standardIds.forEach((id) => touched.add(id));
+          continue;
+        }
         simulated.set(e.date, e.standardIds);
         if (dateSet.has(e.date)) {
           e.standardIds.forEach((id) => touched.add(id));
@@ -1281,6 +1338,45 @@ export async function deleteEntry(
       await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
     }
     await deleteDoc(doc(db, 'entries', entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteEntriesRange(
+  calendarId: string,
+  dates: string[],
+  user?: User,
+  context?: CalendarEntryMutationContext
+): Promise<void> {
+  const uniqueDates = Array.from(new Set(dates));
+  if (uniqueDates.length === 0) return;
+  const path = 'entries';
+  try {
+    const deleteSet = new Set(uniqueDates);
+    if (user && context) {
+      const simulated = new Map<string, string[]>();
+      const touched = new Set<string>();
+      for (const e of context.calendarEntries) {
+        if (e.calendarId !== calendarId) continue;
+        if (deleteSet.has(e.date)) {
+          e.standardIds.forEach((id) => touched.add(id));
+          continue;
+        }
+        simulated.set(e.date, e.standardIds);
+      }
+      await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
+    }
+
+    for (let i = 0; i < uniqueDates.length; i += 100) {
+      const chunk = uniqueDates.slice(i, i + 100);
+      const batch = writeBatch(db);
+      for (const date of chunk) {
+        const entryId = `${calendarId}__${date}`;
+        batch.delete(doc(db, 'entries', entryId));
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1599,7 +1695,8 @@ export async function createCustomCalendar(
   category: CalendarCategory,
   isScience: boolean,
   nextOrder: number,
-  schoolYear: string = SCHOOL_YEAR
+  schoolYear: string = SCHOOL_YEAR,
+  options?: { isCombo?: boolean; comboGrades?: string }
 ): Promise<string> {
   const slug = slugifyCalendarId(name);
   const courseKey = `${slug}-${Math.random().toString(36).slice(2, 6)}`.slice(0, 80);
@@ -1607,6 +1704,9 @@ export async function createCustomCalendar(
     schoolYear === SCHOOL_YEAR
       ? courseKey
       : `${schoolYear}__${courseKey}`.slice(0, VALIDATION_LIMITS.ID_MAX);
+  const cleanComboGrades = (options?.comboGrades || '')
+    .trim()
+    .slice(0, VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX);
   const path = `calendars/${calendarId}`;
   try {
     await setDoc(doc(db, 'calendars', calendarId), {
@@ -1615,6 +1715,12 @@ export async function createCustomCalendar(
       name: name.trim().slice(0, VALIDATION_LIMITS.CALENDAR_NAME_MAX),
       category,
       isScience,
+      ...(options?.isCombo
+        ? {
+            isCombo: true,
+            ...(cleanComboGrades ? { comboGrades: cleanComboGrades } : {}),
+          }
+        : {}),
       order: Math.min(Math.max(0, Math.round(nextOrder)), 1000),
       schoolYear,
       createdByUid: user.uid,
@@ -1624,6 +1730,42 @@ export async function createCustomCalendar(
     return calendarId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCalendarDetails(
+  user: User,
+  calendarId: string,
+  data: {
+    name: string;
+    category: CalendarCategory;
+    isScience: boolean;
+    isCombo: boolean;
+    comboGrades: string;
+  }
+): Promise<void> {
+  const path = `calendars/${calendarId}`;
+  const cleanName = data.name.trim().slice(0, VALIDATION_LIMITS.CALENDAR_NAME_MAX);
+  if (!cleanName) {
+    throw new Error('Course name cannot be empty.');
+  }
+  const cleanComboGrades = data.isCombo
+    ? data.comboGrades
+        .trim()
+        .slice(0, VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX)
+    : '';
+  try {
+    await updateDoc(doc(db, 'calendars', calendarId), {
+      name: cleanName,
+      category: data.category,
+      isScience: Boolean(data.isScience),
+      isCombo: Boolean(data.isCombo),
+      comboGrades: cleanComboGrades,
+      updatedBy: getStaffAttribution(user),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1657,6 +1799,336 @@ export async function deleteCalendar(
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+function mergeUniqueDayTagsForConsolidation(rawTags: string[]): string {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of rawTags) {
+    if (!raw) continue;
+    for (const part of raw.split(/\s*[+,]\s*/)) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const upper = trimmed.toUpperCase();
+      if (!seen.has(upper)) {
+        seen.add(upper);
+        cleaned.push(trimmed);
+      }
+    }
+  }
+  return cleaned.join(' + ').slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+}
+
+/**
+ * Consolidates legacy separate `7th-grade-pe` and `8th-grade-pe` courses in a school year
+ * into a single `7th-8th Grade PE` (`7-8-grade-pe`) combo course, preserving and deduplicating
+ * all standards and any existing paced entries. Returns the consolidated calendarId if migration
+ * ran, or null if no legacy PE courses were present.
+ */
+export async function consolidateLegacyPeComboCourses(
+  user: User,
+  schoolYear: string = SCHOOL_YEAR
+): Promise<string | null> {
+  const updatedBy = getStaffAttribution(user);
+
+  const calSnap = await getDocs(
+    query(collection(db, 'calendars'), where('schoolYear', '==', schoolYear))
+  );
+  const yearCalendars = calSnap.docs.map((d) => ({
+    ...(d.data() as Omit<CalendarDoc, 'id'>),
+    id: d.id,
+  }));
+
+  const legacyPeCals = yearCalendars.filter((c) => {
+    const key = getCourseKey(c);
+    return key === '7th-grade-pe' || key === '8th-grade-pe';
+  });
+
+  if (legacyPeCals.length === 0) {
+    return null;
+  }
+
+  const targetCourseKey = '7-8-grade-pe';
+  const defaultTargetId =
+    schoolYear === SCHOOL_YEAR
+      ? targetCourseKey
+      : `${schoolYear}__${targetCourseKey}`.slice(0, VALIDATION_LIMITS.ID_MAX);
+
+  const existingTargetCal = yearCalendars.find(
+    (c) => c.id === defaultTargetId || getCourseKey(c) === targetCourseKey
+  );
+  const targetCalId = existingTargetCal?.id || defaultTargetId;
+  const legacyCalIds = new Set(legacyPeCals.map((c) => c.id));
+  const minLegacyOrder = legacyPeCals.reduce(
+    (min, c) => (typeof c.order === 'number' ? Math.min(min, c.order) : min),
+    19
+  );
+
+  // 1. Ensure consolidated target calendar exists before creating child standards/entries
+  if (!existingTargetCal) {
+    try {
+      await setDoc(doc(db, 'calendars', targetCalId), {
+        id: targetCalId,
+        courseKey: targetCourseKey,
+        name: '7th-8th Grade PE',
+        category: 'PE',
+        isScience: false,
+        isCombo: true,
+        comboGrades: '7-8',
+        order: minLegacyOrder,
+        schoolYear,
+        createdByUid: user.uid,
+        updatedBy,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `calendars/${targetCalId}`);
+    }
+  }
+
+  // 2. Load standards & entries for this school year
+  const [stdSnap, entrySnap] = await Promise.all([
+    getDocs(query(collection(db, 'standards'), where('schoolYear', '==', schoolYear))),
+    getDocs(query(collection(db, 'entries'), where('schoolYear', '==', schoolYear))),
+  ]);
+
+  const allStandards = stdSnap.docs.map((d) => ({
+    ...(d.data() as Omit<StandardDoc, 'id'>),
+    id: d.id,
+  }));
+  const targetExistingStandards = allStandards.filter((s) => s.calendarId === targetCalId);
+  const legacyStandards = allStandards.filter((s) => legacyCalIds.has(s.calendarId));
+
+  const targetStdIdByCode = new Map<string, string>();
+  for (const std of targetExistingStandards) {
+    targetStdIdByCode.set(std.code.trim().toLowerCase(), std.id);
+  }
+
+  const typeRank = (t: StandardType) =>
+    t === 'essential' ? 0 : t === 'supporting' ? 1 : t === 'unassigned' ? 2 : 3;
+
+  // Prefer higher-priority classification (essential > supporting > unassigned > prerequisite),
+  // and 7th Grade PE before 8th Grade PE on ties
+  const sortedLegacyStandards = [...legacyStandards].sort((a, b) => {
+    const diff = typeRank(a.type) - typeRank(b.type);
+    if (diff !== 0) return diff;
+    return a.calendarId.localeCompare(b.calendarId) || a.code.localeCompare(b.code);
+  });
+
+  const oldStdIdToTargetStdId = new Map<string, string>();
+  const standardsToCreate: Array<{ id: string; payload: Record<string, unknown> }> = [];
+  const plannedDaysByCode = new Map<string, number>();
+
+  for (const std of legacyStandards) {
+    if (typeof std.plannedDays === 'number' && Number.isFinite(std.plannedDays)) {
+      const codeKey = std.code.trim().toLowerCase();
+      const prev = plannedDaysByCode.get(codeKey);
+      plannedDaysByCode.set(
+        codeKey,
+        prev !== undefined ? Math.max(prev, std.plannedDays) : std.plannedDays
+      );
+    }
+  }
+
+  sortedLegacyStandards.forEach((std, idx) => {
+    const codeKey = std.code.trim().toLowerCase();
+    const existingTargetId = targetStdIdByCode.get(codeKey);
+    if (existingTargetId) {
+      oldStdIdToTargetStdId.set(std.id, existingTargetId);
+      return;
+    }
+
+    const newStdId = `${targetCalId.slice(0, 90)}__pe_${Date.now()}_${idx}`.slice(
+      0,
+      VALIDATION_LIMITS.ID_MAX
+    );
+    targetStdIdByCode.set(codeKey, newStdId);
+    oldStdIdToTargetStdId.set(std.id, newStdId);
+
+    const plannedDays = plannedDaysByCode.get(codeKey);
+    const cleanNote = (std.pacingNote || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX);
+
+    standardsToCreate.push({
+      id: newStdId,
+      payload: {
+        calendarId: targetCalId,
+        code: std.code.trim().slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
+        description: std.description.trim().slice(0, VALIDATION_LIMITS.STANDARD_DESC_MAX),
+        gradeLevel: std.gradeLevel.trim().slice(0, VALIDATION_LIMITS.STANDARD_GRADE_MAX) || '7-8',
+        domain: std.domain.trim().slice(0, VALIDATION_LIMITS.STANDARD_DOMAIN_MAX) || 'General',
+        type: std.type,
+        ngssModel: std.ngssModel || 'none',
+        ...(plannedDays !== undefined ? { plannedDays: sanitizePlannedDays(plannedDays) } : {}),
+        ...(cleanNote ? { pacingNote: cleanNote } : {}),
+        schoolYear,
+        updatedBy,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      },
+    });
+  });
+
+  if (standardsToCreate.length > 0) {
+    try {
+      for (let i = 0; i < standardsToCreate.length; i += 15) {
+        const chunk = standardsToCreate.slice(i, i + 15);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.set(doc(db, 'standards', item.id), item.payload);
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'standards');
+    }
+  }
+
+  // 3. Merge any paced entries from legacy PE calendars into targetCalId by date
+  const allEntries = entrySnap.docs.map((d) => ({
+    ...(d.data() as Omit<EntryDoc, 'id'>),
+    id: d.id,
+  }));
+  const targetEntryByDate = new Map<string, EntryDoc>();
+  for (const e of allEntries) {
+    if (e.calendarId === targetCalId) {
+      targetEntryByDate.set(e.date, e);
+    }
+  }
+  const legacyEntries = allEntries
+    .filter((e) => legacyCalIds.has(e.calendarId))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.calendarId.localeCompare(b.calendarId));
+
+  const legacyEntriesByDate = new Map<string, EntryDoc[]>();
+  for (const e of legacyEntries) {
+    const bucket = legacyEntriesByDate.get(e.date) || [];
+    bucket.push(e);
+    legacyEntriesByDate.set(e.date, bucket);
+  }
+
+  const entryWrites: Array<{
+    isUpdate: boolean;
+    entryId: string;
+    payload: Record<string, unknown>;
+  }> = [];
+
+  for (const [date, items] of legacyEntriesByDate.entries()) {
+    const existingEntry = targetEntryByDate.get(date);
+    const combinedSources = existingEntry ? [existingEntry, ...items] : items;
+
+    const topicParts: string[] = [];
+    const seenTopics = new Set<string>();
+    const notesParts: string[] = [];
+    const seenNotes = new Set<string>();
+    const rawTags: string[] = [];
+    const mappedStdIds: string[] = [];
+    const seenStdIds = new Set<string>();
+
+    for (const src of combinedSources) {
+      const t = (src.topic || '').trim();
+      if (t && !seenTopics.has(t.toLowerCase())) {
+        seenTopics.add(t.toLowerCase());
+        topicParts.push(t);
+      }
+      const n = (src.notes || '').trim();
+      if (n && !seenNotes.has(n.toLowerCase())) {
+        seenNotes.add(n.toLowerCase());
+        notesParts.push(n);
+      }
+      if (src.dayTag) rawTags.push(src.dayTag);
+
+      for (const sid of src.standardIds || []) {
+        const mapped =
+          src.calendarId === targetCalId ? sid : oldStdIdToTargetStdId.get(sid) || sid;
+        if (mapped && !seenStdIds.has(mapped)) {
+          seenStdIds.add(mapped);
+          mappedStdIds.push(mapped);
+        }
+      }
+    }
+
+    const mergedTopic = topicParts.join(' / ').slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX);
+    const mergedNotes = notesParts.join('\n').slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX);
+    const mergedDayTag = mergeUniqueDayTagsForConsolidation(rawTags);
+    const mergedStandardIds = mappedStdIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX);
+    const entryId = `${targetCalId}__${date}`;
+
+    if (existingEntry) {
+      entryWrites.push({
+        isUpdate: true,
+        entryId,
+        payload: {
+          topic: mergedTopic,
+          notes: mergedNotes,
+          dayTag: mergedDayTag,
+          standardIds: mergedStandardIds,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    } else {
+      entryWrites.push({
+        isUpdate: false,
+        entryId,
+        payload: {
+          calendarId: targetCalId,
+          date,
+          topic: mergedTopic,
+          notes: mergedNotes,
+          dayTag: mergedDayTag,
+          standardIds: mergedStandardIds,
+          schoolYear,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  if (entryWrites.length > 0) {
+    try {
+      for (let i = 0; i < entryWrites.length; i += 15) {
+        const chunk = entryWrites.slice(i, i + 15);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          const ref = doc(db, 'entries', item.entryId);
+          if (item.isUpdate) {
+            batch.update(ref, item.payload);
+          } else {
+            batch.set(ref, item.payload);
+          }
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'entries');
+    }
+  }
+
+  // 4. Delete old legacy PE standards, entries, and calendars
+  const refsToDelete = [
+    ...legacyStandards.map((s) => doc(db, 'standards', s.id)),
+    ...legacyEntries.map((e) => doc(db, 'entries', e.id)),
+    ...legacyPeCals.map((c) => doc(db, 'calendars', c.id)),
+  ];
+
+  try {
+    for (let i = 0; i < refsToDelete.length; i += 150) {
+      const chunk = refsToDelete.slice(i, i + 150);
+      const batch = writeBatch(db);
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'calendars');
+  }
+
+  return targetCalId;
 }
 
 export async function deleteSchoolYear(schoolYear: string): Promise<void> {

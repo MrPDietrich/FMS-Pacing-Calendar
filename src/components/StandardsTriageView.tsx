@@ -4,6 +4,7 @@ import {
   Clock,
   Edit3,
   Info,
+  Layers,
   Loader2,
   Plus,
   Search,
@@ -24,12 +25,15 @@ import {
 } from '../types/pacing';
 import {
   computeStandardPacingVariance,
+  getEffectiveComboInfo,
   matchesNgssFilter,
   type ParsedStandardImportRow,
 } from '../utils/calendarUtils';
 import { BulkImportModal, type BulkImportMode } from './BulkImportModal';
+import { CourseComboBadge } from './CourseComboBadge';
 import { EditPacingPlanModal } from './EditPacingPlanModal';
 import { NgssToggle } from './NgssToggle';
+import { PullCourseStandardsModal } from './PullCourseStandardsModal';
 import { StandardCodePill } from './StandardBadge';
 
 interface StandardsTriageViewProps {
@@ -131,6 +135,7 @@ export function StandardsTriageView({
   const [typeFilter, setTypeFilter] = useState<'all' | StandardType>('all');
 
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [pullOpen, setPullOpen] = useState(false);
   const [pacingPlanStd, setPacingPlanStd] = useState<StandardDoc | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
@@ -253,6 +258,8 @@ export function StandardsTriageView({
 
   if (!calendar) return null;
 
+  const comboInfo = getEffectiveComboInfo(calendar);
+
   return (
     <div className="space-y-5">
       {/* Header & Summary */}
@@ -262,6 +269,7 @@ export function StandardsTriageView({
             <h1 className="text-lg font-bold text-slate-900">
               {calendar.name} — Standards
             </h1>
+            <CourseComboBadge calendar={calendar} />
             {syncState === 'saving' && (
               <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving
@@ -301,6 +309,15 @@ export function StandardsTriageView({
 
           <button
             type="button"
+            onClick={() => setPullOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-purple-800 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Pull from Courses
+          </button>
+
+          <button
+            type="button"
             onClick={() => setBulkOpen(true)}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -319,6 +336,29 @@ export function StandardsTriageView({
         </div>
       </div>
 
+      {/* Combination Grade Info Banner */}
+      {(comboInfo.isCombo || calendar.category === 'SDC') && (
+        <div className="bg-purple-50/70 border border-purple-200 rounded-xl px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-purple-950">
+          <div className="flex items-start gap-2.5">
+            <Layers className="w-4 h-4 text-purple-700 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <span className="font-semibold">
+                Combination-Grade Course ({comboInfo.comboGrades ? `Grades ${comboInfo.comboGrades.replace(/-/g, '–')}` : 'Multi-Grade'}):
+              </span>{' '}
+              Use <span className="font-semibold">Pull from Courses</span> to bring in full
+              grade-level standards from 6th–8th core or PE courses without losing existing items.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPullOpen(true)}
+            className="px-2.5 py-1 text-xs font-semibold text-purple-800 bg-white border border-purple-300 rounded-lg hover:bg-purple-100 shrink-0 self-start sm:self-auto cursor-pointer"
+          >
+            Pull 6th–8th Standards
+          </button>
+        </div>
+      )}
+
       {/* Automatic Pacing Note */}
       <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl px-4 py-2.5 flex items-start gap-2.5 text-xs text-indigo-950">
         <Info className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
@@ -331,58 +371,96 @@ export function StandardsTriageView({
       </div>
 
       {/* Filters Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search code or text..."
-            className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
-          />
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search code or text..."
+              className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by Domain"
+            value={domainFilter}
+            onChange={(e) => setDomainFilter(e.target.value)}
+            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+          >
+            <option value="all">All Domains ({domains.length})</option>
+            {domains.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Grade Level"
+            value={gradeFilter}
+            onChange={(e) => setGradeFilter(e.target.value)}
+            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+          >
+            <option value="all">All Grade Levels</option>
+            {grades.map((g) => (
+              <option key={g} value={g}>
+                Grade {g}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Classification"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value as 'all' | StandardType)}
+            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+          >
+            <option value="all">All Classifications</option>
+            <option value="essential">Essential</option>
+            <option value="supporting">Supporting</option>
+            <option value="prerequisite">Prerequisite (Previous Grade)</option>
+            <option value="unassigned">Unassigned</option>
+          </select>
         </div>
 
-        <select
-          aria-label="Filter by Domain"
-          value={domainFilter}
-          onChange={(e) => setDomainFilter(e.target.value)}
-          className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
-        >
-          <option value="all">All Domains ({domains.length})</option>
-          {domains.map((d) => (
-            <option key={d} value={d}>
-              {d}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filter by Grade Level"
-          value={gradeFilter}
-          onChange={(e) => setGradeFilter(e.target.value)}
-          className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
-        >
-          <option value="all">All Grade Levels</option>
-          {grades.map((g) => (
-            <option key={g} value={g}>
-              Grade {g}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filter by Classification"
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value as 'all' | StandardType)}
-          className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
-        >
-          <option value="all">All Classifications</option>
-          <option value="essential">Essential</option>
-          <option value="supporting">Supporting</option>
-          <option value="prerequisite">Prerequisite (Previous Grade)</option>
-          <option value="unassigned">Unassigned</option>
-        </select>
+        {grades.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+            <span className="text-[11px] font-semibold text-slate-500 mr-1">
+              Quick Grade Filter:
+            </span>
+            <button
+              type="button"
+              onClick={() => setGradeFilter('all')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                gradeFilter === 'all'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              All Grades ({courseStandards.length})
+            </button>
+            {grades.map((g) => {
+              const gCount = courseStandards.filter((s) => s.gradeLevel === g).length;
+              return (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setGradeFilter(g)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer tabular-nums ${
+                    gradeFilter === g
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Grade {g} ({gCount})
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Standards Catalog List */}
@@ -757,6 +835,16 @@ export function StandardsTriageView({
           </div>
         </div>
       )}
+
+      {/* Pull Standards from Existing Courses Modal */}
+      <PullCourseStandardsModal
+        open={pullOpen}
+        targetCalendar={calendar}
+        calendars={calendars}
+        standards={standards}
+        onClose={() => setPullOpen(false)}
+        onImport={(targetId, rows, mode) => onBulkImport(targetId, rows, mode)}
+      />
 
       {/* Bulk Import Modal */}
       <BulkImportModal

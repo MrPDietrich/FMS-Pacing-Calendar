@@ -5,6 +5,8 @@ export interface SeedCalendar {
   name: string;
   category: CalendarCategory;
   isScience: boolean;
+  isCombo?: boolean;
+  comboGrades?: string;
   order: number;
 }
 
@@ -47,12 +49,11 @@ export const SEED_CALENDARS: SeedCalendar[] = [
 
   // PE
   { id: '6th-grade-pe', name: '6th Grade PE', category: 'PE', isScience: false, order: 18 },
-  { id: '7th-grade-pe', name: '7th Grade PE', category: 'PE', isScience: false, order: 19 },
-  { id: '8th-grade-pe', name: '8th Grade PE', category: 'PE', isScience: false, order: 20 },
+  { id: '7-8-grade-pe', name: '7th-8th Grade PE', category: 'PE', isScience: false, isCombo: true, comboGrades: '7-8', order: 19 },
 
   // SDC
-  { id: '6-8-sdc-ela-social-studies', name: '6-8th Grade SDC ELA/Social Studies', category: 'SDC', isScience: false, order: 21 },
-  { id: '6-8-sdc-math-science', name: '6-8th Grade SDC Math/Science', category: 'SDC', isScience: true, order: 22 },
+  { id: '6-8-sdc-ela-social-studies', name: '6-8th Grade SDC ELA/Social Studies', category: 'SDC', isScience: false, isCombo: true, comboGrades: '6-8', order: 20 },
+  { id: '6-8-sdc-math-science', name: '6-8th Grade SDC Math/Science', category: 'SDC', isScience: true, isCombo: true, comboGrades: '6-8', order: 21 },
 ];
 
 function s(
@@ -204,31 +205,85 @@ export const SEED_STANDARDS: SeedStandard[] = [
   s('6th-grade-pe', 4, 'PE 6.5.2', 'Evaluate individual responsibility in group efforts during physical activities.', '6', 'Social Interaction', 'unassigned'),
   s('6th-grade-pe', 5, 'PE 5.1.14', 'Dribble a ball by hand while preventing another person from stealing the ball.', '5', 'Motor Skills & Movement', 'prerequisite'),
 
+  // 7th-8th Grade PE (combo course including 7th and 8th grade PE standards)
   // 7th Grade PE
-  s('7th-grade-pe', 1, 'PE 7.1.1', 'Demonstrate mature techniques for the following patterns: overhand, sidearm, and underhand throwing; catching; kicking/punting; striking; trapping; dribbling.', '7', 'Motor Skills & Movement', 'essential'),
-  s('7th-grade-pe', 2, 'PE 7.4.3', 'Develop a one-week personal physical fitness plan specifying the proper warm-up and cool-down activities and the principles of exercise.', '7', 'Fitness Concepts', 'essential'),
-  s('7th-grade-pe', 3, 'PE 7.2.2', 'Analyze movement patterns and correct errors in performance.', '7', 'Movement Concepts', 'supporting'),
-  s('7th-grade-pe', 4, 'PE 7.5.3', 'Demonstrate an acceptance of differences in physical development and personal preferences as they affect participation in physical activity.', '7', 'Social Interaction', 'unassigned'),
-  s('7th-grade-pe', 5, 'PE 6.3.4', 'Participate in moderate to vigorous physical activity a minimum of four days each week.', '6', 'Physical Fitness', 'prerequisite'),
-
+  s('7-8-grade-pe', 1, 'PE 7.1.1', 'Demonstrate mature techniques for the following patterns: overhand, sidearm, and underhand throwing; catching; kicking/punting; striking; trapping; dribbling.', '7', 'Motor Skills & Movement', 'essential'),
+  s('7-8-grade-pe', 2, 'PE 7.4.3', 'Develop a one-week personal physical fitness plan specifying the proper warm-up and cool-down activities and the principles of exercise.', '7', 'Fitness Concepts', 'essential'),
+  s('7-8-grade-pe', 3, 'PE 7.2.2', 'Analyze movement patterns and correct errors in performance.', '7', 'Movement Concepts', 'supporting'),
+  s('7-8-grade-pe', 4, 'PE 7.5.3', 'Demonstrate an acceptance of differences in physical development and personal preferences as they affect participation in physical activity.', '7', 'Social Interaction', 'unassigned'),
   // 8th Grade PE
-  s('8th-grade-pe', 1, 'PE 8.1.4', 'Apply locomotor, nonlocomotor, and manipulative skills to team physical activities.', '8', 'Motor Skills & Movement', 'essential'),
-  s('8th-grade-pe', 2, 'PE 8.3.1', 'Assess the components of health-related physical fitness by using a scientifically based health-related fitness assessment.', '8', 'Physical Fitness', 'essential'),
-  s('8th-grade-pe', 3, 'PE 8.2.3', 'Explain the appropriate offensive and defensive strategies in team physical activities.', '8', 'Movement Concepts', 'supporting'),
-  s('8th-grade-pe', 4, 'PE 8.5.4', 'Identify the contributions of members of a group or team and reward members for accomplishing a task or goal.', '8', 'Social Interaction', 'unassigned'),
-  s('8th-grade-pe', 5, 'PE 7.4.3', 'Develop a one-week personal physical fitness plan specifying proper warm-up, cool-down, and exercise principles.', '7', 'Fitness Concepts', 'prerequisite'),
+  s('7-8-grade-pe', 5, 'PE 8.1.4', 'Apply locomotor, nonlocomotor, and manipulative skills to team physical activities.', '8', 'Motor Skills & Movement', 'essential'),
+  s('7-8-grade-pe', 6, 'PE 8.3.1', 'Assess the components of health-related physical fitness by using a scientifically based health-related fitness assessment.', '8', 'Physical Fitness', 'essential'),
+  s('7-8-grade-pe', 7, 'PE 8.2.3', 'Explain the appropriate offensive and defensive strategies in team physical activities.', '8', 'Movement Concepts', 'supporting'),
+  s('7-8-grade-pe', 8, 'PE 8.5.4', 'Identify the contributions of members of a group or team and reward members for accomplishing a task or goal.', '8', 'Social Interaction', 'unassigned'),
+  // Foundational Prerequisite
+  s('7-8-grade-pe', 9, 'PE 6.3.4', 'Participate in moderate to vigorous physical activity a minimum of four days each week.', '6', 'Physical Fitness', 'prerequisite'),
 
-  // 6-8th Grade SDC ELA/Social Studies
-  s('6-8-sdc-ela-social-studies', 1, 'RL.6-8.1', 'Cite textual evidence to support analysis of what the text says explicitly as well as basic inferences drawn from the text.', '6-8', 'Reading Literature', 'essential'),
-  s('6-8-sdc-ela-social-studies', 2, 'W.6-8.2', 'Write structured informative paragraphs with a clear topic sentence, supporting details, and a concluding statement.', '6-8', 'Writing', 'essential'),
-  s('6-8-sdc-ela-social-studies', 3, 'HSS 6-8.CST.1', 'Explain how major events are related to one another in time using timelines and chronological sequencing.', '6-8', 'Historical Thinking', 'supporting'),
-  s('6-8-sdc-ela-social-studies', 4, 'SL.6-8.1', 'Participate in structured partner and small-group discussions with sentence frames and active listening.', '6-8', 'Speaking & Listening', 'unassigned'),
-  s('6-8-sdc-ela-social-studies', 5, 'RF.5.4', 'Read grade-level or instructional-level text with purpose, accuracy, and comprehension.', '5', 'Foundational Reading', 'prerequisite'),
+  // 6-8th Grade SDC ELA/Social Studies (includes 6th, 7th, and 8th grade ELA + Social Studies standards)
+  // 6th Grade ELA
+  s('6-8-sdc-ela-social-studies', 1, 'RL.6.1', 'Cite textual evidence to support analysis of what the text says explicitly as well as inferences drawn from the text.', '6', 'ELA · Reading Literature', 'essential'),
+  s('6-8-sdc-ela-social-studies', 2, 'RI.6.2', 'Determine a central idea of a text and how it is conveyed through particular details; provide a summary of the text distinct from personal opinions or judgments.', '6', 'ELA · Reading Informational Text', 'essential'),
+  s('6-8-sdc-ela-social-studies', 3, 'W.6.1', 'Write arguments to support claims with clear reasons and relevant evidence.', '6', 'ELA · Writing', 'supporting'),
+  s('6-8-sdc-ela-social-studies', 4, 'SL.6.1', 'Engage effectively in a range of collaborative discussions with diverse partners on grade 6 topics, texts, and issues.', '6', 'ELA · Speaking & Listening', 'unassigned'),
+  // 7th Grade ELA
+  s('6-8-sdc-ela-social-studies', 5, 'RL.7.1', 'Cite several pieces of textual evidence to support analysis of what the text says explicitly as well as inferences drawn from the text.', '7', 'ELA · Reading Literature', 'essential'),
+  s('6-8-sdc-ela-social-studies', 6, 'RI.7.8', 'Trace and evaluate the argument and specific claims in a text, assessing whether the reasoning is sound and the evidence is relevant and sufficient.', '7', 'ELA · Reading Informational Text', 'essential'),
+  s('6-8-sdc-ela-social-studies', 7, 'W.7.2', 'Write informative/explanatory texts to examine a topic and convey ideas, concepts, and information through selection, organization, and analysis.', '7', 'ELA · Writing', 'supporting'),
+  s('6-8-sdc-ela-social-studies', 8, 'L.7.4', 'Determine or clarify the meaning of unknown and multiple-meaning words and phrases based on grade 7 reading and content.', '7', 'ELA · Language', 'unassigned'),
+  // 8th Grade ELA
+  s('6-8-sdc-ela-social-studies', 9, 'RL.8.1', 'Cite the textual evidence that most strongly supports an analysis of what the text says explicitly as well as inferences drawn from the text.', '8', 'ELA · Reading Literature', 'essential'),
+  s('6-8-sdc-ela-social-studies', 10, 'W.8.1', 'Write arguments to support claims with clear reasons and relevant evidence, acknowledging and distinguishing alternate or opposing claims.', '8', 'ELA · Writing', 'essential'),
+  s('6-8-sdc-ela-social-studies', 11, 'RI.8.6', 'Determine an author’s point of view or purpose in a text and analyze how the author acknowledges and responds to conflicting evidence.', '8', 'ELA · Reading Informational Text', 'supporting'),
+  s('6-8-sdc-ela-social-studies', 12, 'SL.8.4', 'Present claims and findings, emphasizing salient points in a focused, coherent manner with relevant evidence and sound valid reasoning.', '8', 'ELA · Speaking & Listening', 'unassigned'),
+  // 6th Grade Social Studies
+  s('6-8-sdc-ela-social-studies', 13, 'HSS 6.2.1', 'Locate and describe the major river systems and discuss the physical settings that supported permanent settlement and early civilizations.', '6', 'Social Studies · Early Civilizations', 'essential'),
+  s('6-8-sdc-ela-social-studies', 14, 'HSS 6.2.3', 'Understand the relationship between religion and the social and political order in Mesopotamia and Egypt.', '6', 'Social Studies · Early Civilizations', 'supporting'),
+  s('6-8-sdc-ela-social-studies', 15, 'HSS 6.4.3', 'State the key differences between Athenian, or direct, democracy and representative democracy.', '6', 'Social Studies · Ancient Greece', 'essential'),
+  s('6-8-sdc-ela-social-studies', 16, 'HSS 6.7.1', 'Identify the location and describe the rise of the Roman Republic, including the importance of such mythical and historical figures as Aeneas, Romulus and Remus, Cincinnatus, Julius Caesar, and Cicero.', '6', 'Social Studies · Ancient Rome', 'unassigned'),
+  // 7th Grade Social Studies
+  s('6-8-sdc-ela-social-studies', 17, 'HSS 7.2.4', 'Discuss the expansion of Muslim rule through military conquests and treaties, emphasizing the cultural blending within Muslim civilization.', '7', 'Social Studies · Medieval World History', 'essential'),
+  s('6-8-sdc-ela-social-studies', 18, 'HSS 7.6.3', 'Understand the development of feudalism, its role in the medieval European economy, and the way in which it was influenced by physical geography.', '7', 'Social Studies · Medieval Europe', 'essential'),
+  s('6-8-sdc-ela-social-studies', 19, 'HSS 7.8.1', 'Describe the way in which the revival of classical learning and the arts fostered a new interest in humanism during the Renaissance.', '7', 'Social Studies · The Renaissance', 'supporting'),
+  s('6-8-sdc-ela-social-studies', 20, 'HSS 7.11.2', 'Discuss the exchanges of plants, animals, technology, culture, and ideas among Europe, Africa, Asia, and the Americas in the fifteenth and sixteenth centuries.', '7', 'Social Studies · Age of Exploration', 'unassigned'),
+  // 8th Grade Social Studies
+  s('6-8-sdc-ela-social-studies', 21, 'HSS 8.2.3', 'Evaluate the major debates that occurred during the development of the Constitution and their ultimate resolutions in such areas as shared power.', '8', 'Social Studies · U.S. Constitution', 'essential'),
+  s('6-8-sdc-ela-social-studies', 22, 'HSS 8.8.2', 'Describe the purpose, challenges, and economic incentives associated with westward expansion, including the concept of Manifest Destiny.', '8', 'Social Studies · Westward Expansion', 'essential'),
+  s('6-8-sdc-ela-social-studies', 23, 'HSS 8.10.6', 'Describe critical developments and events in the Civil War, including the major battles, geographical advantages, and technological advances.', '8', 'Social Studies · Civil War & Reconstruction', 'supporting'),
+  s('6-8-sdc-ela-social-studies', 24, 'HSS 8.4.1', 'Describe the country’s physical landscapes, political divisions, and territorial expansion during the terms of the first four presidents.', '8', 'Social Studies · Early Republic', 'unassigned'),
+  // Foundational Prerequisite
+  s('6-8-sdc-ela-social-studies', 25, 'RF.5.4', 'Read grade-level or instructional-level text with purpose, accuracy, and comprehension.', '5', 'Foundational Reading', 'prerequisite'),
 
-  // 6-8th Grade SDC Math/Science
-  s('6-8-sdc-math-science', 1, '6.NS.B.3', 'Fluently add, subtract, multiply, and divide multi-digit decimals using standard algorithms and visual models.', '6-8', 'The Number System', 'essential', 'none'),
-  s('6-8-sdc-math-science', 2, '7.RP.A.1', 'Compute unit rates associated with ratios of fractions and real-world quantities like miles per hour or cost per item.', '6-8', 'Ratios & Proportions', 'essential', 'none'),
-  s('6-8-sdc-math-science', 3, 'MS-LS1-1', 'Conduct an investigation to provide evidence that living things are made of cells.', '6-8', 'Life Science', 'supporting', 'integrated'),
-  s('6-8-sdc-math-science', 4, 'MS-PS1-2', 'Analyze and interpret data on the properties of substances before and after interactions to identify chemical changes.', '6-8', 'Physical Science', 'supporting', 'discipline-specific'),
-  s('6-8-sdc-math-science', 5, '5.NBT.B.7', 'Add, subtract, multiply, and divide decimals to hundredths using concrete models or drawings.', '5', 'Number & Operations in Base Ten', 'prerequisite', 'both'),
+  // 6-8th Grade SDC Math/Science (includes 6th, 7th, and 8th grade Math + Science standards)
+  // 6th Grade Math
+  s('6-8-sdc-math-science', 1, '6.RP.A.1', 'Understand the concept of a ratio and use ratio language to describe a ratio relationship between two quantities.', '6', 'Math · Ratios & Proportional Relationships', 'essential', 'none'),
+  s('6-8-sdc-math-science', 2, '6.NS.A.1', 'Interpret and compute quotients of fractions, and solve word problems involving division of fractions by fractions.', '6', 'Math · The Number System', 'essential', 'none'),
+  s('6-8-sdc-math-science', 3, '6.EE.A.2', 'Write, read, and evaluate expressions in which letters stand for numbers.', '6', 'Math · Expressions & Equations', 'supporting', 'none'),
+  s('6-8-sdc-math-science', 4, '6.G.A.1', 'Find the area of right triangles, other triangles, special quadrilaterals, and polygons by composing into rectangles or decomposing into triangles.', '6', 'Math · Geometry', 'unassigned', 'none'),
+  // 7th Grade Math
+  s('6-8-sdc-math-science', 5, '7.NS.A.1', 'Apply and extend previous understandings of addition and subtraction to add and subtract rational numbers; represent addition and subtraction on a horizontal or vertical number line diagram.', '7', 'Math · The Number System', 'essential', 'none'),
+  s('6-8-sdc-math-science', 6, '7.RP.A.2', 'Recognize and represent proportional relationships between quantities using tables, graphs, and equations.', '7', 'Math · Ratios & Proportional Relationships', 'essential', 'none'),
+  s('6-8-sdc-math-science', 7, '7.EE.B.4', 'Use variables to represent quantities in a real-world or mathematical problem, and construct simple equations and inequalities to solve problems.', '7', 'Math · Expressions & Equations', 'supporting', 'none'),
+  s('6-8-sdc-math-science', 8, '7.SP.A.1', 'Understand that statistics can be used to gain information about a population by examining a sample of the population.', '7', 'Math · Statistics & Probability', 'unassigned', 'none'),
+  // 8th Grade Math
+  s('6-8-sdc-math-science', 9, '8.EE.B.5', 'Graph proportional relationships, interpreting the unit rate as the slope of the graph, and compare two different proportional relationships.', '8', 'Math · Expressions & Equations', 'essential', 'none'),
+  s('6-8-sdc-math-science', 10, '8.F.A.1', 'Understand that a function is a rule that assigns to each input exactly one output. The graph of a function is the set of ordered pairs.', '8', 'Math · Functions', 'essential', 'none'),
+  s('6-8-sdc-math-science', 11, '8.G.B.7', 'Apply the Pythagorean Theorem to determine unknown side lengths in right triangles in real-world and mathematical problems.', '8', 'Math · Geometry', 'supporting', 'none'),
+  s('6-8-sdc-math-science', 12, '8.NS.A.1', 'Know that numbers that are not rational are called irrational, and convert repeating decimals into rational numbers.', '8', 'Math · The Number System', 'unassigned', 'none'),
+  // 6th Grade Science
+  s('6-8-sdc-math-science', 13, 'MS-LS1-1', 'Conduct an investigation to provide evidence that living things are made of cells; either one cell or many different numbers and types of cells.', '6', 'Science · Life Science', 'essential', 'integrated'),
+  s('6-8-sdc-math-science', 14, 'MS-ESS2-4', 'Develop a model to describe the cycling of water through Earth’s systems driven by energy from the sun and the force of gravity.', '6', 'Science · Earth & Space Science', 'essential', 'both'),
+  s('6-8-sdc-math-science', 15, 'MS-PS3-3', 'Apply scientific principles to design, construct, and test a device that either minimizes or maximizes thermal energy transfer.', '6', 'Science · Physical Science', 'supporting', 'integrated'),
+  s('6-8-sdc-math-science', 16, 'MS-ESS2-5', 'Collect data to provide evidence for how the motions and complex interactions of air masses result in changes in weather conditions.', '6', 'Science · Earth & Space Science', 'supporting', 'discipline-specific'),
+  // 7th Grade Science
+  s('6-8-sdc-math-science', 17, 'MS-PS1-1', 'Develop models to describe the atomic composition of simple molecules and extended structures.', '7', 'Science · Physical Science', 'essential', 'integrated'),
+  s('6-8-sdc-math-science', 18, 'MS-LS2-1', 'Analyze and interpret data to provide evidence for the effects of resource availability on organisms and populations of organisms in an ecosystem.', '7', 'Science · Life Science', 'essential', 'both'),
+  s('6-8-sdc-math-science', 19, 'MS-LS1-6', 'Construct a scientific explanation based on evidence for the role of photosynthesis in the cycling of matter and flow of energy into and out of organisms.', '7', 'Science · Life Science', 'supporting', 'discipline-specific'),
+  s('6-8-sdc-math-science', 20, 'MS-ESS2-2', 'Construct an explanation based on evidence for how geoscience processes have changed Earth’s surface at varying time and spatial scales.', '7', 'Science · Earth & Space Science', 'supporting', 'integrated'),
+  // 8th Grade Science
+  s('6-8-sdc-math-science', 21, 'MS-PS2-2', 'Plan an investigation to provide evidence that the change in an object’s motion depends on the sum of the forces on the object and the mass of the object.', '8', 'Science · Physical Science', 'essential', 'both'),
+  s('6-8-sdc-math-science', 22, 'MS-PS4-1', 'Use mathematical representations to describe a simple model for waves that includes how the amplitude of a wave is related to the energy in a wave.', '8', 'Science · Physical Science', 'essential', 'integrated'),
+  s('6-8-sdc-math-science', 23, 'MS-PS1-2', 'Analyze and interpret data on the properties of substances before and after the substances interact to determine if a chemical reaction has occurred.', '8', 'Science · Physical Science', 'supporting', 'discipline-specific'),
+  s('6-8-sdc-math-science', 24, 'MS-LS4-4', 'Construct an explanation based on evidence that describes how genetic variations of traits in a population increase some individuals’ probability of surviving and reproducing.', '8', 'Science · Life Science', 'supporting', 'integrated'),
+  // Foundational Prerequisite
+  s('6-8-sdc-math-science', 25, '5.NBT.B.7', 'Add, subtract, multiply, and divide decimals to hundredths using concrete models or drawings.', '5', 'Number & Operations in Base Ten', 'prerequisite', 'both'),
 ];

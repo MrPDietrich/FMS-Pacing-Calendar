@@ -1,5 +1,5 @@
 import { AlertTriangle, Calendar, CheckCircle2 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type {
   CalendarDoc,
   EntryDoc,
@@ -13,6 +13,7 @@ import {
   formatShortDate,
   matchesNgssFilter,
 } from '../utils/calendarUtils';
+import { CourseComboBadge } from './CourseComboBadge';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
 
@@ -53,12 +54,14 @@ export function CoverageSummaryView({
   onChangeNgssFilter,
   onJumpToDate,
 }: CoverageSummaryViewProps) {
+  const [gradeFilter, setGradeFilter] = useState('all');
+
   const months = useMemo(
     () => buildSchoolYearMonths(yearConfig.startMonth, yearConfig.endMonth),
     [yearConfig.startMonth, yearConfig.endMonth]
   );
 
-  const courseStandards = useMemo(() => {
+  const baseCourseStandards = useMemo(() => {
     if (!calendar) return [];
     return standards.filter(
       (s) =>
@@ -67,6 +70,21 @@ export function CoverageSummaryView({
         matchesNgssFilter(s, calendar.isScience, ngssFilter)
     );
   }, [standards, calendar, ngssFilter]);
+
+  const availableGrades = useMemo(
+    () => Array.from(new Set(baseCourseStandards.map((s) => s.gradeLevel))).sort(),
+    [baseCourseStandards]
+  );
+
+  const effectiveGradeFilter =
+    gradeFilter === 'all' || availableGrades.includes(gradeFilter)
+      ? gradeFilter
+      : 'all';
+
+  const courseStandards = useMemo(() => {
+    if (effectiveGradeFilter === 'all') return baseCourseStandards;
+    return baseCourseStandards.filter((s) => s.gradeLevel === effectiveGradeFilter);
+  }, [baseCourseStandards, effectiveGradeFilter]);
 
   const taggedDatesByStandard = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -109,9 +127,12 @@ export function CoverageSummaryView({
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-lg font-bold text-slate-900">
-              {calendar.name} — {yearConfig.label} Coverage Summary
-            </h1>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-lg font-bold text-slate-900">
+                {calendar.name} — {yearConfig.label} Coverage Summary
+              </h1>
+              <CourseComboBadge calendar={calendar} />
+            </div>
             <p className="text-xs text-slate-500 mt-0.5">
               Tracks total instructional days tagged across {spanText}.
             </p>
@@ -120,6 +141,44 @@ export function CoverageSummaryView({
             <NgssToggle value={ngssFilter} onChange={onChangeNgssFilter} />
           )}
         </div>
+
+        {availableGrades.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-slate-100">
+            <span className="text-[11px] font-semibold text-slate-500 mr-1">
+              Grade Level:
+            </span>
+            <button
+              type="button"
+              onClick={() => setGradeFilter('all')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                effectiveGradeFilter === 'all'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              All Grades ({baseCourseStandards.length})
+            </button>
+            {availableGrades.map((grade) => {
+              const gCount = baseCourseStandards.filter(
+                (s) => s.gradeLevel === grade
+              ).length;
+              return (
+                <button
+                  key={grade}
+                  type="button"
+                  onClick={() => setGradeFilter(grade)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer tabular-nums ${
+                    effectiveGradeFilter === grade
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Grade {grade} ({gCount})
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-4 border-t border-slate-100">
           <div>

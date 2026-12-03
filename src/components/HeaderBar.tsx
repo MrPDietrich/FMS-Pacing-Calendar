@@ -6,7 +6,12 @@ import {
   type CalendarDoc,
   type ViewTab,
 } from '../types/pacing';
-import { formatSchoolYearLabel } from '../utils/calendarUtils';
+import {
+  formatComboLabel,
+  formatSchoolYearLabel,
+  getEffectiveComboInfo,
+} from '../utils/calendarUtils';
+import { CourseComboBadge } from './CourseComboBadge';
 
 interface HeaderBarProps {
   user: User;
@@ -54,7 +59,9 @@ export function HeaderBar({
   const filteredCalendars = calendars.filter((c) => {
     if (!courseSearch.trim()) return true;
     const q = courseSearch.toLowerCase();
-    return c.name.toLowerCase().includes(q) || c.category.toLowerCase().includes(q);
+    const comboInfo = getEffectiveComboInfo(c);
+    const comboHay = comboInfo.isCombo ? `combo ${comboInfo.comboGrades}` : '';
+    return `${c.name} ${c.category} ${comboHay}`.toLowerCase().includes(q);
   });
 
   const courseTabs: { id: ViewTab; label: string }[] = [
@@ -96,11 +103,14 @@ export function HeaderBar({
               onClick={() => setSwitcherOpen((prev) => !prev)}
               aria-expanded={switcherOpen}
               aria-haspopup="listbox"
-              className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-slate-900 bg-slate-100 hover:bg-slate-200/75 border border-slate-200 rounded-lg transition-colors cursor-pointer max-w-[190px] sm:max-w-[260px]"
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-slate-900 bg-slate-100 hover:bg-slate-200/75 border border-slate-200 rounded-lg transition-colors cursor-pointer max-w-[220px] sm:max-w-[320px]"
             >
               <span className="truncate">
                 {selectedCalendar ? selectedCalendar.name : 'Select a Course...'}
               </span>
+              {selectedCalendar && formatComboLabel(selectedCalendar) && (
+                <CourseComboBadge calendar={selectedCalendar} compact />
+              )}
               <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
             </button>
 
@@ -167,11 +177,14 @@ export function HeaderBar({
                                 }`}
                               >
                                 <span className="truncate">{cal.name}</span>
-                                {cal.isScience && (
-                                  <span className="text-[11px] text-slate-400 shrink-0">
-                                    NGSS
-                                  </span>
-                                )}
+                                <span className="flex items-center gap-1.5 shrink-0">
+                                  <CourseComboBadge calendar={cal} compact />
+                                  {cal.isScience && (
+                                    <span className="text-[11px] text-slate-400">
+                                      NGSS
+                                    </span>
+                                  )}
+                                </span>
                               </button>
                             );
                           })}
