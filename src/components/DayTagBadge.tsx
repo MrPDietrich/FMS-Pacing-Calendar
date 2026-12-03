@@ -40,16 +40,15 @@ export function formatDayTags(tags: string[]): string {
 
 function getTagPriority(singleTag: string): number {
   const normalized = singleTag.trim().toUpperCase();
-  if (normalized === 'CA') return 1;
-  if (normalized.startsWith('BM')) return 2;
-  if (normalized.startsWith('PM')) return 3;
-  if (normalized === 'CFA') return 4;
-  if (normalized === 'RETEACH') return 5;
-  if (normalized === 'REVIEW') return 6;
-  if (normalized === 'ACTIVITY') return 7;
-  if (normalized === 'FLEX DAY') return 8;
-  if (normalized === 'REGULAR DAY') return 9;
-  return 10;
+  if (normalized === 'CA' || normalized.startsWith('BM')) return 1;
+  if (normalized.startsWith('PM')) return 2;
+  if (normalized === 'CFA') return 3;
+  if (normalized === 'RETEACH') return 4;
+  if (normalized === 'REVIEW') return 5;
+  if (normalized === 'ACTIVITY') return 6;
+  if (normalized === 'FLEX DAY') return 7;
+  if (normalized === 'REGULAR DAY') return 8;
+  return 9;
 }
 
 export function getSingleDayTagTheme(singleTag: string | undefined): DayTagTheme | null {
@@ -66,16 +65,16 @@ export function getSingleDayTagTheme(singleTag: string | undefined): DayTagTheme
 
   if (normalized === 'FLEX DAY') {
     return {
-      badgeClasses: 'bg-emerald-600 text-white border border-emerald-600',
-      cellClasses: 'bg-emerald-50/85 hover:bg-emerald-100/75',
-      stripeColorClass: 'bg-emerald-500',
+      badgeClasses: 'bg-teal-600 text-white border border-teal-600',
+      cellClasses: 'bg-teal-50/85 hover:bg-teal-100/75',
+      stripeColorClass: 'bg-teal-500',
     };
   }
   if (normalized === 'ACTIVITY') {
     return {
-      badgeClasses: 'bg-sky-600 text-white border border-sky-600',
-      cellClasses: 'bg-sky-50/85 hover:bg-sky-100/75',
-      stripeColorClass: 'bg-sky-500',
+      badgeClasses: 'bg-cyan-600 text-white border border-cyan-600',
+      cellClasses: 'bg-cyan-50/85 hover:bg-cyan-100/75',
+      stripeColorClass: 'bg-cyan-500',
     };
   }
   if (normalized === 'RETEACH') {
@@ -87,37 +86,30 @@ export function getSingleDayTagTheme(singleTag: string | undefined): DayTagTheme
   }
   if (normalized === 'REVIEW') {
     return {
-      badgeClasses: 'bg-cyan-600 text-white border border-cyan-600',
-      cellClasses: 'bg-cyan-50/85 hover:bg-cyan-100/75',
-      stripeColorClass: 'bg-cyan-500',
+      badgeClasses: 'bg-green-600 text-white border border-green-600',
+      cellClasses: 'bg-green-50/85 hover:bg-green-100/75',
+      stripeColorClass: 'bg-green-500',
     };
   }
   if (normalized === 'CFA') {
     return {
-      badgeClasses: 'bg-violet-600 text-white border border-violet-600',
-      cellClasses: 'bg-violet-50/85 hover:bg-violet-100/75',
-      stripeColorClass: 'bg-violet-500',
+      badgeClasses: 'bg-purple-600 text-white border border-purple-600',
+      cellClasses: 'bg-purple-50/85 hover:bg-purple-100/75',
+      stripeColorClass: 'bg-purple-500',
     };
   }
   if (normalized.startsWith('PM')) {
     return {
-      badgeClasses: 'bg-teal-600 text-white border border-teal-600',
-      cellClasses: 'bg-teal-50/85 hover:bg-teal-100/75',
-      stripeColorClass: 'bg-teal-500',
+      badgeClasses: 'bg-red-600 text-white border border-red-600',
+      cellClasses: 'bg-red-50/85 hover:bg-red-100/75',
+      stripeColorClass: 'bg-red-500',
     };
   }
-  if (normalized.startsWith('BM')) {
+  if (normalized.startsWith('BM') || normalized === 'CA') {
     return {
-      badgeClasses: 'bg-orange-600 text-white border border-orange-600',
-      cellClasses: 'bg-orange-50/85 hover:bg-orange-100/75',
-      stripeColorClass: 'bg-orange-500',
-    };
-  }
-  if (normalized === 'CA') {
-    return {
-      badgeClasses: 'bg-rose-600 text-white border border-rose-600',
-      cellClasses: 'bg-rose-50/85 hover:bg-rose-100/75',
-      stripeColorClass: 'bg-rose-500',
+      badgeClasses: 'bg-blue-600 text-white border border-blue-600',
+      cellClasses: 'bg-blue-50/85 hover:bg-blue-100/75',
+      stripeColorClass: 'bg-blue-600',
     };
   }
 

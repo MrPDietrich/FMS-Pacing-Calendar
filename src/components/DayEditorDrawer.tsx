@@ -92,7 +92,6 @@ const GROUP_META: { type: StandardType; heading: string }[] = [
 ];
 
 type DayTagMode =
-  | 'regular'
   | 'flex'
   | 'activity'
   | 'reteach'
@@ -110,7 +109,6 @@ function detectInitialTagPanel(tag: string): 'pm' | 'bm' | null {
 }
 
 const FIXED_DAY_TYPE_LABELS: Partial<Record<DayTagMode, string>> = {
-  regular: 'Regular Day',
   flex: 'Flex Day',
   activity: 'Activity',
   reteach: 'Reteach',
@@ -435,7 +433,6 @@ export function DayEditorDrawer({
     : null;
 
   const dayTypeButtons: { mode: DayTagMode; label: string; title: string }[] = [
-    { mode: 'regular', label: 'Regular Day', title: 'Toggle Regular Day instruction' },
     { mode: 'flex', label: 'Flex Day', title: 'Toggle Flex Day' },
     { mode: 'activity', label: 'Activity', title: 'Mark as Activity' },
     { mode: 'reteach', label: 'Reteach', title: 'Mark as Reteach' },
@@ -506,7 +503,7 @@ export function DayEditorDrawer({
                 Day Type / Assessment Indicator
               </span>
               <span className="text-[11px] text-slate-400">
-                Select one or more (e.g., CFA + Reteach)
+                Optional — leave unselected for normal instruction, or combine (e.g., CFA + Reteach)
               </span>
             </div>
 

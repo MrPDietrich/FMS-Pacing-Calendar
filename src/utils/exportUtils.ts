@@ -29,22 +29,21 @@ interface Rgb {
 
 function getExportTagPriority(singleTag: string): number {
   const normalized = singleTag.trim().toUpperCase();
-  if (normalized === 'CA') return 1;
-  if (normalized.startsWith('BM')) return 2;
-  if (normalized.startsWith('PM')) return 3;
-  if (normalized === 'CFA') return 4;
-  if (normalized === 'RETEACH') return 5;
-  if (normalized === 'REVIEW') return 6;
-  if (normalized === 'ACTIVITY') return 7;
-  if (normalized === 'FLEX DAY') return 8;
-  if (normalized === 'REGULAR DAY') return 9;
-  return 10;
+  if (normalized === 'CA' || normalized.startsWith('BM')) return 1;
+  if (normalized.startsWith('PM')) return 2;
+  if (normalized === 'CFA') return 3;
+  if (normalized === 'RETEACH') return 4;
+  if (normalized === 'REVIEW') return 5;
+  if (normalized === 'ACTIVITY') return 6;
+  if (normalized === 'FLEX DAY') return 7;
+  if (normalized === 'REGULAR DAY') return 8;
+  return 9;
 }
 
 function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | null {
   if (nonStudent) {
     if (nonStudent.type === 'pd') return { r: 226, g: 232, b: 240, argb: 'FFE2E8F0' };
-    if (nonStudent.type === 'holiday') return { r: 254, g: 226, b: 226, argb: 'FFFEE2E2' };
+    if (nonStudent.type === 'holiday') return { r: 255, g: 228, b: 230, argb: 'FFFFE4E6' };
     return { r: 241, g: 245, b: 249, argb: 'FFF1F5F9' };
   }
   const tags = parseDayTags(dayTag);
@@ -54,14 +53,15 @@ function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | n
   )[0];
   const normalized = primary.trim().toUpperCase();
   if (normalized === 'REGULAR DAY') return { r: 241, g: 245, b: 249, argb: 'FFF1F5F9' };
-  if (normalized === 'FLEX DAY') return { r: 209, g: 250, b: 229, argb: 'FFD1FAE5' };
-  if (normalized === 'ACTIVITY') return { r: 224, g: 242, b: 254, argb: 'FFE0F2FE' };
+  if (normalized === 'FLEX DAY') return { r: 204, g: 251, b: 241, argb: 'FFCCFBF1' };
+  if (normalized === 'ACTIVITY') return { r: 207, g: 250, b: 254, argb: 'FFCFFAFE' };
   if (normalized === 'RETEACH') return { r: 254, g: 243, b: 199, argb: 'FFFEF3C7' };
-  if (normalized === 'REVIEW') return { r: 207, g: 250, b: 254, argb: 'FFCFFAFE' };
-  if (normalized === 'CFA') return { r: 237, g: 233, b: 254, argb: 'FFEDE9FE' };
-  if (normalized.startsWith('PM')) return { r: 204, g: 251, b: 241, argb: 'FFCCFBF1' };
-  if (normalized.startsWith('BM')) return { r: 255, g: 237, b: 213, argb: 'FFFFEDD5' };
-  if (normalized === 'CA') return { r: 255, g: 228, b: 230, argb: 'FFFFE4E6' };
+  if (normalized === 'REVIEW') return { r: 220, g: 252, b: 231, argb: 'FFDCFCE7' };
+  if (normalized === 'CFA') return { r: 243, g: 232, b: 255, argb: 'FFF3E8FF' };
+  if (normalized.startsWith('PM')) return { r: 254, g: 202, b: 202, argb: 'FFFECACA' };
+  if (normalized.startsWith('BM') || normalized === 'CA') {
+    return { r: 219, g: 234, b: 254, argb: 'FFDBEAFE' };
+  }
   return { r: 226, g: 232, b: 240, argb: 'FFE2E8F0' };
 }
 
