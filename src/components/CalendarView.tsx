@@ -70,19 +70,11 @@ function getNonStudentCellStyle(ns: NonStudentDay) {
       short: 'PD Day',
     };
   }
-  if (ns.type === 'holiday') {
-    return {
-      cell: 'bg-yellow-200/90 hover:bg-yellow-300/80',
-      stripe: 'bg-yellow-400',
-      badge: 'bg-yellow-400 text-yellow-950 border border-yellow-500',
-      short: 'Holiday',
-    };
-  }
   return {
-    cell: 'bg-slate-100/80 hover:bg-slate-200/70',
-    stripe: 'bg-slate-400',
-    badge: 'bg-slate-600 text-white',
-    short: 'No School',
+    cell: 'bg-yellow-200/90 hover:bg-yellow-300/80',
+    stripe: 'bg-yellow-400',
+    badge: 'bg-yellow-400 text-yellow-950 border border-yellow-500',
+    short: ns.type === 'holiday' ? 'Holiday' : 'No School',
   };
 }
 
