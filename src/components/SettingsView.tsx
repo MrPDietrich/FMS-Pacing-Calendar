@@ -809,9 +809,9 @@ export function SettingsView({
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
                         ns.type === 'pd'
-                          ? 'bg-slate-700 text-white'
+                          ? 'bg-blue-900 text-white'
                           : ns.type === 'holiday'
-                          ? 'bg-rose-700 text-white'
+                          ? 'bg-yellow-400 text-yellow-950 border border-yellow-500'
                           : 'bg-slate-500 text-white'
                       }`}
                     >

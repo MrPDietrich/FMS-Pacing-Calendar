@@ -64,17 +64,17 @@ interface CalendarViewProps {
 function getNonStudentCellStyle(ns: NonStudentDay) {
   if (ns.type === 'pd') {
     return {
-      cell: 'bg-slate-100/95 hover:bg-slate-200/70',
-      stripe: 'bg-slate-500',
-      badge: 'bg-slate-700 text-white',
+      cell: 'bg-blue-100/95 hover:bg-blue-200/80',
+      stripe: 'bg-blue-900',
+      badge: 'bg-blue-900 text-white',
       short: 'PD Day',
     };
   }
   if (ns.type === 'holiday') {
     return {
-      cell: 'bg-rose-50/60 hover:bg-rose-100/60',
-      stripe: 'bg-rose-400',
-      badge: 'bg-rose-700 text-white',
+      cell: 'bg-yellow-200/90 hover:bg-yellow-300/80',
+      stripe: 'bg-yellow-400',
+      badge: 'bg-yellow-400 text-yellow-950 border border-yellow-500',
       short: 'Holiday',
     };
   }

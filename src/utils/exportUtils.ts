@@ -42,8 +42,8 @@ function getExportTagPriority(singleTag: string): number {
 
 function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | null {
   if (nonStudent) {
-    if (nonStudent.type === 'pd') return { r: 226, g: 232, b: 240, argb: 'FFE2E8F0' };
-    if (nonStudent.type === 'holiday') return { r: 255, g: 228, b: 230, argb: 'FFFFE4E6' };
+    if (nonStudent.type === 'pd') return { r: 191, g: 219, b: 254, argb: 'FFBFDBFE' };
+    if (nonStudent.type === 'holiday') return { r: 254, g: 240, b: 138, argb: 'FFFEF08A' };
     return { r: 241, g: 245, b: 249, argb: 'FFF1F5F9' };
   }
   const tags = parseDayTags(dayTag);
