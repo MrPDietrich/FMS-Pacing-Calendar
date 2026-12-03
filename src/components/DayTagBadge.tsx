@@ -4,8 +4,55 @@ export interface DayTagTheme {
   stripeColorClass: string;
 }
 
-export function getDayTagTheme(tag: string | undefined): DayTagTheme | null {
-  const normalized = (tag || '').trim().toUpperCase();
+export function parseDayTags(rawTag: string | undefined): string[] {
+  if (!rawTag) return [];
+  const parts = rawTag
+    .split(/\s*[+,]\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const part of parts) {
+    const upper = part.toUpperCase();
+    if (!seen.has(upper)) {
+      seen.add(upper);
+      unique.push(part);
+    }
+  }
+  return unique;
+}
+
+export function formatDayTags(tags: string[]): string {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const tag of tags) {
+    const trimmed = tag.trim();
+    if (!trimmed) continue;
+    const upper = trimmed.toUpperCase();
+    if (!seen.has(upper)) {
+      seen.add(upper);
+      cleaned.push(trimmed);
+    }
+  }
+  return cleaned.join(' + ');
+}
+
+function getTagPriority(singleTag: string): number {
+  const normalized = singleTag.trim().toUpperCase();
+  if (normalized === 'CA') return 1;
+  if (normalized.startsWith('BM')) return 2;
+  if (normalized.startsWith('PM')) return 3;
+  if (normalized === 'CFA') return 4;
+  if (normalized === 'RETEACH') return 5;
+  if (normalized === 'REVIEW') return 6;
+  if (normalized === 'ACTIVITY') return 7;
+  if (normalized === 'FLEX DAY') return 8;
+  return 9;
+}
+
+export function getSingleDayTagTheme(singleTag: string | undefined): DayTagTheme | null {
+  const normalized = (singleTag || '').trim().toUpperCase();
   if (!normalized) return null;
 
   if (normalized === 'FLEX DAY') {
@@ -72,16 +119,33 @@ export function getDayTagTheme(tag: string | undefined): DayTagTheme | null {
   };
 }
 
+export function getDayTagTheme(tag: string | undefined): DayTagTheme | null {
+  const tags = parseDayTags(tag);
+  if (tags.length === 0) return null;
+  const primary = [...tags].sort(
+    (a, b) => getTagPriority(a) - getTagPriority(b)
+  )[0];
+  return getSingleDayTagTheme(primary);
+}
+
 export function DayTagBadge({ tag }: { tag: string }) {
-  const clean = tag.trim();
-  const theme = getDayTagTheme(clean);
-  if (!clean || !theme) return null;
+  const tags = parseDayTags(tag);
+  if (tags.length === 0) return null;
 
   return (
-    <span
-      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap ${theme.badgeClasses}`}
-    >
-      {clean}
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {tags.map((item) => {
+        const theme = getSingleDayTagTheme(item);
+        if (!theme) return null;
+        return (
+          <span
+            key={item}
+            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap ${theme.badgeClasses}`}
+          >
+            {item}
+          </span>
+        );
+      })}
     </span>
   );
 }

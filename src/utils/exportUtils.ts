@@ -18,6 +18,7 @@ import {
   matchesNgssFilter,
   type SchoolMonth,
 } from './calendarUtils';
+import { parseDayTags } from '../components/DayTagBadge';
 
 interface Rgb {
   r: number;
@@ -26,14 +27,31 @@ interface Rgb {
   argb: string;
 }
 
+function getExportTagPriority(singleTag: string): number {
+  const normalized = singleTag.trim().toUpperCase();
+  if (normalized === 'CA') return 1;
+  if (normalized.startsWith('BM')) return 2;
+  if (normalized.startsWith('PM')) return 3;
+  if (normalized === 'CFA') return 4;
+  if (normalized === 'RETEACH') return 5;
+  if (normalized === 'REVIEW') return 6;
+  if (normalized === 'ACTIVITY') return 7;
+  if (normalized === 'FLEX DAY') return 8;
+  return 9;
+}
+
 function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | null {
   if (nonStudent) {
     if (nonStudent.type === 'pd') return { r: 226, g: 232, b: 240, argb: 'FFE2E8F0' };
     if (nonStudent.type === 'holiday') return { r: 254, g: 226, b: 226, argb: 'FFFEE2E2' };
     return { r: 241, g: 245, b: 249, argb: 'FFF1F5F9' };
   }
-  const normalized = (dayTag || '').trim().toUpperCase();
-  if (!normalized) return null;
+  const tags = parseDayTags(dayTag);
+  if (tags.length === 0) return null;
+  const primary = [...tags].sort(
+    (a, b) => getExportTagPriority(a) - getExportTagPriority(b)
+  )[0];
+  const normalized = primary.trim().toUpperCase();
   if (normalized === 'FLEX DAY') return { r: 209, g: 250, b: 229, argb: 'FFD1FAE5' };
   if (normalized === 'ACTIVITY') return { r: 224, g: 242, b: 254, argb: 'FFE0F2FE' };
   if (normalized === 'RETEACH') return { r: 254, g: 243, b: 199, argb: 'FFFEF3C7' };

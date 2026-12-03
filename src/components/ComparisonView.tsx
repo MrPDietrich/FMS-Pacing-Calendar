@@ -18,7 +18,7 @@ import {
   getQuarterForDate,
   type QuarterId,
 } from '../utils/calendarUtils';
-import { DayTagBadge } from './DayTagBadge';
+import { DayTagBadge, parseDayTags } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
 
 interface ComparisonViewProps {
@@ -171,10 +171,11 @@ function computeCalendarMetrics(
       if (inScope) totalPacedDays++;
     }
 
-    if (inScope && entry.dayTag) {
-      const upper = entry.dayTag.trim().toUpperCase();
+    const parsedTags = parseDayTags(entry.dayTag);
+
+    if (inScope && parsedTags.length > 0) {
       for (const g of DAY_TAG_GROUPS) {
-        if (g.matcher(upper)) {
+        if (parsedTags.some((t) => g.matcher(t.toUpperCase()))) {
           tagCounts[g.key]++;
         }
       }
@@ -206,8 +207,10 @@ function computeCalendarMetrics(
       if (stat) {
         stat.totalDays++;
         if (q) stat.qDays[q]++;
-        if (entry.dayTag && !stat.tags.includes(entry.dayTag)) {
-          stat.tags.push(entry.dayTag);
+        for (const t of parsedTags) {
+          if (!stat.tags.some((existing) => existing.toUpperCase() === t.toUpperCase())) {
+            stat.tags.push(t);
+          }
         }
       }
     }
@@ -217,8 +220,10 @@ function computeCalendarMetrics(
       if (!dStat) continue;
       dStat.uniqueDates.add(entry.date);
       if (q) dStat.qDates[q].add(entry.date);
-      if (entry.dayTag && !dStat.tags.includes(entry.dayTag)) {
-        dStat.tags.push(entry.dayTag);
+      for (const t of parsedTags) {
+        if (!dStat.tags.some((existing) => existing.toUpperCase() === t.toUpperCase())) {
+          dStat.tags.push(t);
+        }
       }
     }
   }

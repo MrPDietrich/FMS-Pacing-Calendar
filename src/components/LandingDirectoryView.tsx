@@ -27,7 +27,7 @@ import {
   getSchoolYearDateBounds,
   getTodayIso,
 } from '../utils/calendarUtils';
-import { DayTagBadge } from './DayTagBadge';
+import { DayTagBadge, parseDayTags } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
 
 interface LandingDirectoryViewProps {
@@ -165,23 +165,26 @@ function hasScheduledContent(entry: EntryDoc): boolean {
 
 function matchesDayTagFilter(tag: string | undefined, filterValue: string): boolean {
   if (filterValue === 'all') return true;
-  const upper = (tag || '').trim().toUpperCase();
-  if (!upper) return false;
-  if (filterValue === '__ALL_ASSESSMENTS__') {
-    return (
-      upper === 'CFA' ||
-      upper === 'CA' ||
-      upper.startsWith('BM') ||
-      upper.startsWith('PM')
-    );
-  }
-  if (filterValue === '__ALL_BM__') {
-    return upper.startsWith('BM');
-  }
-  if (filterValue === '__ALL_PM__') {
-    return upper.startsWith('PM');
-  }
-  return upper === filterValue.toUpperCase();
+  const tags = parseDayTags(tag);
+  if (tags.length === 0) return false;
+  return tags.some((item) => {
+    const upper = item.toUpperCase();
+    if (filterValue === '__ALL_ASSESSMENTS__') {
+      return (
+        upper === 'CFA' ||
+        upper === 'CA' ||
+        upper.startsWith('BM') ||
+        upper.startsWith('PM')
+      );
+    }
+    if (filterValue === '__ALL_BM__') {
+      return upper.startsWith('BM');
+    }
+    if (filterValue === '__ALL_PM__') {
+      return upper.startsWith('PM');
+    }
+    return upper === filterValue.toUpperCase();
+  });
 }
 
 function getWeekdayShort(dateStr: string): string {
@@ -265,9 +268,10 @@ export function LandingDirectoryView({
     const presetSet = new Set(STANDARD_DAY_TAG_OPTIONS.map((t) => t.toUpperCase()));
     const extras = new Set<string>();
     for (const e of entries) {
-      const clean = (e.dayTag || '').trim();
-      if (clean && !presetSet.has(clean.toUpperCase())) {
-        extras.add(clean);
+      for (const clean of parseDayTags(e.dayTag)) {
+        if (!presetSet.has(clean.toUpperCase())) {
+          extras.add(clean);
+        }
       }
     }
     return Array.from(extras).sort((a, b) => a.localeCompare(b));

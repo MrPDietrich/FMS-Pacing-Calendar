@@ -28,7 +28,7 @@ import {
   type PacingVarianceStatus,
   type QuarterId,
 } from '../utils/calendarUtils';
-import { DayTagBadge } from './DayTagBadge';
+import { DayTagBadge, parseDayTags } from './DayTagBadge';
 import { EditPacingPlanModal } from './EditPacingPlanModal';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
@@ -166,8 +166,14 @@ export function YearOverviewView({
         rec.allDates.push(entry.date);
         if (q) {
           rec.quarters[q].dates.push(entry.date);
-          if (entry.dayTag && !rec.quarters[q].tags.includes(entry.dayTag)) {
-            rec.quarters[q].tags.push(entry.dayTag);
+          for (const tag of parseDayTags(entry.dayTag)) {
+            if (
+              !rec.quarters[q].tags.some(
+                (existing) => existing.toUpperCase() === tag.toUpperCase()
+              )
+            ) {
+              rec.quarters[q].tags.push(tag);
+            }
           }
         }
       }

@@ -28,7 +28,7 @@ import {
   matchesNgssFilter,
   type ScheduledStandardDayChange,
 } from '../utils/calendarUtils';
-import { DayTagBadge } from './DayTagBadge';
+import { DayTagBadge, formatDayTags, parseDayTags } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
 
 interface DayEditorDrawerProps {
@@ -102,19 +102,21 @@ type DayTagMode =
   | 'bm'
   | 'ca';
 
-function detectDayTagMode(tag: string): DayTagMode {
-  const upper = tag.trim().toUpperCase();
-  if (!upper) return 'none';
-  if (upper === 'FLEX DAY') return 'flex';
-  if (upper === 'ACTIVITY') return 'activity';
-  if (upper === 'RETEACH') return 'reteach';
-  if (upper === 'REVIEW') return 'review';
-  if (upper === 'CFA') return 'cfa';
-  if (upper === 'CA') return 'ca';
-  if (upper.startsWith('PM')) return 'pm';
-  if (upper.startsWith('BM')) return 'bm';
-  return 'none';
+function detectInitialTagPanel(tag: string): 'pm' | 'bm' | null {
+  const tags = parseDayTags(tag);
+  if (tags.some((t) => t.toUpperCase().startsWith('BM'))) return 'bm';
+  if (tags.some((t) => t.toUpperCase().startsWith('PM'))) return 'pm';
+  return null;
 }
+
+const FIXED_DAY_TYPE_LABELS: Partial<Record<DayTagMode, string>> = {
+  flex: 'Flex Day',
+  activity: 'Activity',
+  reteach: 'Reteach',
+  review: 'Review',
+  cfa: 'CFA',
+  ca: 'CA',
+};
 
 export function DayEditorDrawer({
   dateStr,
@@ -132,7 +134,9 @@ export function DayEditorDrawer({
   const [topic, setTopic] = useState('');
   const [notes, setNotes] = useState('');
   const [dayTag, setDayTag] = useState('');
-  const [tagMode, setTagMode] = useState<DayTagMode>('none');
+  const [activeTagPanel, setActiveTagPanel] = useState<'pm' | 'bm' | null>(null);
+  const [customSubTagInput, setCustomSubTagInput] = useState('');
+  const [tagLimitWarning, setTagLimitWarning] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [showUnassigned, setShowUnassigned] = useState(false);
@@ -159,7 +163,9 @@ export function DayEditorDrawer({
     setTopic(entry?.topic ?? '');
     setNotes(entry?.notes ?? '');
     setDayTag(initialTag);
-    setTagMode(detectDayTagMode(initialTag));
+    setActiveTagPanel(detectInitialTagPanel(initialTag));
+    setCustomSubTagInput('');
+    setTagLimitWarning(null);
     setSelectedIds(entry?.standardIds ?? []);
     setSearchQuery('');
     setApplyRangeOpen(false);
@@ -245,44 +251,48 @@ export function DayEditorDrawer({
     [selectedIds, existingStandardIdSet]
   );
 
+  const selectedDayTags = useMemo(() => parseDayTags(dayTag), [dayTag]);
+
   if (!dateStr || !calendar) return null;
 
   const nonStudentInfo = yearConfig.nonStudentDays.find((d) => d.date === dateStr);
 
+  const toggleDayTagValue = (tagLabel: string) => {
+    const clean = tagLabel.trim();
+    if (!clean) return;
+    setTagLimitWarning(null);
+    const upper = clean.toUpperCase();
+    const exists = selectedDayTags.some((t) => t.toUpperCase() === upper);
+    if (exists) {
+      setDayTag(formatDayTags(selectedDayTags.filter((t) => t.toUpperCase() !== upper)));
+      return;
+    }
+    const nextStr = formatDayTags([...selectedDayTags, clean]);
+    if (nextStr.length > VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX) {
+      setTagLimitWarning(
+        `Max ${VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX} characters reached (${nextStr.length}/${VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX}). Remove a type first to add "${clean}".`
+      );
+      return;
+    }
+    setDayTag(nextStr);
+  };
+
   const handleSelectTagMode = (mode: DayTagMode) => {
-    setTagMode(mode);
-    switch (mode) {
-      case 'none':
-        setDayTag('');
-        break;
-      case 'flex':
-        setDayTag('Flex Day');
-        break;
-      case 'activity':
-        setDayTag('Activity');
-        break;
-      case 'reteach':
-        setDayTag('Reteach');
-        break;
-      case 'review':
-        setDayTag('Review');
-        break;
-      case 'cfa':
-        setDayTag('CFA');
-        break;
-      case 'ca':
-        setDayTag('CA');
-        break;
-      case 'pm':
-        if (!dayTag.toUpperCase().startsWith('PM')) {
-          setDayTag('PM1');
-        }
-        break;
-      case 'bm':
-        if (!dayTag.toUpperCase().startsWith('BM')) {
-          setDayTag('BM1');
-        }
-        break;
+    setTagLimitWarning(null);
+    if (mode === 'none') {
+      setDayTag('');
+      setActiveTagPanel(null);
+      setCustomSubTagInput('');
+      return;
+    }
+    if (mode === 'pm' || mode === 'bm') {
+      setActiveTagPanel((prev) => (prev === mode ? null : mode));
+      setCustomSubTagInput('');
+      return;
+    }
+    const fixedLabel = FIXED_DAY_TYPE_LABELS[mode];
+    if (fixedLabel) {
+      toggleDayTagValue(fixedLabel);
     }
   };
 
@@ -496,18 +506,38 @@ export function DayEditorDrawer({
 
           {/* Day Type / Assessment Indicator */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-semibold text-slate-700">
                 Day Type / Assessment Indicator
               </span>
               <span className="text-[11px] text-slate-400">
-                CFA = Common Formative · CA = Common Assessment
+                Select one or more (e.g., CFA + Reteach)
               </span>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
               {dayTypeButtons.map((btn) => {
-                const active = tagMode === btn.mode;
+                let active = false;
+                if (btn.mode === 'none') {
+                  active = selectedDayTags.length === 0 && activeTagPanel === null;
+                } else if (btn.mode === 'pm') {
+                  active =
+                    activeTagPanel === 'pm' ||
+                    selectedDayTags.some((t) => t.toUpperCase().startsWith('PM'));
+                } else if (btn.mode === 'bm') {
+                  active =
+                    activeTagPanel === 'bm' ||
+                    selectedDayTags.some((t) => t.toUpperCase().startsWith('BM'));
+                } else {
+                  const label = FIXED_DAY_TYPE_LABELS[btn.mode];
+                  active = Boolean(
+                    label &&
+                      selectedDayTags.some(
+                        (t) => t.toUpperCase() === label.toUpperCase()
+                      )
+                  );
+                }
+
                 return (
                   <button
                     key={btn.mode}
@@ -526,23 +556,45 @@ export function DayEditorDrawer({
               })}
             </div>
 
-            {(tagMode === 'pm' || tagMode === 'bm') && (
+            {selectedDayTags.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
+                <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                  Active ({dayTag.length}/{VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX}):
+                </span>
+                {selectedDayTags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleDayTagValue(tag)}
+                    title={`Click to remove ${tag}`}
+                    className="inline-flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded bg-white border border-slate-300 hover:border-red-300 hover:bg-red-50 transition-colors cursor-pointer"
+                  >
+                    <DayTagBadge tag={tag} />
+                    <X className="w-3 h-3 text-slate-400" />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {(activeTagPanel === 'pm' || activeTagPanel === 'bm') && (
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-xs font-medium text-slate-700">
-                    {tagMode === 'pm'
-                      ? 'Select or type Progress Monitoring label:'
-                      : 'Select or type Benchmark label:'}
+                    {activeTagPanel === 'pm'
+                      ? 'Toggle Progress Monitoring label(s):'
+                      : 'Toggle Benchmark label(s):'}
                   </span>
                   <div className="flex items-center gap-1">
                     {['1', '2', '3', '4'].map((num) => {
-                      const preset = `${tagMode.toUpperCase()}${num}`;
-                      const isPresetActive = dayTag.trim().toUpperCase() === preset;
+                      const preset = `${activeTagPanel.toUpperCase()}${num}`;
+                      const isPresetActive = selectedDayTags.some(
+                        (t) => t.toUpperCase() === preset
+                      );
                       return (
                         <button
                           key={preset}
                           type="button"
-                          onClick={() => setDayTag(preset)}
+                          onClick={() => toggleDayTagValue(preset)}
                           className={`px-2 py-1 text-xs font-mono font-semibold rounded border cursor-pointer ${
                             isPresetActive
                               ? 'bg-indigo-600 text-white border-indigo-600'
@@ -555,19 +607,44 @@ export function DayEditorDrawer({
                     })}
                   </div>
                 </div>
-                <input
-                  type="text"
-                  maxLength={VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX}
-                  value={dayTag}
-                  onChange={(e) => setDayTag(e.target.value)}
-                  placeholder={
-                    tagMode === 'pm'
-                      ? 'e.g., PM1, PM2, PM3, or PM Fall'
-                      : 'e.g., BM1, BM2, BM3, or BM Mid'
-                  }
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX}
+                    value={customSubTagInput}
+                    onChange={(e) => setCustomSubTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && customSubTagInput.trim()) {
+                        e.preventDefault();
+                        toggleDayTagValue(customSubTagInput);
+                        setCustomSubTagInput('');
+                      }
+                    }}
+                    placeholder={
+                      activeTagPanel === 'pm'
+                        ? 'Or add custom label (e.g., PM Fall) and press Add'
+                        : 'Or add custom label (e.g., BM Mid) and press Add'
+                    }
+                    className="flex-1 px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                  />
+                  <button
+                    type="button"
+                    disabled={!customSubTagInput.trim()}
+                    onClick={() => {
+                      if (!customSubTagInput.trim()) return;
+                      toggleDayTagValue(customSubTagInput);
+                      setCustomSubTagInput('');
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg disabled:opacity-40 cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
               </div>
+            )}
+
+            {tagLimitWarning && (
+              <p className="text-xs font-medium text-amber-700">{tagLimitWarning}</p>
             )}
           </div>
 
