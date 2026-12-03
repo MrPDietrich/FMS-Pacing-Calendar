@@ -150,6 +150,7 @@ const STANDARD_DAY_TAG_OPTIONS = [
   'Activity',
   'Reteach',
   'Review',
+  'Regular Day',
 ] as const;
 
 const INITIAL_RESULT_LIMIT = 80;

@@ -37,6 +37,7 @@ const DAY_TAG_GROUPS: { key: string; label: string; matcher: (tag: string) => bo
   { key: 'ACTIVITY', label: 'Activity', matcher: (t) => t === 'ACTIVITY' },
   { key: 'RETEACH', label: 'Reteach', matcher: (t) => t === 'RETEACH' },
   { key: 'REVIEW', label: 'Review', matcher: (t) => t === 'REVIEW' },
+  { key: 'REGULAR', label: 'Regular Day', matcher: (t) => t === 'REGULAR DAY' },
 ];
 
 interface DomainAggregate {

@@ -48,12 +48,21 @@ function getTagPriority(singleTag: string): number {
   if (normalized === 'REVIEW') return 6;
   if (normalized === 'ACTIVITY') return 7;
   if (normalized === 'FLEX DAY') return 8;
-  return 9;
+  if (normalized === 'REGULAR DAY') return 9;
+  return 10;
 }
 
 export function getSingleDayTagTheme(singleTag: string | undefined): DayTagTheme | null {
   const normalized = (singleTag || '').trim().toUpperCase();
   if (!normalized) return null;
+
+  if (normalized === 'REGULAR DAY') {
+    return {
+      badgeClasses: 'bg-slate-600 text-white border border-slate-600',
+      cellClasses: 'bg-slate-50/90 hover:bg-slate-100/80',
+      stripeColorClass: 'bg-slate-400',
+    };
+  }
 
   if (normalized === 'FLEX DAY') {
     return {

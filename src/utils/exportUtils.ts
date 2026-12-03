@@ -37,7 +37,8 @@ function getExportTagPriority(singleTag: string): number {
   if (normalized === 'REVIEW') return 6;
   if (normalized === 'ACTIVITY') return 7;
   if (normalized === 'FLEX DAY') return 8;
-  return 9;
+  if (normalized === 'REGULAR DAY') return 9;
+  return 10;
 }
 
 function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | null {
@@ -52,6 +53,7 @@ function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | n
     (a, b) => getExportTagPriority(a) - getExportTagPriority(b)
   )[0];
   const normalized = primary.trim().toUpperCase();
+  if (normalized === 'REGULAR DAY') return { r: 241, g: 245, b: 249, argb: 'FFF1F5F9' };
   if (normalized === 'FLEX DAY') return { r: 209, g: 250, b: 229, argb: 'FFD1FAE5' };
   if (normalized === 'ACTIVITY') return { r: 224, g: 242, b: 254, argb: 'FFE0F2FE' };
   if (normalized === 'RETEACH') return { r: 254, g: 243, b: 199, argb: 'FFFEF3C7' };

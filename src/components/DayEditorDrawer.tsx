@@ -92,7 +92,7 @@ const GROUP_META: { type: StandardType; heading: string }[] = [
 ];
 
 type DayTagMode =
-  | 'none'
+  | 'regular'
   | 'flex'
   | 'activity'
   | 'reteach'
@@ -110,6 +110,7 @@ function detectInitialTagPanel(tag: string): 'pm' | 'bm' | null {
 }
 
 const FIXED_DAY_TYPE_LABELS: Partial<Record<DayTagMode, string>> = {
+  regular: 'Regular Day',
   flex: 'Flex Day',
   activity: 'Activity',
   reteach: 'Reteach',
@@ -279,12 +280,6 @@ export function DayEditorDrawer({
 
   const handleSelectTagMode = (mode: DayTagMode) => {
     setTagLimitWarning(null);
-    if (mode === 'none') {
-      setDayTag('');
-      setActiveTagPanel(null);
-      setCustomSubTagInput('');
-      return;
-    }
     if (mode === 'pm' || mode === 'bm') {
       setActiveTagPanel((prev) => (prev === mode ? null : mode));
       setCustomSubTagInput('');
@@ -440,8 +435,8 @@ export function DayEditorDrawer({
     : null;
 
   const dayTypeButtons: { mode: DayTagMode; label: string; title: string }[] = [
-    { mode: 'none', label: 'Regular Day', title: 'Standard instructional day' },
-    { mode: 'flex', label: 'Flex Day', title: 'Mark as Flex Day' },
+    { mode: 'regular', label: 'Regular Day', title: 'Toggle Regular Day instruction' },
+    { mode: 'flex', label: 'Flex Day', title: 'Toggle Flex Day' },
     { mode: 'activity', label: 'Activity', title: 'Mark as Activity' },
     { mode: 'reteach', label: 'Reteach', title: 'Mark as Reteach' },
     { mode: 'review', label: 'Review', title: 'Mark as Review' },
@@ -518,9 +513,7 @@ export function DayEditorDrawer({
             <div className="flex flex-wrap gap-1.5">
               {dayTypeButtons.map((btn) => {
                 let active = false;
-                if (btn.mode === 'none') {
-                  active = selectedDayTags.length === 0 && activeTagPanel === null;
-                } else if (btn.mode === 'pm') {
+                if (btn.mode === 'pm') {
                   active =
                     activeTagPanel === 'pm' ||
                     selectedDayTags.some((t) => t.toUpperCase().startsWith('PM'));
@@ -557,22 +550,36 @@ export function DayEditorDrawer({
             </div>
 
             {selectedDayTags.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
-                <span className="text-[11px] font-semibold text-slate-500 mr-1">
-                  Active ({dayTag.length}/{VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX}):
-                </span>
-                {selectedDayTags.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() => toggleDayTagValue(tag)}
-                    title={`Click to remove ${tag}`}
-                    className="inline-flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded bg-white border border-slate-300 hover:border-red-300 hover:bg-red-50 transition-colors cursor-pointer"
-                  >
-                    <DayTagBadge tag={tag} />
-                    <X className="w-3 h-3 text-slate-400" />
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                    Active ({dayTag.length}/{VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX}):
+                  </span>
+                  {selectedDayTags.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => toggleDayTagValue(tag)}
+                      title={`Click to remove ${tag}`}
+                      className="inline-flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded bg-white border border-slate-300 hover:border-red-300 hover:bg-red-50 transition-colors cursor-pointer"
+                    >
+                      <DayTagBadge tag={tag} />
+                      <X className="w-3 h-3 text-slate-400" />
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDayTag('');
+                    setActiveTagPanel(null);
+                    setCustomSubTagInput('');
+                    setTagLimitWarning(null);
+                  }}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-red-700 cursor-pointer shrink-0"
+                >
+                  Clear all
+                </button>
               </div>
             )}
 
