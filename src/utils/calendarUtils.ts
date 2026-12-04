@@ -595,7 +595,7 @@ export function findContiguousEntrySeries(
       const candidateDate = shiftIsoDate(dateStr, direction * steps);
       const candidateEntry = entryByDate.get(candidateDate);
 
-      if (candidateEntry) {
+      if (candidateEntry && hasEntrySeriesContent(candidateEntry)) {
         if (getEntrySeriesSignature(candidateEntry) === targetSig) {
           seriesDates.push(candidateDate);
           steps++;

@@ -354,7 +354,9 @@ export function StandardsTriageView({
             onClick={() => setPullOpen(true)}
             className="px-2.5 py-1 text-xs font-semibold text-purple-800 bg-white border border-purple-300 rounded-lg hover:bg-purple-100 shrink-0 self-start sm:self-auto cursor-pointer"
           >
-            Pull 6th–8th Standards
+            {comboInfo.comboGrades
+              ? `Pull ${comboInfo.comboGrades.replace(/-/g, '–')} Standards`
+              : 'Pull Source Standards'}
           </button>
         </div>
       )}

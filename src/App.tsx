@@ -117,6 +117,14 @@ function PacingWorkspace() {
   const syncTimerRef = useRef<number | null>(null);
   const preferredCourseKeyRef = useRef<string | null>(null);
   const peConsolidatedYearsRef = useRef<Set<string>>(new Set());
+  const peConsolidationInFlightRef = useRef<Set<string>>(new Set());
+  const selectedCalendarIdRef = useRef<string | null>(selectedCalendarId);
+  const activeSchoolYearRef = useRef<string>(activeSchoolYear);
+  const currentUserUidRef = useRef<string | null>(user?.uid || null);
+
+  selectedCalendarIdRef.current = selectedCalendarId;
+  activeSchoolYearRef.current = activeSchoolYear;
+  currentUserUidRef.current = user?.uid || null;
 
   if (fatalError) {
     throw fatalError;
@@ -396,16 +404,31 @@ function PacingWorkspace() {
       return key === '7th-grade-pe' || key === '8th-grade-pe';
     });
     if (legacyPe.length === 0) return;
-    if (peConsolidatedYearsRef.current.has(activeSchoolYear)) return;
+    const targetYear = activeSchoolYear;
+    if (
+      peConsolidatedYearsRef.current.has(targetYear) ||
+      peConsolidationInFlightRef.current.has(targetYear)
+    ) {
+      return;
+    }
 
-    peConsolidatedYearsRef.current.add(activeSchoolYear);
-    let cancelled = false;
+    peConsolidationInFlightRef.current.add(targetYear);
+    const targetUid = user.uid;
+    const legacyPeIds = new Set(legacyPe.map((c) => c.id));
 
-    void consolidateLegacyPeComboCourses(user, activeSchoolYear)
+    void consolidateLegacyPeComboCourses(user, targetYear)
       .then((targetCalId) => {
-        if (cancelled || !targetCalId) return;
+        peConsolidatedYearsRef.current.add(targetYear);
+        if (
+          !targetCalId ||
+          currentUserUidRef.current !== targetUid ||
+          activeSchoolYearRef.current !== targetYear
+        ) {
+          return;
+        }
+        const currentSelectedId = selectedCalendarIdRef.current;
         const selectedWasLegacyPe =
-          (selectedCalendarId && legacyPe.some((c) => c.id === selectedCalendarId)) ||
+          (currentSelectedId && legacyPeIds.has(currentSelectedId)) ||
           preferredCourseKeyRef.current === '7th-grade-pe' ||
           preferredCourseKeyRef.current === '8th-grade-pe';
 
@@ -416,12 +439,11 @@ function PacingWorkspace() {
       })
       .catch((err) => {
         console.error('Unable to consolidate legacy PE courses:', err);
+      })
+      .finally(() => {
+        peConsolidationInFlightRef.current.delete(targetYear);
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [user, isAdmin, calendars, activeSchoolYear, selectedCalendarId]);
+  }, [user, isAdmin, calendars, activeSchoolYear]);
 
   const availableSchoolYears = useMemo(() => {
     const set = new Set<string>([SCHOOL_YEAR]);

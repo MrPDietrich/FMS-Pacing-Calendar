@@ -2007,6 +2007,7 @@ export async function consolidateLegacyPeComboCourses(
     legacyEntriesByDate.set(e.date, bucket);
   }
 
+  const validTargetStdIds = new Set(targetStdIdByCode.values());
   const entryWrites: Array<{
     isUpdate: boolean;
     entryId: string;
@@ -2040,7 +2041,11 @@ export async function consolidateLegacyPeComboCourses(
 
       for (const sid of src.standardIds || []) {
         const mapped =
-          src.calendarId === targetCalId ? sid : oldStdIdToTargetStdId.get(sid) || sid;
+          src.calendarId === targetCalId
+            ? validTargetStdIds.has(sid)
+              ? sid
+              : null
+            : oldStdIdToTargetStdId.get(sid) || null;
         if (mapped && !seenStdIds.has(mapped)) {
           seenStdIds.add(mapped);
           mappedStdIds.push(mapped);

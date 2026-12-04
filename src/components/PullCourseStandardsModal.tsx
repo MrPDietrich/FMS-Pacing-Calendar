@@ -60,7 +60,7 @@ function isScienceCourse(cal: CalendarDoc): boolean {
 
 function isPeComboCourse(cal: CalendarDoc): boolean {
   const hay = `${getCourseKey(cal)} ${cal.name}`.toLowerCase();
-  return /\b(7th|8th)\b/.test(hay) && (cal.category === 'PE' || /\bpe\b/.test(hay));
+  return /(?:\b(?:7th|8th)\b|7[-–]8)/.test(hay) && (cal.category === 'PE' || /\bpe\b/.test(hay));
 }
 
 const COMBO_PRESETS: ComboPreset[] = [
@@ -110,10 +110,10 @@ const COMBO_PRESETS: ComboPreset[] = [
 
 function suggestPresetId(cal: CalendarDoc): string | null {
   const hay = `${getCourseKey(cal)} ${cal.name}`.toLowerCase();
-  const hasEla = /(ela|language arts|english)/.test(hay);
-  const hasSs = /(social studies|history)/.test(hay);
-  const hasMath = /math/.test(hay);
-  const hasSci = /science/.test(hay);
+  const hasEla = /(\bela\b|language arts|\benglish\b)/.test(hay);
+  const hasSs = /(social studies|\bhistory\b)/.test(hay);
+  const hasMath = /\bmath\b/.test(hay);
+  const hasSci = /\bscience\b/.test(hay);
   const hasPe = cal.category === 'PE' || /\bpe\b/.test(hay);
 
   if (hasEla && hasSs) return 'ela-ss-6-8';

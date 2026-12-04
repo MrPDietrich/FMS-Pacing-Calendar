@@ -33,8 +33,8 @@ interface ComparisonViewProps {
 const DAY_TAG_GROUPS: { key: string; label: string; matcher: (tag: string) => boolean }[] = [
   { key: 'CFA', label: 'CFA', matcher: (t) => t === 'CFA' },
   { key: 'CA', label: 'CA', matcher: (t) => t === 'CA' },
-  { key: 'PM', label: 'PM (All)', matcher: (t) => t.startsWith('PM') },
-  { key: 'BM', label: 'BM (All)', matcher: (t) => t.startsWith('BM') },
+  { key: 'PM', label: 'PM', matcher: (t) => t.startsWith('PM') },
+  { key: 'BM', label: 'BM', matcher: (t) => t.startsWith('BM') },
   { key: 'FLEX', label: 'Flex Day', matcher: (t) => t === 'FLEX DAY' },
   { key: 'ACTIVITY', label: 'Activity', matcher: (t) => t === 'ACTIVITY' },
   { key: 'RETEACH', label: 'Reteach', matcher: (t) => t === 'RETEACH' },

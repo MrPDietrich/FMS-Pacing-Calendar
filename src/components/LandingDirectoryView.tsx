@@ -21,12 +21,14 @@ import {
   type ViewTab,
 } from '../types/pacing';
 import {
+  findContiguousEntrySeries,
   formatLongDate,
   formatShortDate,
   getEffectiveComboInfo,
   getQuarterForDate,
   getSchoolYearDateBounds,
   getTodayIso,
+  type EntrySeriesInfo,
 } from '../utils/calendarUtils';
 import { CourseComboBadge } from './CourseComboBadge';
 import { DayTagBadge, parseDayTags } from './DayTagBadge';
@@ -124,28 +126,7 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
   },
 };
 
-const QUICK_ASSESSMENT_FILTERS = [
-  'BM1',
-  'BM2',
-  'BM3',
-  'BM4',
-  'PM1',
-  'PM2',
-  'PM3',
-  'PM4',
-  'CFA',
-  'CA',
-] as const;
-
 const STANDARD_DAY_TAG_OPTIONS = [
-  'BM1',
-  'BM2',
-  'BM3',
-  'BM4',
-  'PM1',
-  'PM2',
-  'PM3',
-  'PM4',
   'CFA',
   'CA',
   'Flex Day',
@@ -153,6 +134,12 @@ const STANDARD_DAY_TAG_OPTIONS = [
   'Reteach',
   'Review',
 ] as const;
+
+const PRESET_DAY_TAG_SET = new Set([
+  'BM',
+  'PM',
+  ...STANDARD_DAY_TAG_OPTIONS.map((t) => t.toUpperCase()),
+]);
 
 const INITIAL_RESULT_LIMIT = 80;
 
@@ -207,6 +194,9 @@ interface MatchedEntryRow {
   calendar: CalendarDoc;
   resolvedStandards: StandardDoc[];
   quarter: string | null;
+  seriesStartDate: string;
+  seriesEndDate: string;
+  seriesDayCount: number;
 }
 
 export function LandingDirectoryView({
@@ -267,11 +257,10 @@ export function LandingDirectoryView({
   }, [yearConfig.nonStudentDays]);
 
   const customDayTags = useMemo(() => {
-    const presetSet = new Set(STANDARD_DAY_TAG_OPTIONS.map((t) => t.toUpperCase()));
     const extras = new Set<string>();
     for (const e of entries) {
       for (const clean of parseDayTags(e.dayTag)) {
-        if (!presetSet.has(clean.toUpperCase())) {
+        if (!PRESET_DAY_TAG_SET.has(clean.toUpperCase())) {
           extras.add(clean);
         }
       }
@@ -339,6 +328,34 @@ export function LandingDirectoryView({
     const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean);
     const activeEntries = entries.filter(hasScheduledContent);
 
+    const entriesByCalendar = new Map<string, EntryDoc[]>();
+    const entryByCalendarAndDate = new Map<string, EntryDoc>();
+    for (const e of activeEntries) {
+      const list = entriesByCalendar.get(e.calendarId) || [];
+      list.push(e);
+      entriesByCalendar.set(e.calendarId, list);
+      entryByCalendarAndDate.set(`${e.calendarId}::${e.date}`, e);
+    }
+
+    const seriesCache = new Map<string, EntrySeriesInfo>();
+    const getSeriesFor = (calId: string, dateStr: string): EntrySeriesInfo => {
+      const cacheKey = `${calId}::${dateStr}`;
+      const cached = seriesCache.get(cacheKey);
+      if (cached) return cached;
+      const calEntries = entriesByCalendar.get(calId) || [];
+      const info = findContiguousEntrySeries(
+        calId,
+        dateStr,
+        calEntries,
+        yearConfig.nonStudentDays
+      );
+      for (const d of info.dates) {
+        seriesCache.set(`${calId}::${d}`, info);
+      }
+      return info;
+    };
+
+    const seenSeriesKeys = new Set<string>();
     const matched: MatchedEntryRow[] = [];
 
     for (const entry of activeEntries) {
@@ -385,11 +402,32 @@ export function LandingDirectoryView({
         }
       }
 
+      const series = getSeriesFor(cal.id, entry.date);
+      const seriesKey = `${cal.id}::${series.startDate}::${series.endDate}`;
+      if (!selectedDate && seenSeriesKeys.has(seriesKey)) {
+        continue;
+      }
+      seenSeriesKeys.add(seriesKey);
+
+      const anchorEntry = selectedDate
+        ? entry
+        : entryByCalendarAndDate.get(`${cal.id}::${series.startDate}`) || entry;
+
+      const startQuarter = getQuarterForDate(series.startDate, yearConfig.quarters);
+      const endQuarter = getQuarterForDate(series.endDate, yearConfig.quarters);
+      const quarterLabel =
+        series.dates.length > 1 && startQuarter && endQuarter && startQuarter !== endQuarter
+          ? `${startQuarter}–${endQuarter}`
+          : getQuarterForDate(anchorEntry.date, yearConfig.quarters);
+
       matched.push({
-        entry,
+        entry: anchorEntry,
         calendar: cal,
         resolvedStandards,
-        quarter: getQuarterForDate(entry.date, yearConfig.quarters),
+        quarter: quarterLabel,
+        seriesStartDate: series.startDate,
+        seriesEndDate: series.endDate,
+        seriesDayCount: series.dates.length,
       });
     }
 
@@ -459,21 +497,32 @@ export function LandingDirectoryView({
     selectedDate,
     selectedDayTag,
     yearConfig.quarters,
+    yearConfig.nonStudentDays,
     calendars,
     filteredCalendars.length,
   ]);
 
+  const totalMatchedDays = useMemo(
+    () => entrySearchData.rows.reduce((sum, r) => sum + r.seriesDayCount, 0),
+    [entrySearchData.rows]
+  );
+
   const groupedByCourse = useMemo(() => {
     const map = new Map<
       string,
-      { calendar: CalendarDoc; items: MatchedEntryRow[] }
+      { calendar: CalendarDoc; items: MatchedEntryRow[]; totalDays: number }
     >();
     for (const row of entrySearchData.rows) {
       const existing = map.get(row.calendar.id);
       if (existing) {
         existing.items.push(row);
+        existing.totalDays += row.seriesDayCount;
       } else {
-        map.set(row.calendar.id, { calendar: row.calendar, items: [row] });
+        map.set(row.calendar.id, {
+          calendar: row.calendar,
+          items: [row],
+          totalDays: row.seriesDayCount,
+        });
       }
     }
     return Array.from(map.values()).sort((a, b) => {
@@ -530,7 +579,7 @@ export function LandingDirectoryView({
               <span>{CALENDAR_CATEGORIES.length} Departments</span>
               <span aria-hidden="true">·</span>
               <span>
-                Search across all calendars by date, assessment (BM1, PM3, CFA), standard, or topic
+                Search across all calendars by date, assessment (BM, PM, CFA, CA), standard, or topic
               </span>
             </div>
           </div>
@@ -570,14 +619,17 @@ export function LandingDirectoryView({
                   setSearchQuery(e.target.value);
                   setShowAllResults(false);
                 }}
-                placeholder="Search BM1, PM3, CFA, standard (7.EE.4), topic, or course..."
+                placeholder="Search BM, PM, CFA, standard (7.EE.4), topic, or course..."
                 className="w-full pl-9 pr-8 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-indigo-600"
               />
               {searchQuery && (
                 <button
                   type="button"
                   aria-label="Clear search text"
-                  onClick={() => setSearchQuery('')}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setShowAllResults(false);
+                  }}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -607,6 +659,7 @@ export function LandingDirectoryView({
                 onClick={() => {
                   setSelectedDate(getTodayIso());
                   setShowUnscheduledForDate(false);
+                  setShowAllResults(false);
                 }}
                 title="See what's happening across all courses today"
                 className="px-2.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer"
@@ -628,8 +681,8 @@ export function LandingDirectoryView({
               >
                 <option value="all">All Day Types</option>
                 <option value="__ALL_ASSESSMENTS__">All Assessments (BM, PM, CFA, CA)</option>
-                <option value="__ALL_BM__">All Benchmarks (BM1–BM4)</option>
-                <option value="__ALL_PM__">All Progress Mon. (PM1–PM4)</option>
+                <option value="__ALL_BM__">BM (Benchmark)</option>
+                <option value="__ALL_PM__">PM (Progress Monitoring)</option>
                 {STANDARD_DAY_TAG_OPTIONS.map((tag) => (
                   <option key={tag} value={tag}>
                     {tag}
@@ -669,60 +722,8 @@ export function LandingDirectoryView({
             </div>
           </div>
 
-          {/* Quick Assessment Jump Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-slate-500 mr-1">
-                Quick find:
-              </span>
-              {QUICK_ASSESSMENT_FILTERS.map((tag) => {
-                const active = selectedDayTag.toUpperCase() === tag;
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() => {
-                      setSelectedDayTag((prev) =>
-                        prev.toUpperCase() === tag ? 'all' : tag
-                      );
-                      setShowAllResults(false);
-                    }}
-                    className={`px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {tag}
-                  </button>
-                );
-              })}
-              {comboCourseCount > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-slate-300 mx-0.5">
-                    |
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedDepartment((prev) =>
-                        prev === '__COMBO__' ? 'all' : '__COMBO__'
-                      );
-                      setShowAllResults(false);
-                    }}
-                    className={`px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                      selectedDepartment === '__COMBO__'
-                        ? 'bg-purple-700 text-white border-purple-700'
-                        : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
-                    }`}
-                  >
-                    Combo Classes ({comboCourseCount})
-                  </button>
-                </>
-              )}
-            </div>
-
-            {hasAnyFilter && (
+          {hasAnyFilter && (
+            <div className="flex justify-end">
               <button
                 type="button"
                 onClick={clearAllFilters}
@@ -731,8 +732,8 @@ export function LandingDirectoryView({
                 <X className="w-3.5 h-3.5" />
                 Clear all filters
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         {/* District Quarter & Non-Student Day Summary Strip */}
@@ -799,8 +800,14 @@ export function LandingDirectoryView({
                   ? `${entrySearchData.rows.length} ${
                       entrySearchData.rows.length === 1 ? 'course has' : 'courses have'
                     } an entry scheduled on this date`
+                  : totalMatchedDays > entrySearchData.rows.length
+                  ? `${entrySearchData.rows.length} ${
+                      entrySearchData.rows.length === 1 ? 'matching event' : 'matching events'
+                    } (${totalMatchedDays} scheduled days) across ${uniqueCourseMatchCount} ${
+                      uniqueCourseMatchCount === 1 ? 'course' : 'courses'
+                    }`
                   : `${entrySearchData.rows.length} ${
-                      entrySearchData.rows.length === 1 ? 'scheduled day' : 'scheduled days'
+                      entrySearchData.rows.length === 1 ? 'matching event' : 'matching events'
                     } across ${uniqueCourseMatchCount} ${
                       uniqueCourseMatchCount === 1 ? 'course' : 'courses'
                     }`}
@@ -860,7 +867,7 @@ export function LandingDirectoryView({
             <>
               {!selectedDate && resultGrouping === 'course' ? (
                 <div className="divide-y divide-slate-200">
-                  {groupedByCourse.map(({ calendar, items }) => {
+                  {groupedByCourse.map(({ calendar, items, totalDays }) => {
                     const deptTheme = DEPARTMENT_THEMES[calendar.category];
                     return (
                       <div key={calendar.id} className="p-4 sm:px-5 space-y-2.5">
@@ -880,67 +887,84 @@ export function LandingDirectoryView({
                               {calendar.category}
                             </span>
                             <span className="text-xs text-slate-500 tabular-nums">
-                              {items.length} {items.length === 1 ? 'day' : 'days'}
+                              {items.length} {items.length === 1 ? 'event' : 'events'}
+                              {totalDays > items.length ? ` (${totalDays} days)` : ''}
                             </span>
                           </div>
                         </div>
 
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-                          {items.map(({ entry, resolvedStandards, quarter }) => (
-                            <button
-                              key={entry.id}
-                              type="button"
-                              onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
-                              className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-indigo-50/50 hover:border-indigo-300 transition-colors flex items-start justify-between gap-3 cursor-pointer"
-                            >
-                              <div className="min-w-0 space-y-1.5 flex-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="text-xs font-bold text-slate-900 tabular-nums">
-                                    {getWeekdayShort(entry.date)}, {formatShortDate(entry.date)}
-                                  </span>
-                                  {quarter && (
-                                    <span className="text-[10px] font-semibold text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                                      {quarter}
+                          {items.map(
+                            ({
+                              entry,
+                              resolvedStandards,
+                              quarter,
+                              seriesStartDate,
+                              seriesEndDate,
+                              seriesDayCount,
+                            }) => (
+                              <button
+                                key={`${calendar.id}::${seriesStartDate}::${seriesEndDate}`}
+                                type="button"
+                                onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
+                                className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-indigo-50/50 hover:border-indigo-300 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+                              >
+                                <div className="min-w-0 space-y-1.5 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                      {seriesDayCount > 1
+                                        ? `${getWeekdayShort(seriesStartDate)}, ${formatShortDate(seriesStartDate)} – ${getWeekdayShort(seriesEndDate)}, ${formatShortDate(seriesEndDate)}`
+                                        : `${getWeekdayShort(entry.date)}, ${formatShortDate(entry.date)}`}
                                     </span>
-                                  )}
-                                  {entry.dayTag && <DayTagBadge tag={entry.dayTag} />}
-                                </div>
-
-                                {entry.topic && (
-                                  <div className="text-xs font-semibold text-slate-800">
-                                    {entry.topic}
-                                  </div>
-                                )}
-                                {entry.notes && (
-                                  <p className="text-xs text-slate-600 line-clamp-2">
-                                    {entry.notes}
-                                  </p>
-                                )}
-                                {resolvedStandards.length > 0 && (
-                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                    {resolvedStandards.slice(0, 4).map((std) => (
-                                      <StandardCodePill
-                                        key={std.id}
-                                        code={std.code}
-                                        type={std.type}
-                                        title={std.description}
-                                      />
-                                    ))}
-                                    {resolvedStandards.length > 4 && (
-                                      <span className="text-[11px] font-medium text-slate-500">
-                                        +{resolvedStandards.length - 4} more
+                                    {seriesDayCount > 1 && (
+                                      <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 tabular-nums">
+                                        {seriesDayCount} days
                                       </span>
                                     )}
+                                    {quarter && (
+                                      <span className="text-[10px] font-semibold text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                                        {quarter}
+                                      </span>
+                                    )}
+                                    {entry.dayTag && <DayTagBadge tag={entry.dayTag} />}
                                   </div>
-                                )}
-                              </div>
 
-                              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-700 shrink-0 mt-0.5">
-                                Open
-                                <ChevronRight className="w-3.5 h-3.5" />
-                              </span>
-                            </button>
-                          ))}
+                                  {entry.topic && (
+                                    <div className="text-xs font-semibold text-slate-800">
+                                      {entry.topic}
+                                    </div>
+                                  )}
+                                  {entry.notes && (
+                                    <p className="text-xs text-slate-600 line-clamp-2">
+                                      {entry.notes}
+                                    </p>
+                                  )}
+                                  {resolvedStandards.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                      {resolvedStandards.slice(0, 4).map((std) => (
+                                        <StandardCodePill
+                                          key={std.id}
+                                          code={std.code}
+                                          type={std.type}
+                                          title={std.description}
+                                        />
+                                      ))}
+                                      {resolvedStandards.length > 4 && (
+                                        <span className="text-[11px] font-medium text-slate-500">
+                                          +{resolvedStandards.length - 4} more
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-700 shrink-0 mt-0.5">
+                                  Open
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                </span>
+                              </button>
+                            )
+                          )}
                         </div>
                       </div>
                     );
@@ -948,83 +972,101 @@ export function LandingDirectoryView({
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {visibleRows.map(({ entry, calendar, resolvedStandards, quarter }) => {
-                    const deptTheme = DEPARTMENT_THEMES[calendar.category];
-                    return (
-                      <div
-                        key={entry.id}
-                        className="px-5 py-3.5 hover:bg-slate-50/90 transition-colors flex flex-col sm:flex-row sm:items-start justify-between gap-3"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            {!selectedDate && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-bold text-slate-900 bg-slate-100 border border-slate-200 rounded tabular-nums">
-                                {getWeekdayShort(entry.date)}, {formatShortDate(entry.date)}
-                                {quarter ? ` · ${quarter}` : ''}
+                  {visibleRows.map(
+                    ({
+                      entry,
+                      calendar,
+                      resolvedStandards,
+                      quarter,
+                      seriesStartDate,
+                      seriesEndDate,
+                      seriesDayCount,
+                    }) => {
+                      const deptTheme = DEPARTMENT_THEMES[calendar.category];
+                      return (
+                        <div
+                          key={`${calendar.id}::${seriesStartDate}::${seriesEndDate}::${entry.date}`}
+                          className="px-5 py-3.5 hover:bg-slate-50/90 transition-colors flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {!selectedDate ? (
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-bold text-slate-900 bg-slate-100 border border-slate-200 rounded tabular-nums">
+                                  {seriesDayCount > 1
+                                    ? `${getWeekdayShort(seriesStartDate)}, ${formatShortDate(seriesStartDate)} – ${getWeekdayShort(seriesEndDate)}, ${formatShortDate(seriesEndDate)} · ${seriesDayCount} days`
+                                    : `${getWeekdayShort(entry.date)}, ${formatShortDate(entry.date)}`}
+                                  {quarter ? ` · ${quarter}` : ''}
+                                </span>
+                              ) : (
+                                seriesDayCount > 1 && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded tabular-nums">
+                                    Part of {seriesDayCount}-day event ({formatShortDate(seriesStartDate)} – {formatShortDate(seriesEndDate)})
+                                  </span>
+                                )
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
+                                className="text-sm font-bold text-slate-900 hover:text-indigo-700 cursor-pointer"
+                              >
+                                {calendar.name}
+                              </button>
+                              <CourseComboBadge calendar={calendar} compact />
+                              <span
+                                className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${deptTheme.badgeClasses}`}
+                              >
+                                {calendar.category}
                               </span>
+                              {entry.dayTag && <DayTagBadge tag={entry.dayTag} />}
+                            </div>
+
+                            {entry.topic ? (
+                              <div className="text-xs font-semibold text-slate-800">
+                                {entry.topic}
+                              </div>
+                            ) : (
+                              <div className="text-xs italic text-slate-400">
+                                No lesson topic title entered
+                              </div>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
-                              className="text-sm font-bold text-slate-900 hover:text-indigo-700 cursor-pointer"
-                            >
-                              {calendar.name}
-                            </button>
-                            <CourseComboBadge calendar={calendar} compact />
-                            <span
-                              className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${deptTheme.badgeClasses}`}
-                            >
-                              {calendar.category}
-                            </span>
-                            {entry.dayTag && <DayTagBadge tag={entry.dayTag} />}
+
+                            {entry.notes && (
+                              <p className="text-xs text-slate-600 line-clamp-2">
+                                {entry.notes}
+                              </p>
+                            )}
+
+                            {resolvedStandards.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                {resolvedStandards.slice(0, 6).map((std) => (
+                                  <StandardCodePill
+                                    key={std.id}
+                                    code={std.code}
+                                    type={std.type}
+                                    title={std.description}
+                                  />
+                                ))}
+                                {resolvedStandards.length > 6 && (
+                                  <span className="text-[11px] font-medium text-slate-500">
+                                    +{resolvedStandards.length - 6} more
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
 
-                          {entry.topic ? (
-                            <div className="text-xs font-semibold text-slate-800">
-                              {entry.topic}
-                            </div>
-                          ) : (
-                            <div className="text-xs italic text-slate-400">
-                              No lesson topic title entered
-                            </div>
-                          )}
-
-                          {entry.notes && (
-                            <p className="text-xs text-slate-600 line-clamp-2">
-                              {entry.notes}
-                            </p>
-                          )}
-
-                          {resolvedStandards.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                              {resolvedStandards.slice(0, 6).map((std) => (
-                                <StandardCodePill
-                                  key={std.id}
-                                  code={std.code}
-                                  type={std.type}
-                                  title={std.description}
-                                />
-                              ))}
-                              {resolvedStandards.length > 6 && (
-                                <span className="text-[11px] font-medium text-slate-500">
-                                  +{resolvedStandards.length - 6} more
-                                </span>
-                              )}
-                            </div>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg whitespace-nowrap shrink-0 self-start cursor-pointer"
+                          >
+                            {seriesDayCount > 1 ? 'Open Event' : 'Open Day'}
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg whitespace-nowrap shrink-0 self-start cursor-pointer"
-                        >
-                          Open Day
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
+                      );
+                    }
+                  )}
 
                   {!showAllResults && entrySearchData.rows.length > INITIAL_RESULT_LIMIT && (
                     <div className="px-5 py-3 bg-slate-50 text-center">
@@ -1033,7 +1075,8 @@ export function LandingDirectoryView({
                         onClick={() => setShowAllResults(true)}
                         className="text-xs font-semibold text-indigo-700 hover:text-indigo-800 cursor-pointer"
                       >
-                        Show all {entrySearchData.rows.length} matching entries (showing first{' '}
+                        Show all {entrySearchData.rows.length}{' '}
+                        {selectedDate ? 'matching courses' : 'matching events'} (showing first{' '}
                         {INITIAL_RESULT_LIMIT})
                       </button>
                     </div>
