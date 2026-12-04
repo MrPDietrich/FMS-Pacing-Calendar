@@ -193,6 +193,293 @@ export function formatComboLabel(
   return `${comboGrades} Combo`;
 }
 
+export const DEFAULT_PE_TEACHER_1 = 'Mr. Johnson';
+export const DEFAULT_PE_TEACHER_2 = 'Mr. Sancen';
+
+export interface ResolvedPeTeachers {
+  teacher1Name: string;
+  teacher2Name: string;
+  teacher1Short: string;
+  teacher2Short: string;
+}
+
+export interface ParsedPeTeacherTopics {
+  johnson: string;
+  sancen: string;
+  other: string;
+  hasTeacherEntries: boolean;
+}
+
+export function isPeSharedTeachersCourse(
+  cal: Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category'> | undefined | null
+): boolean {
+  if (!cal) return false;
+  const key = getCourseKey(cal);
+  if (key === '7-8-grade-pe') return true;
+  if (cal.category !== 'PE') return false;
+  return /(?:^|\b)(?:7\s*[-–/&]\s*8|7th\s*[-–/&]\s*8th|7th\s+and\s+8th)(?:\b|$)/i.test(cal.name);
+}
+
+export function formatPeTeacherShortLabel(name: string, fallback: string): string {
+  const clean = name.trim().replace(/\s+/g, ' ');
+  if (!clean) return fallback;
+
+  // Preserve colon-safe concise badges (colons act as topic delimiters)
+  const safe = clean.replace(/:/g, '').trim();
+  if (!safe) return fallback;
+
+  const honorificMatch = safe.match(
+    /^(mr\.?|mrs\.?|ms\.?|miss|mx\.?|dr\.?|coach)\s+(.+)$/i
+  );
+  if (honorificMatch) {
+    const title = honorificMatch[1];
+    const restParts = honorificMatch[2].trim().split(/\s+/).filter(Boolean);
+    const lastWord = restParts[restParts.length - 1] || honorificMatch[2].trim();
+    const initial = lastWord.charAt(0).toUpperCase();
+    return `${title} ${initial}`.slice(0, 16);
+  }
+
+  if (safe.length <= 12) {
+    return safe;
+  }
+
+  const words = safe.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    const lastInitial = words[words.length - 1].charAt(0).toUpperCase();
+    const compact = `${words[0]} ${lastInitial}`;
+    return compact.length <= 14 ? compact : compact.slice(0, 14);
+  }
+
+  return safe.slice(0, 14);
+}
+
+export function resolvePeSharedTeachers(
+  cal?: Pick<CalendarDoc, 'teacher1Name' | 'teacher2Name'> | null
+): ResolvedPeTeachers {
+  const raw1 = (cal?.teacher1Name || '').replace(/:/g, '').trim().replace(/\s+/g, ' ');
+  const raw2 = (cal?.teacher2Name || '').replace(/:/g, '').trim().replace(/\s+/g, ' ');
+
+  const teacher1Name = raw1 || DEFAULT_PE_TEACHER_1;
+  const teacher2Name = raw2 || DEFAULT_PE_TEACHER_2;
+
+  let teacher1Short = formatPeTeacherShortLabel(teacher1Name, 'Mr. J');
+  let teacher2Short = formatPeTeacherShortLabel(teacher2Name, 'Mr. S');
+
+  if (teacher1Short.toLowerCase() === teacher2Short.toLowerCase()) {
+    const safe1 = teacher1Name.replace(/:/g, '').trim();
+    const safe2 = teacher2Name.replace(/:/g, '').trim();
+    if (safe1.toLowerCase() !== safe2.toLowerCase()) {
+      teacher1Short = safe1.slice(0, 18);
+      teacher2Short = safe2.slice(0, 18);
+    } else {
+      teacher1Short = `${safe1.slice(0, 14)} (1)`;
+      teacher2Short = `${safe2.slice(0, 14)} (2)`;
+    }
+  }
+
+  return {
+    teacher1Name,
+    teacher2Name,
+    teacher1Short,
+    teacher2Short,
+  };
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeMarkerKey(marker: string): string {
+  return marker.toLowerCase().replace(/\./g, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Parses a combined PE topic string such as "Mr. J: Fitness / Mr. S: Basketball"
+ * into individual fields for Teacher 1 and Teacher 2 while preserving any untagged text
+ * or internal slashes (e.g., "7/8", "Run/Walk").
+ */
+export function parsePeTeacherTopics(
+  rawTopic: string | undefined,
+  teachers?: ResolvedPeTeachers
+): ParsedPeTeacherTopics {
+  const raw = (rawTopic || '').trim();
+  if (!raw) {
+    return { johnson: '', sancen: '', other: '', hasTeacherEntries: false };
+  }
+
+  const resolved = teachers ?? resolvePeSharedTeachers(undefined);
+  const slotByKey = new Map<string, 'johnson' | 'sancen'>();
+  const markerPatterns = new Map<string, string>();
+
+  const registerMarker = (
+    rawLabel: string,
+    slot: 'johnson' | 'sancen',
+    allowOverride = false
+  ) => {
+    const clean = rawLabel.replace(/:/g, '').trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    const key = normalizeMarkerKey(clean);
+    if (!key) return;
+    if (slotByKey.has(key) && !allowOverride) return;
+    slotByKey.set(key, slot);
+
+    // Allow optional period after honorifics/abbreviations (e.g. "Mr." or "Mr")
+    const escaped = escapeRegExp(clean).replace(/\\\./g, '\\.?');
+    markerPatterns.set(key, escaped);
+  };
+
+  // Register active configured teacher names & short badges first
+  const sameFullNames =
+    normalizeMarkerKey(resolved.teacher1Name) === normalizeMarkerKey(resolved.teacher2Name);
+  registerMarker(resolved.teacher1Name, 'johnson', true);
+  registerMarker(resolved.teacher1Short, 'johnson', true);
+  registerMarker(resolved.teacher2Name, 'sancen', !sameFullNames);
+  registerMarker(resolved.teacher2Short, 'sancen', true);
+
+  // Register legacy defaults without overriding active custom names
+  registerMarker('Mr. Johnson', 'johnson', false);
+  registerMarker('Mr. J', 'johnson', false);
+  registerMarker('Mr. Sancen', 'sancen', false);
+  registerMarker('Mr. S', 'sancen', false);
+
+  const sortedPatterns = Array.from(markerPatterns.values()).sort(
+    (a, b) => b.length - a.length
+  );
+  const markerRegex = new RegExp(
+    `(?:^|\\s*[/|;\\n]\\s*|\\s+)(${sortedPatterns.join('|')})\\s*:`,
+    'gi'
+  );
+
+  const matches: Array<{
+    teacher: 'johnson' | 'sancen';
+    sepStart: number;
+    contentStart: number;
+  }> = [];
+
+  let m: RegExpExecArray | null;
+  while ((m = markerRegex.exec(raw)) !== null) {
+    const key = normalizeMarkerKey(m[1]);
+    const teacher = slotByKey.get(key) ?? 'johnson';
+    matches.push({
+      teacher,
+      sepStart: m.index,
+      contentStart: m.index + m[0].length,
+    });
+  }
+
+  if (matches.length === 0) {
+    return { johnson: '', sancen: '', other: raw, hasTeacherEntries: false };
+  }
+
+  const leading = raw.slice(0, matches[0].sepStart).trim();
+  let johnson = '';
+  let sancen = '';
+  const extraOtherParts: string[] = leading ? [leading] : [];
+
+  for (let i = 0; i < matches.length; i++) {
+    const cur = matches[i];
+    const nextSepStart = i + 1 < matches.length ? matches[i + 1].sepStart : raw.length;
+    const segment = raw.slice(cur.contentStart, nextSepStart).trim();
+    if (!segment) continue;
+    if (cur.teacher === 'johnson') {
+      johnson = johnson ? `${johnson} / ${segment}` : segment;
+    } else {
+      sancen = sancen ? `${sancen} / ${segment}` : segment;
+    }
+  }
+
+  return {
+    johnson,
+    sancen,
+    other: extraOtherParts.join(' / '),
+    hasTeacherEntries: Boolean(johnson || sancen),
+  };
+}
+
+export function formatPeTeacherTopics(
+  johnson: string,
+  sancen: string,
+  other = '',
+  teachers?: ResolvedPeTeachers
+): string {
+  const resolved = teachers ?? resolvePeSharedTeachers(undefined);
+  const parts: string[] = [];
+  const cleanOther = other.trim();
+  const cleanJ = johnson.trim();
+  const cleanS = sancen.trim();
+  if (cleanOther) parts.push(cleanOther);
+  if (cleanJ) parts.push(`${resolved.teacher1Short}: ${cleanJ}`);
+  if (cleanS) parts.push(`${resolved.teacher2Short}: ${cleanS}`);
+  return parts.join(' / ');
+}
+
+export function resolvePeTeacherStandardIds(
+  entry:
+    | Pick<EntryDoc, 'topic' | 'standardIds' | 'johnsonStandardIds' | 'sancenStandardIds'>
+    | undefined,
+  teachers?: ResolvedPeTeachers
+): {
+  johnsonIds: string[];
+  sancenIds: string[];
+  unassignedSharedIds: string[];
+  hasTeacherSplit: boolean;
+} {
+  if (!entry) {
+    return {
+      johnsonIds: [],
+      sancenIds: [],
+      unassignedSharedIds: [],
+      hasTeacherSplit: false,
+    };
+  }
+
+  const allIds = Array.from(new Set(entry.standardIds || []));
+  const hasExplicitJ = Array.isArray(entry.johnsonStandardIds);
+  const hasExplicitS = Array.isArray(entry.sancenStandardIds);
+
+  if (hasExplicitJ || hasExplicitS) {
+    const johnsonIds = Array.from(new Set(entry.johnsonStandardIds || []));
+    const sancenIds = Array.from(new Set(entry.sancenStandardIds || []));
+    const claimed = new Set([...johnsonIds, ...sancenIds]);
+    const unassignedSharedIds = allIds.filter((id) => !claimed.has(id));
+    return {
+      johnsonIds,
+      sancenIds,
+      unassignedSharedIds,
+      hasTeacherSplit: johnsonIds.length > 0 || sancenIds.length > 0,
+    };
+  }
+
+  const parsed = parsePeTeacherTopics(entry.topic, teachers);
+  const hasJ = Boolean(parsed.johnson.trim());
+  const hasS = Boolean(parsed.sancen.trim());
+  const hasOther = Boolean(parsed.other.trim());
+
+  if (hasJ && !hasS && !hasOther) {
+    return {
+      johnsonIds: allIds,
+      sancenIds: [],
+      unassignedSharedIds: [],
+      hasTeacherSplit: allIds.length > 0,
+    };
+  }
+  if (hasS && !hasJ && !hasOther) {
+    return {
+      johnsonIds: [],
+      sancenIds: allIds,
+      unassignedSharedIds: [],
+      hasTeacherSplit: allIds.length > 0,
+    };
+  }
+
+  return {
+    johnsonIds: [],
+    sancenIds: [],
+    unassignedSharedIds: allIds,
+    hasTeacherSplit: false,
+  };
+}
+
 export interface CalendarCell {
   dateStr: string; // YYYY-MM-DD
   dayNumber: number;
@@ -349,6 +636,8 @@ export interface CopiedEntryPayload {
   notes: string;
   dayTag: string;
   standardIds: string[];
+  johnsonStandardIds?: string[];
+  sancenStandardIds?: string[];
 }
 
 /**
@@ -364,7 +653,13 @@ export function buildInstructionalCopyPlan(
   overrideTargetStartDate?: string
 ): CopiedEntryPayload[] {
   const nonEmptyEntries = [...sourceEntries]
-    .filter((e) => e.topic || e.notes || e.dayTag || e.standardIds.length > 0)
+    .filter(
+      (e) =>
+        e.topic.trim() ||
+        e.notes.trim() ||
+        (e.dayTag || '').trim() ||
+        e.standardIds.length > 0
+    )
     .sort((a, b) => a.date.localeCompare(b.date));
 
   if (nonEmptyEntries.length === 0) return [];
@@ -419,13 +714,22 @@ export function buildInstructionalCopyPlan(
     const targetDate = targetInstDays[mappedIdx];
     nextAvailableTargetIdx = mappedIdx + 1;
 
-    const mappedStandardIds = Array.from(
-      new Set(
-        entry.standardIds
-          .map((oldId) => standardIdMap.get(oldId))
-          .filter((id): id is string => Boolean(id))
-      )
-    );
+    const mapIdList = (ids?: string[]) =>
+      Array.from(
+        new Set(
+          (ids || [])
+            .map((oldId) => standardIdMap.get(oldId))
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+
+    const mappedStandardIds = mapIdList(entry.standardIds);
+    const mappedJohnsonIds = Array.isArray(entry.johnsonStandardIds)
+      ? mapIdList(entry.johnsonStandardIds)
+      : undefined;
+    const mappedSancenIds = Array.isArray(entry.sancenStandardIds)
+      ? mapIdList(entry.sancenStandardIds)
+      : undefined;
 
     results.push({
       date: targetDate,
@@ -433,6 +737,8 @@ export function buildInstructionalCopyPlan(
       notes: entry.notes || '',
       dayTag: entry.dayTag || '',
       standardIds: mappedStandardIds,
+      ...(mappedJohnsonIds !== undefined ? { johnsonStandardIds: mappedJohnsonIds } : {}),
+      ...(mappedSancenIds !== undefined ? { sancenStandardIds: mappedSancenIds } : {}),
     });
   }
 
@@ -527,23 +833,33 @@ export interface EntrySeriesInfo {
 }
 
 function getEntrySeriesSignature(
-  entry: Pick<EntryDoc, 'topic' | 'notes' | 'dayTag' | 'standardIds'>
+  entry: Pick<
+    EntryDoc,
+    'topic' | 'notes' | 'dayTag' | 'standardIds' | 'johnsonStandardIds' | 'sancenStandardIds'
+  >
 ): string {
   const topic = (entry.topic || '').trim();
   const notes = (entry.notes || '').trim();
   const dayTag = (entry.dayTag || '').trim();
   const sortedIds = [...(entry.standardIds || [])].sort().join('|');
-  return `${topic}\u0000${notes}\u0000${dayTag}\u0000${sortedIds}`;
+  const sortedJIds = [...(entry.johnsonStandardIds || [])].sort().join('|');
+  const sortedSIds = [...(entry.sancenStandardIds || [])].sort().join('|');
+  return `${topic}\u0000${notes}\u0000${dayTag}\u0000${sortedIds}\u0000${sortedJIds}\u0000${sortedSIds}`;
 }
 
 function hasEntrySeriesContent(
-  entry: Pick<EntryDoc, 'topic' | 'notes' | 'dayTag' | 'standardIds'>
+  entry: Pick<
+    EntryDoc,
+    'topic' | 'notes' | 'dayTag' | 'standardIds' | 'johnsonStandardIds' | 'sancenStandardIds'
+  >
 ): boolean {
   return Boolean(
     entry.topic?.trim() ||
       entry.notes?.trim() ||
       entry.dayTag?.trim() ||
-      entry.standardIds.length > 0
+      entry.standardIds.length > 0 ||
+      (entry.johnsonStandardIds?.length || 0) > 0 ||
+      (entry.sancenStandardIds?.length || 0) > 0
   );
 }
 
@@ -621,6 +937,82 @@ export function findContiguousEntrySeries(
   };
 }
 
+/**
+ * Finds the contiguous multi-day lesson series for a single PE teacher ('johnson' or 'sancen')
+ * containing `dateStr`, bridging weekends and district non-student days cleanly even when
+ * the other teacher has different dates or overlaps.
+ */
+export function findContiguousPeTeacherSeries(
+  calendarId: string,
+  dateStr: string,
+  teacher: 'johnson' | 'sancen',
+  entries: EntryDoc[],
+  nonStudentDays: NonStudentDay[] = [],
+  teachers?: ResolvedPeTeachers
+): EntrySeriesInfo {
+  const entryByDate = new Map<string, EntryDoc>();
+  for (const e of entries) {
+    if (e.calendarId === calendarId) {
+      entryByDate.set(e.date, e);
+    }
+  }
+
+  const getTeacherStdKey = (e: EntryDoc | undefined): string => {
+    if (!e) return '';
+    const resolved = resolvePeTeacherStandardIds(e, teachers);
+    const ids = teacher === 'johnson' ? resolved.johnsonIds : resolved.sancenIds;
+    return [...ids].sort().join('|');
+  };
+
+  const anchor = entryByDate.get(dateStr);
+  const anchorText = parsePeTeacherTopics(anchor?.topic, teachers)[teacher].trim();
+  const anchorStdKey = getTeacherStdKey(anchor);
+  if (!anchorText && !anchorStdKey) {
+    return { startDate: dateStr, endDate: dateStr, dates: [dateStr] };
+  }
+
+  const nonStudentSet = new Set(nonStudentDays.map((d) => d.date));
+  const seriesDates: string[] = [dateStr];
+
+  for (const direction of [-1, 1] as const) {
+    let steps = 1;
+    while (steps <= 120) {
+      const candidateDate = shiftIsoDate(dateStr, direction * steps);
+      const candidateEntry = entryByDate.get(candidateDate);
+      const candidateText = candidateEntry
+        ? parsePeTeacherTopics(candidateEntry.topic, teachers)[teacher].trim()
+        : '';
+      const candidateStdKey = getTeacherStdKey(candidateEntry);
+
+      if (candidateText || candidateStdKey) {
+        if (
+          candidateText === anchorText &&
+          candidateStdKey === anchorStdKey
+        ) {
+          seriesDates.push(candidateDate);
+          steps++;
+          continue;
+        }
+        break;
+      }
+
+      if (isWeekendIso(candidateDate) || nonStudentSet.has(candidateDate)) {
+        steps++;
+        continue;
+      }
+
+      break;
+    }
+  }
+
+  seriesDates.sort((a, b) => a.localeCompare(b));
+  return {
+    startDate: seriesDates[0],
+    endDate: seriesDates[seriesDates.length - 1],
+    dates: seriesDates,
+  };
+}
+
 export interface ScheduledStandardDayChange {
   standard: StandardDoc;
   oldCount: number;
@@ -637,6 +1029,12 @@ export function detectScheduledStandardDayChanges(
     | { type: 'range'; dates: string[]; standardIds: string[]; clearDates?: string[] }
     | { type: 'delete'; date: string }
     | { type: 'deleteRange'; dates: string[] }
+    | {
+        type: 'batch';
+        ops: Array<
+          { kind: 'set'; date: string; standardIds: string[] } | { kind: 'delete'; date: string }
+        >;
+      }
 ): ScheduledStandardDayChange[] {
   const oldCounts = new Map<string, number>();
   const simulated = new Map<string, string[]>();
@@ -667,9 +1065,17 @@ export function detectScheduledStandardDayChanges(
     }
   } else if (mutation.type === 'delete') {
     simulated.delete(mutation.date);
-  } else {
+  } else if (mutation.type === 'deleteRange') {
     for (const d of mutation.dates) {
       simulated.delete(d);
+    }
+  } else {
+    for (const op of mutation.ops) {
+      if (op.kind === 'delete') {
+        simulated.delete(op.date);
+      } else {
+        simulated.set(op.date, Array.from(new Set(op.standardIds)));
+      }
     }
   }
 

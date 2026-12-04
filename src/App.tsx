@@ -38,6 +38,7 @@ import {
   OperationType,
 } from './lib/firebase';
 import {
+  applyBatchEntryOperations,
   applyEntryToDateRange,
   bulkImportStandards,
   clearCalendarStandards,
@@ -62,10 +63,13 @@ import {
   saveSchoolYearConfig,
   seedInitialDataIfNeeded,
   updateCalendarDetails,
+  updateCalendarTeachers,
   updateStandard,
   updateStandardPacingPlan,
   updateStandardType,
   upsertStaffProfile,
+  type BatchEntryOperation,
+  type PacingAdjustmentDecision,
 } from './services/pacingService';
 import type {
   AdminDoc,
@@ -141,7 +145,10 @@ function PacingWorkspace() {
   }, []);
 
   const runWithSync = useCallback(
-    async <T,>(fn: () => Promise<T>): Promise<T> => {
+    async <T,>(
+      fn: () => Promise<T>,
+      options?: { inlineErrorHandling?: boolean }
+    ): Promise<T> => {
       setSyncState('saving');
       try {
         const result = await fn();
@@ -149,7 +156,9 @@ function PacingWorkspace() {
         return result;
       } catch (err) {
         setSyncState('error');
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (!options?.inlineErrorHandling) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        }
         throw err;
       }
     },
@@ -661,6 +670,14 @@ function PacingWorkspace() {
             syncState={syncState}
             onSelectDate={setEditingDateStr}
             onCopyCoursePacing={handleCopyCoursePacing}
+            onUpdateCalendarTeachers={(teachers) =>
+              selectedCalendar
+                ? runWithSync(
+                    () => updateCalendarTeachers(user, selectedCalendar.id, teachers),
+                    { inlineErrorHandling: true }
+                  )
+                : Promise.resolve()
+            }
           />
         ) : effectiveTab === 'triage' ? (
           <StandardsTriageView
@@ -780,20 +797,26 @@ function PacingWorkspace() {
             staffProfiles={staffProfiles}
             onChangeSchoolYear={handleChangeSchoolYear}
             onSaveYearConfig={(cfg) =>
-              runWithSync(() => saveSchoolYearConfig(user, cfg))
+              runWithSync(() => saveSchoolYearConfig(user, cfg), {
+                inlineErrorHandling: true,
+              })
             }
             onCreateNewSchoolYear={async (params) => {
-              const res = await runWithSync(() =>
-                createNewSchoolYear({
-                  user,
-                  ...params,
-                })
+              const res = await runWithSync(
+                () =>
+                  createNewSchoolYear({
+                    user,
+                    ...params,
+                  }),
+                { inlineErrorHandling: true }
               );
               setActiveSchoolYear(params.targetConfig.schoolYear);
               return res;
             }}
             onDeleteSchoolYear={async (targetYear) => {
-              await runWithSync(() => deleteSchoolYear(targetYear));
+              await runWithSync(() => deleteSchoolYear(targetYear), {
+                inlineErrorHandling: true,
+              });
               if (activeSchoolYear === targetYear) {
                 preferredCourseKeyRef.current = null;
                 setSelectedCalendarId(null);
@@ -809,39 +832,55 @@ function PacingWorkspace() {
             ) => {
               const nextOrder =
                 calendars.reduce((max, c) => Math.max(max, c.order), 0) + 1;
-              const newId = await runWithSync(() =>
-                createCustomCalendar(
-                  user,
-                  name,
-                  cat,
-                  sci,
-                  nextOrder,
-                  activeSchoolYear,
-                  { isCombo, comboGrades }
-                )
+              const newId = await runWithSync(
+                () =>
+                  createCustomCalendar(
+                    user,
+                    name,
+                    cat,
+                    sci,
+                    nextOrder,
+                    activeSchoolYear,
+                    { isCombo, comboGrades }
+                  ),
+                { inlineErrorHandling: true }
               );
               setSelectedCalendarId(newId);
             }}
             onUpdateCalendar={(calendarId, data) =>
-              runWithSync(() => updateCalendarDetails(user, calendarId, data))
+              runWithSync(() => updateCalendarDetails(user, calendarId, data), {
+                inlineErrorHandling: true,
+              })
             }
             onDeleteCalendar={async (id) => {
+              await runWithSync(() => deleteCalendar(id, activeSchoolYear), {
+                inlineErrorHandling: true,
+              });
               if (selectedCalendarId === id) {
                 preferredCourseKeyRef.current = null;
                 setSelectedCalendarId(null);
               }
-              await runWithSync(() => deleteCalendar(id, activeSchoolYear));
             }}
             onGrantAdmin={(email, matchedUid) =>
-              runWithSync(() => grantAdminAccess(user, email, matchedUid))
+              runWithSync(() => grantAdminAccess(user, email, matchedUid), {
+                inlineErrorHandling: true,
+              })
             }
-            onRevokeAdminUid={(uid) => runWithSync(() => revokeAdminByUid(uid))}
+            onRevokeAdminUid={(uid) =>
+              runWithSync(() => revokeAdminByUid(uid), {
+                inlineErrorHandling: true,
+              })
+            }
             onRevokeAdminEmail={(email) =>
-              runWithSync(() => revokeAdminByEmail(email))
+              runWithSync(() => revokeAdminByEmail(email), {
+                inlineErrorHandling: true,
+              })
             }
             onDownloadBackup={handleDownloadBackup}
             onImportBackup={(payload, mode) =>
-              runWithSync(() => importFullBackupPayload(user, payload, mode))
+              runWithSync(() => importFullBackupPayload(user, payload, mode), {
+                inlineErrorHandling: true,
+              })
             }
           />
         )}
@@ -856,6 +895,14 @@ function PacingWorkspace() {
         standards={standards}
         ngssFilter={ngssFilter}
         onClose={() => setEditingDateStr(null)}
+        onUpdateCalendarTeachers={(teachers) =>
+          selectedCalendar
+            ? runWithSync(
+                () => updateCalendarTeachers(user, selectedCalendar.id, teachers),
+                { inlineErrorHandling: true }
+              )
+            : Promise.resolve()
+        }
         onSaveSingleDay={(date, topic, notes, dayTag, standardIds, pacingDecisions) =>
           selectedCalendar
             ? runWithSync(() =>
@@ -911,6 +958,27 @@ function PacingWorkspace() {
                     pacingDecisions,
                   },
                   clearDates
+                )
+              )
+            : Promise.resolve()
+        }
+        onApplyBatchOps={(ops: BatchEntryOperation[], pacingDecisions) =>
+          selectedCalendar
+            ? runWithSync(() =>
+                applyBatchEntryOperations(
+                  user,
+                  selectedCalendar.id,
+                  ops,
+                  activeSchoolYear,
+                  {
+                    calendarEntries: entries.filter(
+                      (e) => e.calendarId === selectedCalendar.id
+                    ),
+                    calendarStandards: standards.filter(
+                      (s) => s.calendarId === selectedCalendar.id
+                    ),
+                    pacingDecisions,
+                  }
                 )
               )
             : Promise.resolve()

@@ -15,7 +15,11 @@ import {
   computeStandardPacingVariance,
   formatShortDate,
   getQuarterForDate,
+  isPeSharedTeachersCourse,
   matchesNgssFilter,
+  parsePeTeacherTopics,
+  resolvePeSharedTeachers,
+  resolvePeTeacherStandardIds,
   type SchoolMonth,
 } from './calendarUtils';
 import { parseDayTags } from '../components/DayTagBadge';
@@ -69,7 +73,7 @@ function buildCellText(
   entry: EntryDoc | undefined,
   nonStudent: NonStudentDay | undefined,
   standardMap: Map<string, StandardDoc>,
-  isScience: boolean,
+  calendar: CalendarDoc,
   ngssFilter: NgssFilter
 ): string {
   const lines: string[] = [];
@@ -91,20 +95,56 @@ function buildCellText(
   if (nonStudent) {
     lines.push(nonStudent.label);
   }
-  if (entry?.topic) {
-    lines.push(entry.topic);
+  const resolveCodes = (ids: string[]) =>
+    ids
+      .map((id) => standardMap.get(id))
+      .filter((s): s is StandardDoc =>
+        Boolean(s && matchesNgssFilter(s, calendar.isScience, ngssFilter))
+      )
+      .map((s) => s.code);
+
+  const isPeShared = isPeSharedTeachersCourse(calendar);
+  const peTeachers = isPeShared ? resolvePeSharedTeachers(calendar) : undefined;
+  const peParsed =
+    entry?.topic && isPeShared ? parsePeTeacherTopics(entry.topic, peTeachers) : null;
+  const peStdSplit =
+    entry && isPeShared ? resolvePeTeacherStandardIds(entry, peTeachers) : null;
+
+  const jCodes = peStdSplit ? resolveCodes(peStdSplit.johnsonIds) : [];
+  const sCodes = peStdSplit ? resolveCodes(peStdSplit.sancenIds) : [];
+  const unassignedCodes = peStdSplit ? resolveCodes(peStdSplit.unassignedSharedIds) : [];
+
+  if (
+    isPeShared &&
+    peTeachers &&
+    (peParsed?.hasTeacherEntries || jCodes.length > 0 || sCodes.length > 0)
+  ) {
+    if (peParsed?.other) lines.push(peParsed.other);
+    if (peParsed?.johnson || jCodes.length > 0) {
+      const label = peParsed?.johnson
+        ? `${peTeachers.teacher1Short}: ${peParsed.johnson}`
+        : peTeachers.teacher1Short;
+      lines.push(jCodes.length > 0 ? `${label} (${jCodes.join(', ')})` : label);
+    }
+    if (peParsed?.sancen || sCodes.length > 0) {
+      const label = peParsed?.sancen
+        ? `${peTeachers.teacher2Short}: ${peParsed.sancen}`
+        : peTeachers.teacher2Short;
+      lines.push(sCodes.length > 0 ? `${label} (${sCodes.join(', ')})` : label);
+    }
+    if (unassignedCodes.length > 0) {
+      lines.push(`Stds: ${unassignedCodes.join(', ')}`);
+    }
+  } else {
+    if (entry?.topic) {
+      lines.push(entry.topic);
+    }
+    const taggedCodes = resolveCodes(entry?.standardIds || []);
+    if (taggedCodes.length > 0) {
+      lines.push(`Stds: ${taggedCodes.join(', ')}`);
+    }
   }
 
-  const taggedCodes = (entry?.standardIds || [])
-    .map((id) => standardMap.get(id))
-    .filter((s): s is StandardDoc =>
-      Boolean(s && matchesNgssFilter(s, isScience, ngssFilter))
-    )
-    .map((s) => s.code);
-
-  if (taggedCodes.length > 0) {
-    lines.push(`Stds: ${taggedCodes.join(', ')}`);
-  }
   if (entry?.notes) {
     lines.push(entry.notes.slice(0, 140));
   }
@@ -270,7 +310,7 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
           entry,
           nonStudent,
           standardMap,
-          ctx.calendar.isScience,
+          ctx.calendar,
           ctx.ngssFilter
         );
         cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
@@ -505,7 +545,7 @@ export async function exportCalendarToGoogleSheets(
           entry,
           nonStudent,
           standardMap,
-          ctx.calendar.isScience,
+          ctx.calendar,
           ctx.ngssFilter
         );
         const tagColor = getTagExportColor(entry?.dayTag, nonStudent);

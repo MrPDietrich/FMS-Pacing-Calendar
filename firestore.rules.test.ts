@@ -157,4 +157,20 @@ export const DIRTY_DOZEN_TEST_CASES = [
     payload: { isCombo: true, comboGrades: '6-7-8-9-10-11-12-invalid' },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: '18. Oversized teacher1Name (>60 chars) on calendar write',
+    auth: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', email_verified: true },
+    collection: 'calendars',
+    docId: '7-8-grade-pe',
+    payload: { teacher1Name: 'T'.repeat(80), teacher2Name: 'Coach Rivera' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '19. Non-admin staff attempting to rename calendar alongside teacher names',
+    auth: { uid: 'teacher-1', email: 'teacher@gonzales.k12.ca.us', email_verified: true },
+    collection: 'calendars',
+    docId: '7-8-grade-pe',
+    payload: { name: 'Renamed Course', teacher1Name: 'Coach Rivera' },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

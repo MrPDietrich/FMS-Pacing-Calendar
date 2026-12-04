@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Edit3,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -12,10 +13,12 @@ import {
   Plus,
   Printer,
   Table2,
+  Users,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  VALIDATION_LIMITS,
   type CalendarDoc,
   type EntryDoc,
   type NgssFilter,
@@ -27,10 +30,16 @@ import {
 import {
   buildMonthGrid,
   buildSchoolYearMonths,
+  DEFAULT_PE_TEACHER_1,
+  DEFAULT_PE_TEACHER_2,
   formatSchoolYearLabel,
   getQuarterForDate,
   getTodayIso,
+  isPeSharedTeachersCourse,
   matchesNgssFilter,
+  parsePeTeacherTopics,
+  resolvePeSharedTeachers,
+  resolvePeTeacherStandardIds,
 } from '../utils/calendarUtils';
 import {
   exportCalendarToGoogleSheets,
@@ -60,6 +69,10 @@ interface CalendarViewProps {
     sourceSchoolYear: string,
     targetStartDate: string
   ) => Promise<number>;
+  onUpdateCalendarTeachers: (data: {
+    teacher1Name: string;
+    teacher2Name: string;
+  }) => Promise<void>;
 }
 
 function getNonStudentCellStyle(ns: NonStudentDay) {
@@ -95,6 +108,7 @@ export function CalendarView({
   syncState,
   onSelectDate,
   onCopyCoursePacing,
+  onUpdateCalendarTeachers,
 }: CalendarViewProps) {
   const months = useMemo(
     () => buildSchoolYearMonths(yearConfig.startMonth, yearConfig.endMonth),
@@ -123,6 +137,17 @@ export function CalendarView({
   const [copyStartDate, setCopyStartDate] = useState(yearConfig.quarters.q1.start);
   const [copyingPacing, setCopyingPacing] = useState(false);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
+
+  const isPeShared = Boolean(calendar && isPeSharedTeachersCourse(calendar));
+  const peTeachers = useMemo(
+    () => (isPeShared ? resolvePeSharedTeachers(calendar) : undefined),
+    [isPeShared, calendar]
+  );
+  const [teachersModalOpen, setTeachersModalOpen] = useState(false);
+  const [teacher1Input, setTeacher1Input] = useState('');
+  const [teacher2Input, setTeacher2Input] = useState('');
+  const [savingTeachers, setSavingTeachers] = useState(false);
+  const [teachersError, setTeachersError] = useState<string | null>(null);
 
   useEffect(() => {
     setCopyStartDate(yearConfig.quarters.q1.start);
@@ -390,6 +415,26 @@ export function CalendarView({
 
           <CourseComboBadge calendar={calendar} />
 
+          {isPeShared && peTeachers && (
+            <button
+              type="button"
+              onClick={() => {
+                setTeacher1Input(peTeachers.teacher1Name);
+                setTeacher2Input(peTeachers.teacher2Name);
+                setTeachersError(null);
+                setTeachersModalOpen(true);
+              }}
+              title="Edit the two teacher names shown on this PE combo calendar and event editor"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-sky-900 bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Users className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+              <span>
+                Teachers: {peTeachers.teacher1Short} &amp; {peTeachers.teacher2Short}
+              </span>
+              <Edit3 className="w-3 h-3 text-sky-600 shrink-0" />
+            </button>
+          )}
+
           {calendar?.isScience && (
             <div className="ml-1">
               <NgssToggle value={ngssFilter} onChange={onChangeNgssFilter} />
@@ -546,17 +591,43 @@ export function CalendarView({
                 const nsStyle = nonStudent ? getNonStudentCellStyle(nonStudent) : null;
                 const isToday = cell.dateStr === todayIso;
                 const dayTheme = getDayTagTheme(entry?.dayTag);
-                const taggedStandards = (entry?.standardIds || [])
-                  .map((id) => standardMap.get(id))
-                  .filter((s): s is StandardDoc =>
-                    Boolean(
-                      s &&
-                        matchesNgssFilter(
-                          s,
-                          Boolean(calendar?.isScience),
-                          ngssFilter
-                        )
-                    )
+                const peParsed =
+                  entry?.topic && isPeShared
+                    ? parsePeTeacherTopics(entry.topic, peTeachers)
+                    : null;
+                const peStdSplit =
+                  entry && isPeShared
+                    ? resolvePeTeacherStandardIds(entry, peTeachers)
+                    : null;
+                const resolveStdDocs = (ids: string[]) =>
+                  ids
+                    .map((id) => standardMap.get(id))
+                    .filter((s): s is StandardDoc =>
+                      Boolean(
+                        s &&
+                          matchesNgssFilter(
+                            s,
+                            Boolean(calendar?.isScience),
+                            ngssFilter
+                          )
+                      )
+                    );
+                const taggedStandards = resolveStdDocs(entry?.standardIds || []);
+                const johnsonStandards = peStdSplit
+                  ? resolveStdDocs(peStdSplit.johnsonIds)
+                  : [];
+                const sancenStandards = peStdSplit
+                  ? resolveStdDocs(peStdSplit.sancenIds)
+                  : [];
+                const unassignedPeStandards = peStdSplit
+                  ? resolveStdDocs(peStdSplit.unassignedSharedIds)
+                  : [];
+                const showPeTeacherCards =
+                  isPeShared &&
+                  Boolean(
+                    peParsed?.hasTeacherEntries ||
+                      johnsonStandards.length > 0 ||
+                      sancenStandards.length > 0
                   );
 
                 const cellSurfaceClasses = nsStyle
@@ -632,25 +703,99 @@ export function CalendarView({
                         </p>
                       )}
 
-                      {/* Lesson Topic */}
-                      {entry?.topic && (
-                        <p className="text-xs font-medium text-slate-900 leading-snug line-clamp-2">
-                          {entry.topic}
-                        </p>
-                      )}
-
-                      {/* Standard Code Pills */}
-                      {taggedStandards.length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-0.5">
-                          {taggedStandards.map((std) => (
-                            <StandardCodePill
-                              key={std.id}
-                              code={std.code}
-                              type={std.type}
-                              title={`${std.code}: ${std.description}`}
-                            />
-                          ))}
+                      {/* Lesson Topic & Standards */}
+                      {showPeTeacherCards ? (
+                        <div className="space-y-1.5">
+                          {peParsed?.other && (
+                            <p className="text-xs font-medium text-slate-900 leading-snug line-clamp-2">
+                              {peParsed.other}
+                            </p>
+                          )}
+                          {(peParsed?.johnson || johnsonStandards.length > 0) && peTeachers && (
+                            <div className="space-y-1">
+                              <div className="flex items-start gap-1.5 text-xs leading-snug">
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold leading-none shrink-0 mt-0.5">
+                                  {peTeachers.teacher1Short}
+                                </span>
+                                {peParsed?.johnson && (
+                                  <span className="font-medium text-slate-900 line-clamp-2 min-w-0">
+                                    {peParsed.johnson}
+                                  </span>
+                                )}
+                              </div>
+                              {johnsonStandards.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pl-1">
+                                  {johnsonStandards.map((std) => (
+                                    <StandardCodePill
+                                      key={`j-${std.id}`}
+                                      code={std.code}
+                                      type={std.type}
+                                      title={`${peTeachers.teacher1Name} · ${std.code}: ${std.description}`}
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {(peParsed?.sancen || sancenStandards.length > 0) && peTeachers && (
+                            <div className="space-y-1">
+                              <div className="flex items-start gap-1.5 text-xs leading-snug">
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold leading-none shrink-0 mt-0.5">
+                                  {peTeachers.teacher2Short}
+                                </span>
+                                {peParsed?.sancen && (
+                                  <span className="font-medium text-slate-900 line-clamp-2 min-w-0">
+                                    {peParsed.sancen}
+                                  </span>
+                                )}
+                              </div>
+                              {sancenStandards.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pl-1">
+                                  {sancenStandards.map((std) => (
+                                    <StandardCodePill
+                                      key={`s-${std.id}`}
+                                      code={std.code}
+                                      type={std.type}
+                                      title={`${peTeachers.teacher2Name} · ${std.code}: ${std.description}`}
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {unassignedPeStandards.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {unassignedPeStandards.map((std) => (
+                                <StandardCodePill
+                                  key={std.id}
+                                  code={std.code}
+                                  type={std.type}
+                                  title={`${std.code}: ${std.description}`}
+                                />
+                              ))}
+                            </div>
+                          )}
                         </div>
+                      ) : (
+                        <>
+                          {entry?.topic && (
+                            <p className="text-xs font-medium text-slate-900 leading-snug line-clamp-2">
+                              {entry.topic}
+                            </p>
+                          )}
+                          {taggedStandards.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {taggedStandards.map((std) => (
+                                <StandardCodePill
+                                  key={std.id}
+                                  code={std.code}
+                                  type={std.type}
+                                  title={`${std.code}: ${std.description}`}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
 
@@ -749,6 +894,160 @@ export function CalendarView({
                 className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
               >
                 {copyingPacing ? 'Copying...' : 'Copy Pacing Plan'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Configure PE Combo Teachers Modal */}
+      {teachersModalOpen && isPeShared && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => !savingTeachers && setTeachersModalOpen(false)}
+          />
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Configure PE Combo Teachers"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const clean1 = teacher1Input.replace(/:/g, '').trim().replace(/\s+/g, ' ');
+              const clean2 = teacher2Input.replace(/:/g, '').trim().replace(/\s+/g, ' ');
+              if (!clean1 || !clean2) {
+                setTeachersError('Please enter a name for both teachers.');
+                return;
+              }
+              if (clean1.toLowerCase() === clean2.toLowerCase()) {
+                setTeachersError('Please enter two different teacher names.');
+                return;
+              }
+              setSavingTeachers(true);
+              setTeachersError(null);
+              try {
+                await onUpdateCalendarTeachers({
+                  teacher1Name: clean1,
+                  teacher2Name: clean2,
+                });
+                setTeachersModalOpen(false);
+              } catch (err) {
+                setTeachersError(
+                  err instanceof Error ? err.message : 'Unable to save teacher names.'
+                );
+              } finally {
+                setSavingTeachers(false);
+              }
+            }}
+            className="relative z-10 w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  PE Combo Teacher Names ({yearConfig.label})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Set the two teacher names shown on the event editor, calendar cells, search
+                  results, and exports for this school year.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingTeachers}
+                onClick={() => setTeachersModalOpen(false)}
+                aria-label="Close"
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {(() => {
+              const previewTeachers = resolvePeSharedTeachers({
+                teacher1Name: teacher1Input,
+                teacher2Name: teacher2Input,
+              });
+              return (
+                <div className="space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label
+                        htmlFor="pe-cal-teacher-1"
+                        className="text-xs font-semibold text-slate-700"
+                      >
+                        Teacher 1 Name
+                      </label>
+                      <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold">
+                        {previewTeachers.teacher1Short}
+                      </span>
+                    </div>
+                    <input
+                      id="pe-cal-teacher-1"
+                      type="text"
+                      required
+                      maxLength={VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX}
+                      value={teacher1Input}
+                      onChange={(e) => {
+                        setTeacher1Input(e.target.value);
+                        if (teachersError) setTeachersError(null);
+                      }}
+                      placeholder={`e.g., ${DEFAULT_PE_TEACHER_1}`}
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-sky-600"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label
+                        htmlFor="pe-cal-teacher-2"
+                        className="text-xs font-semibold text-slate-700"
+                      >
+                        Teacher 2 Name
+                      </label>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
+                        {previewTeachers.teacher2Short}
+                      </span>
+                    </div>
+                    <input
+                      id="pe-cal-teacher-2"
+                      type="text"
+                      required
+                      maxLength={VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX}
+                      value={teacher2Input}
+                      onChange={(e) => {
+                        setTeacher2Input(e.target.value);
+                        if (teachersError) setTeachersError(null);
+                      }}
+                      placeholder={`e.g., ${DEFAULT_PE_TEACHER_2}`}
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  {teachersError && (
+                    <p className="text-xs font-medium text-red-700">{teachersError}</p>
+                  )}
+                </div>
+              );
+            })()}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingTeachers}
+                onClick={() => setTeachersModalOpen(false)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  savingTeachers ||
+                  !teacher1Input.replace(/:/g, '').trim() ||
+                  !teacher2Input.replace(/:/g, '').trim()
+                }
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+              >
+                {savingTeachers ? 'Saving...' : 'Save Teacher Names'}
               </button>
             </div>
           </form>

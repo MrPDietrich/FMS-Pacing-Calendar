@@ -34,11 +34,15 @@ import {
 } from '../types/pacing';
 import {
   buildDefaultSchoolYearConfig,
+  DEFAULT_PE_TEACHER_1,
+  DEFAULT_PE_TEACHER_2,
   formatSchoolYearLabel,
   formatShortDate,
   getDatesInRange,
   getEffectiveComboInfo,
   getNextSchoolYear,
+  isPeSharedTeachersCourse,
+  resolvePeSharedTeachers,
 } from '../utils/calendarUtils';
 import { CourseComboBadge } from './CourseComboBadge';
 
@@ -79,6 +83,8 @@ interface SettingsViewProps {
       isScience: boolean;
       isCombo: boolean;
       comboGrades: string;
+      teacher1Name?: string;
+      teacher2Name?: string;
     }
   ) => Promise<void>;
   onDeleteCalendar: (calendarId: string) => Promise<void>;
@@ -134,6 +140,7 @@ export function SettingsView({
   const [comboGrades, setComboGrades] = useState('');
   const [creatingCal, setCreatingCal] = useState(false);
   const [calStatusMsg, setCalStatusMsg] = useState<string | null>(null);
+  const [calErrorMsg, setCalErrorMsg] = useState<string | null>(null);
 
   // Edit calendar modal state
   const [editingCalendar, setEditingCalendar] = useState<CalendarDoc | null>(null);
@@ -142,7 +149,10 @@ export function SettingsView({
   const [editCalIsScience, setEditCalIsScience] = useState(false);
   const [editCalIsCombo, setEditCalIsCombo] = useState(false);
   const [editCalComboGrades, setEditCalComboGrades] = useState('');
+  const [editCalTeacher1, setEditCalTeacher1] = useState('');
+  const [editCalTeacher2, setEditCalTeacher2] = useState('');
   const [savingCalEdit, setSavingCalEdit] = useState(false);
+  const [calEditError, setCalEditError] = useState<string | null>(null);
 
   // Safeguarded typed-"Yes" delete modal state (course calendars & school years)
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
@@ -155,6 +165,7 @@ export function SettingsView({
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [grantingAdmin, setGrantingAdmin] = useState(false);
   const [adminStatusMsg, setAdminStatusMsg] = useState<string | null>(null);
+  const [adminErrorMsg, setAdminErrorMsg] = useState<string | null>(null);
 
   // District calendar (quarters + non-student days) state
   const [startMonth, setStartMonth] = useState(yearConfig.startMonth);
@@ -244,6 +255,10 @@ export function SettingsView({
         nonStudentDays: yearConfig.nonStudentDays,
       });
       setDatesSavedMsg('Saved grading periods and calendar months.');
+    } catch (err) {
+      setDatesErrorMsg(
+        err instanceof Error ? err.message : 'Unable to save grading periods and calendar months.'
+      );
     } finally {
       setSavingDates(false);
     }
@@ -302,6 +317,8 @@ export function SettingsView({
       setNsStartDate('');
       setNsEndDate('');
       setNsLabel('');
+    } catch (err) {
+      setNsErrorMsg(err instanceof Error ? err.message : 'Unable to save non-student days.');
     } finally {
       setSavingNs(false);
     }
@@ -309,6 +326,7 @@ export function SettingsView({
 
   const handleRemoveNonStudentDay = async (dateToRemove: string) => {
     if (!isAdmin) return;
+    setNsErrorMsg(null);
     setSavingNs(true);
     try {
       await onSaveYearConfig({
@@ -319,6 +337,8 @@ export function SettingsView({
         quarters: yearConfig.quarters,
         nonStudentDays: yearConfig.nonStudentDays.filter((d) => d.date !== dateToRemove),
       });
+    } catch (err) {
+      setNsErrorMsg(err instanceof Error ? err.message : 'Unable to remove non-student day.');
     } finally {
       setSavingNs(false);
     }
@@ -366,6 +386,7 @@ export function SettingsView({
     if (!courseName.trim() || !isAdmin) return;
     setCreatingCal(true);
     setCalStatusMsg(null);
+    setCalErrorMsg(null);
     try {
       await onCreateCalendar(
         courseName,
@@ -379,6 +400,8 @@ export function SettingsView({
       setIsScience(false);
       setIsCombo(false);
       setComboGrades('');
+    } catch (err) {
+      setCalErrorMsg(err instanceof Error ? err.message : 'Unable to create course calendar.');
     } finally {
       setCreatingCal(false);
     }
@@ -386,19 +409,44 @@ export function SettingsView({
 
   const openEditCalendarModal = (cal: CalendarDoc) => {
     const comboInfo = getEffectiveComboInfo(cal);
+    const peTeachers = resolvePeSharedTeachers(cal);
     setEditingCalendar(cal);
     setEditCalName(cal.name);
     setEditCalCategory(cal.category);
     setEditCalIsScience(cal.isScience);
     setEditCalIsCombo(comboInfo.isCombo);
     setEditCalComboGrades(comboInfo.comboGrades);
+    setEditCalTeacher1(peTeachers.teacher1Name);
+    setEditCalTeacher2(peTeachers.teacher2Name);
+    setCalEditError(null);
   };
 
   const handleSaveCalendarEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCalendar || !editCalName.trim() || !isAdmin) return;
+    const isPeShared = isPeSharedTeachersCourse({
+      id: editingCalendar.id,
+      courseKey: editingCalendar.courseKey,
+      name: editCalName,
+      category: editCalCategory,
+    });
+    const cleanT1 = editCalTeacher1.replace(/:/g, '').trim().replace(/\s+/g, ' ');
+    const cleanT2 = editCalTeacher2.replace(/:/g, '').trim().replace(/\s+/g, ' ');
+    if (isPeShared) {
+      if (!cleanT1 || !cleanT2) {
+        setCalEditError('Please enter a name for both teachers.');
+        return;
+      }
+      if (cleanT1.toLowerCase() === cleanT2.toLowerCase()) {
+        setCalEditError('Please enter two different teacher names.');
+        return;
+      }
+    }
+
     setSavingCalEdit(true);
     setCalStatusMsg(null);
+    setCalErrorMsg(null);
+    setCalEditError(null);
     try {
       await onUpdateCalendar(editingCalendar.id, {
         name: editCalName,
@@ -406,9 +454,17 @@ export function SettingsView({
         isScience: editCalIsScience,
         isCombo: editCalIsCombo,
         comboGrades: editCalIsCombo ? editCalComboGrades : '',
+        ...(isPeShared
+          ? {
+              teacher1Name: cleanT1,
+              teacher2Name: cleanT2,
+            }
+          : {}),
       });
       setCalStatusMsg(`Updated "${editCalName.trim()}".`);
       setEditingCalendar(null);
+    } catch (err) {
+      setCalEditError(err instanceof Error ? err.message : 'Unable to update course calendar.');
     } finally {
       setSavingCalEdit(false);
     }
@@ -427,13 +483,14 @@ export function SettingsView({
 
     setGrantingAdmin(true);
     setAdminStatusMsg(null);
+    setAdminErrorMsg(null);
     try {
       await onGrantAdmin(emailToGrant, matchedProfile?.uid);
       setSelectedStaffUid('');
       setNewAdminEmail('');
       setAdminStatusMsg(`Granted administrator access to ${emailToGrant}.`);
     } catch (err) {
-      setAdminStatusMsg(
+      setAdminErrorMsg(
         err instanceof Error ? err.message : 'Unable to grant administrator access.'
       );
     } finally {
@@ -1035,6 +1092,9 @@ export function SettingsView({
         {calStatusMsg && (
           <p className="text-xs font-medium text-emerald-700">{calStatusMsg}</p>
         )}
+        {calErrorMsg && (
+          <p className="text-xs font-medium text-red-700">{calErrorMsg}</p>
+        )}
 
         <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-80 overflow-y-auto">
           {calendars.map((cal) => {
@@ -1132,9 +1192,20 @@ export function SettingsView({
                   {isAdmin && !isPrimary && !isSelf && (
                     <button
                       type="button"
-                      onClick={() => {
-                        if (emailRecord) void onRevokeAdminEmail(emailRecord.email);
-                        if (uidRecord) void onRevokeAdminUid(uidRecord.uid);
+                      onClick={async () => {
+                        setAdminErrorMsg(null);
+                        setAdminStatusMsg(null);
+                        try {
+                          if (emailRecord) await onRevokeAdminEmail(emailRecord.email);
+                          if (uidRecord) await onRevokeAdminUid(uidRecord.uid);
+                          setAdminStatusMsg(`Revoked administrator access for ${email}.`);
+                        } catch (err) {
+                          setAdminErrorMsg(
+                            err instanceof Error
+                              ? err.message
+                              : 'Unable to revoke administrator access.'
+                          );
+                        }
                       }}
                       className="text-xs text-red-600 hover:underline cursor-pointer shrink-0"
                     >
@@ -1187,6 +1258,9 @@ export function SettingsView({
                 className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
               />
 
+              {adminErrorMsg && (
+                <p className="text-xs text-red-700 font-medium">{adminErrorMsg}</p>
+              )}
               {adminStatusMsg && (
                 <p className="text-xs text-emerald-700 font-medium">{adminStatusMsg}</p>
               )}
@@ -1707,6 +1781,82 @@ export function SettingsView({
                     />
                   </div>
                 )}
+
+                {isPeSharedTeachersCourse({
+                  id: editingCalendar.id,
+                  courseKey: editingCalendar.courseKey,
+                  name: editCalName,
+                  category: editCalCategory,
+                }) && (() => {
+                  const previewTeachers = resolvePeSharedTeachers({
+                    teacher1Name: editCalTeacher1,
+                    teacher2Name: editCalTeacher2,
+                  });
+                  return (
+                    <div className="mt-2 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                      <div className="text-[11px] font-bold text-slate-800">
+                        Shared PE Teacher Names ({yearConfig.label})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label
+                              htmlFor="edit-cal-teacher-1"
+                              className="text-[11px] font-semibold text-slate-600"
+                            >
+                              Teacher 1 Name
+                            </label>
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold">
+                              {previewTeachers.teacher1Short}
+                            </span>
+                          </div>
+                          <input
+                            id="edit-cal-teacher-1"
+                            type="text"
+                            required
+                            maxLength={VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX}
+                            value={editCalTeacher1}
+                            onChange={(e) => {
+                              setEditCalTeacher1(e.target.value);
+                              if (calEditError) setCalEditError(null);
+                            }}
+                            placeholder={`e.g., ${DEFAULT_PE_TEACHER_1}`}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-sky-600"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label
+                              htmlFor="edit-cal-teacher-2"
+                              className="text-[11px] font-semibold text-slate-600"
+                            >
+                              Teacher 2 Name
+                            </label>
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
+                              {previewTeachers.teacher2Short}
+                            </span>
+                          </div>
+                          <input
+                            id="edit-cal-teacher-2"
+                            type="text"
+                            required
+                            maxLength={VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX}
+                            value={editCalTeacher2}
+                            onChange={(e) => {
+                              setEditCalTeacher2(e.target.value);
+                              if (calEditError) setCalEditError(null);
+                            }}
+                            placeholder={`e.g., ${DEFAULT_PE_TEACHER_2}`}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+                {calEditError && (
+                  <p className="text-xs font-medium text-red-700">{calEditError}</p>
+                )}
               </div>
             </div>
 
@@ -1721,7 +1871,18 @@ export function SettingsView({
               </button>
               <button
                 type="submit"
-                disabled={savingCalEdit || !editCalName.trim()}
+                disabled={
+                  savingCalEdit ||
+                  !editCalName.trim() ||
+                  (isPeSharedTeachersCourse({
+                    id: editingCalendar.id,
+                    courseKey: editingCalendar.courseKey,
+                    name: editCalName,
+                    category: editCalCategory,
+                  }) &&
+                    (!editCalTeacher1.replace(/:/g, '').trim() ||
+                      !editCalTeacher2.replace(/:/g, '').trim()))
+                }
                 className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-45"
               >
                 {savingCalEdit ? 'Saving...' : 'Save Changes'}

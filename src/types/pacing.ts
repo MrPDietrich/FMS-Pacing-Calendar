@@ -74,6 +74,8 @@ export interface CalendarDoc {
   isScience: boolean;
   isCombo?: boolean;
   comboGrades?: string;
+  teacher1Name?: string;
+  teacher2Name?: string;
   order: number;
   schoolYear: string;
   createdByUid: string;
@@ -107,6 +109,8 @@ export interface EntryDoc {
   notes: string;
   dayTag?: string;
   standardIds: string[];
+  johnsonStandardIds?: string[];
+  sancenStandardIds?: string[];
   schoolYear: string;
   updatedBy: string;
   updatedByUid: string;
@@ -140,6 +144,7 @@ export const VALIDATION_LIMITS = {
   MONTH_PATTERN: /^20[2-4][0-9]-(0[1-9]|1[0-2])$/,
   CALENDAR_NAME_MAX: 80,
   CALENDAR_COMBO_GRADES_MAX: 16,
+  CALENDAR_TEACHER_NAME_MAX: 60,
   STANDARD_CODE_MAX: 40,
   STANDARD_DESC_MAX: 1500,
   STANDARD_GRADE_MAX: 16,

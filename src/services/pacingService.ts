@@ -301,6 +301,8 @@ export async function createNewSchoolYear(params: {
     isScience: boolean;
     isCombo?: boolean;
     comboGrades?: string;
+    teacher1Name?: string;
+    teacher2Name?: string;
     order: number;
   }> = [];
 
@@ -315,6 +317,20 @@ export async function createNewSchoolYear(params: {
               .trim()
               .slice(0, VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX)
           : '';
+      const cleanTeacher1 =
+        typeof srcCal.teacher1Name === 'string'
+          ? srcCal.teacher1Name
+              .replace(/:/g, '')
+              .trim()
+              .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX)
+          : '';
+      const cleanTeacher2 =
+        typeof srcCal.teacher2Name === 'string'
+          ? srcCal.teacher2Name
+              .replace(/:/g, '')
+              .trim()
+              .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX)
+          : '';
       newCalendarsPayload.push({
         id: newCalId,
         courseKey,
@@ -323,6 +339,8 @@ export async function createNewSchoolYear(params: {
         isScience: srcCal.isScience,
         ...(typeof srcCal.isCombo === 'boolean' ? { isCombo: srcCal.isCombo } : {}),
         ...(cleanComboGrades ? { comboGrades: cleanComboGrades } : {}),
+        ...(cleanTeacher1 ? { teacher1Name: cleanTeacher1 } : {}),
+        ...(cleanTeacher2 ? { teacher2Name: cleanTeacher2 } : {}),
         order: srcCal.order,
       });
     }
@@ -340,6 +358,8 @@ export async function createNewSchoolYear(params: {
         isScience: cal.isScience,
         ...(typeof cal.isCombo === 'boolean' ? { isCombo: cal.isCombo } : {}),
         ...(cal.comboGrades ? { comboGrades: cal.comboGrades } : {}),
+        ...(cal.teacher1Name ? { teacher1Name: cal.teacher1Name } : {}),
+        ...(cal.teacher2Name ? { teacher2Name: cal.teacher2Name } : {}),
         order: cal.order,
         schoolYear: targetYear,
         createdByUid: user.uid,
@@ -408,6 +428,8 @@ export async function createNewSchoolYear(params: {
     notes: string;
     dayTag: string;
     standardIds: string[];
+    johnsonStandardIds?: string[];
+    sancenStandardIds?: string[];
   }> = [];
   const copiedDaysByNewStdId = new Map<string, number>();
 
@@ -496,6 +518,22 @@ export async function createNewSchoolYear(params: {
           notes: item.notes.slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
           dayTag: item.dayTag.slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
           standardIds: item.standardIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
+          ...(Array.isArray(item.johnsonStandardIds)
+            ? {
+                johnsonStandardIds: item.johnsonStandardIds.slice(
+                  0,
+                  VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+                ),
+              }
+            : {}),
+          ...(Array.isArray(item.sancenStandardIds)
+            ? {
+                sancenStandardIds: item.sancenStandardIds.slice(
+                  0,
+                  VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+                ),
+              }
+            : {}),
           schoolYear: targetYear,
           updatedBy,
           updatedByUid: user.uid,
@@ -586,6 +624,22 @@ export async function copyCoursePacingFromPriorYear(params: {
           notes: item.notes.slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
           dayTag: item.dayTag.slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
           standardIds: item.standardIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
+          ...(Array.isArray(item.johnsonStandardIds)
+            ? {
+                johnsonStandardIds: item.johnsonStandardIds.slice(
+                  0,
+                  VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+                ),
+              }
+            : {}),
+          ...(Array.isArray(item.sancenStandardIds)
+            ? {
+                sancenStandardIds: item.sancenStandardIds.slice(
+                  0,
+                  VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+                ),
+              }
+            : {}),
           schoolYear: targetSchoolYear,
           updatedBy,
           updatedByUid: user.uid,
@@ -828,6 +882,20 @@ export async function importFullBackupPayload(
             .trim()
             .slice(0, VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX)
         : '';
+    const hasTeacher1 = typeof raw.teacher1Name === 'string';
+    const hasTeacher2 = typeof raw.teacher2Name === 'string';
+    const teacher1Name = hasTeacher1
+      ? (raw.teacher1Name as string)
+          .replace(/:/g, '')
+          .trim()
+          .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX)
+      : undefined;
+    const teacher2Name = hasTeacher2
+      ? (raw.teacher2Name as string)
+          .replace(/:/g, '')
+          .trim()
+          .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX)
+      : undefined;
     const order =
       typeof raw.order === 'number' && Number.isFinite(raw.order)
         ? Math.min(Math.max(0, Math.round(raw.order)), 1000)
@@ -846,6 +914,8 @@ export async function importFullBackupPayload(
         isScience,
         ...(typeof isCombo === 'boolean' ? { isCombo } : {}),
         ...(comboGrades ? { comboGrades } : {}),
+        ...(teacher1Name ? { teacher1Name } : {}),
+        ...(teacher2Name ? { teacher2Name } : {}),
         order,
         schoolYear: sy,
         createdByUid: user.uid,
@@ -862,6 +932,8 @@ export async function importFullBackupPayload(
           isScience,
           ...(typeof isCombo === 'boolean' ? { isCombo } : {}),
           ...(comboGrades || isCombo === false ? { comboGrades } : {}),
+          ...(teacher1Name !== undefined ? { teacher1Name } : {}),
+          ...(teacher2Name !== undefined ? { teacher2Name } : {}),
           order,
           ...(courseKey ? { courseKey } : {}),
           updatedBy,
@@ -1020,14 +1092,16 @@ export async function importFullBackupPayload(
     const dayTag = String(raw.dayTag || '')
       .trim()
       .slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
-    const standardIds = Array.isArray(raw.standardIds)
-      ? Array.from(
-          new Set(
-            raw.standardIds
-              .filter((sid): sid is string => typeof sid === 'string' && validIdRe.test(sid))
-          )
-        ).slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX)
-      : [];
+    const sanitizeStdIdList = (val: unknown) =>
+      Array.isArray(val)
+        ? Array.from(
+            new Set(val.filter((sid): sid is string => typeof sid === 'string' && validIdRe.test(sid)))
+          ).slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX)
+        : undefined;
+
+    const standardIds = sanitizeStdIdList(raw.standardIds) ?? [];
+    const johnsonStandardIds = sanitizeStdIdList(raw.johnsonStandardIds);
+    const sancenStandardIds = sanitizeStdIdList(raw.sancenStandardIds);
 
     if (!existingEntryIds.has(entryId)) {
       entryCreates.push({
@@ -1039,6 +1113,8 @@ export async function importFullBackupPayload(
           notes,
           dayTag,
           standardIds,
+          ...(johnsonStandardIds !== undefined ? { johnsonStandardIds } : {}),
+          ...(sancenStandardIds !== undefined ? { sancenStandardIds } : {}),
           schoolYear: sy,
           updatedBy,
           updatedByUid: user.uid,
@@ -1054,6 +1130,8 @@ export async function importFullBackupPayload(
           notes,
           dayTag,
           standardIds,
+          ...(johnsonStandardIds !== undefined ? { johnsonStandardIds } : {}),
+          ...(sancenStandardIds !== undefined ? { sancenStandardIds } : {}),
           updatedBy,
           updatedByUid: user.uid,
           updatedAt: serverTimestamp(),
@@ -1307,6 +1385,111 @@ export async function applyEntryToDateRange(
       }
       for (const d of dates) {
         simulated.set(d, cleanIds);
+      }
+      await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export type BatchEntryOperation =
+  | {
+      kind: 'set';
+      date: string;
+      topic: string;
+      notes: string;
+      dayTag: string;
+      standardIds: string[];
+      johnsonStandardIds?: string[];
+      sancenStandardIds?: string[];
+    }
+  | {
+      kind: 'delete';
+      date: string;
+    };
+
+export async function applyBatchEntryOperations(
+  user: User,
+  calendarId: string,
+  operations: BatchEntryOperation[],
+  schoolYear: string = SCHOOL_YEAR,
+  context?: CalendarEntryMutationContext
+): Promise<void> {
+  if (operations.length === 0) return;
+  const path = 'entries';
+  try {
+    const updatedBy = getStaffAttribution(user);
+    const dedupedByDate = new Map<string, BatchEntryOperation>();
+    for (const op of operations) {
+      dedupedByDate.set(op.date, op);
+    }
+    const finalOps = Array.from(dedupedByDate.values());
+
+    for (let i = 0; i < finalOps.length; i += 15) {
+      const chunk = finalOps.slice(i, i + 15);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const entryId = `${calendarId}__${op.date}`;
+        const entryRef = doc(db, 'entries', entryId);
+        if (op.kind === 'set') {
+          const cleanIds = Array.from(new Set(op.standardIds)).slice(
+            0,
+            VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+          );
+          const cleanJIds = Array.isArray(op.johnsonStandardIds)
+            ? Array.from(new Set(op.johnsonStandardIds)).slice(
+                0,
+                VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+              )
+            : undefined;
+          const cleanSIds = Array.isArray(op.sancenStandardIds)
+            ? Array.from(new Set(op.sancenStandardIds)).slice(
+                0,
+                VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+              )
+            : undefined;
+          batch.set(entryRef, {
+            calendarId,
+            date: op.date,
+            topic: op.topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+            notes: op.notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+            dayTag: op.dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
+            standardIds: cleanIds,
+            ...(cleanJIds !== undefined ? { johnsonStandardIds: cleanJIds } : {}),
+            ...(cleanSIds !== undefined ? { sancenStandardIds: cleanSIds } : {}),
+            schoolYear,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.delete(entryRef);
+        }
+      }
+      await batch.commit();
+    }
+
+    if (context) {
+      const simulated = new Map<string, string[]>();
+      const touched = new Set<string>();
+      for (const e of context.calendarEntries) {
+        if (e.calendarId !== calendarId) continue;
+        simulated.set(e.date, e.standardIds);
+      }
+      for (const op of finalOps) {
+        const prevIds = simulated.get(op.date) || [];
+        prevIds.forEach((id) => touched.add(id));
+        if (op.kind === 'delete') {
+          simulated.delete(op.date);
+        } else {
+          const cleanIds = Array.from(new Set(op.standardIds)).slice(
+            0,
+            VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+          );
+          cleanIds.forEach((id) => touched.add(id));
+          simulated.set(op.date, cleanIds);
+        }
       }
       await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
     }
@@ -1582,12 +1765,23 @@ export async function resetStandardPacingAndEntries(
           if (options.deleteSoloDayEntries && remainingIds.length === 0) {
             batch.delete(entryRef);
           } else {
-            batch.update(entryRef, {
+            const updatePayload: Record<string, unknown> = {
               standardIds: remainingIds,
               updatedBy,
               updatedByUid: user.uid,
               updatedAt: serverTimestamp(),
-            });
+            };
+            if (Array.isArray(entry.johnsonStandardIds)) {
+              updatePayload.johnsonStandardIds = entry.johnsonStandardIds.filter(
+                (id) => id !== standardId
+              );
+            }
+            if (Array.isArray(entry.sancenStandardIds)) {
+              updatePayload.sancenStandardIds = entry.sancenStandardIds.filter(
+                (id) => id !== standardId
+              );
+            }
+            batch.update(entryRef, updatePayload);
           }
         }
         await batch.commit();
@@ -1742,6 +1936,8 @@ export async function updateCalendarDetails(
     isScience: boolean;
     isCombo: boolean;
     comboGrades: string;
+    teacher1Name?: string;
+    teacher2Name?: string;
   }
 ): Promise<void> {
   const path = `calendars/${calendarId}`;
@@ -1754,13 +1950,74 @@ export async function updateCalendarDetails(
         .trim()
         .slice(0, VALIDATION_LIMITS.CALENDAR_COMBO_GRADES_MAX)
     : '';
+  const payload: Record<string, unknown> = {
+    name: cleanName,
+    category: data.category,
+    isScience: Boolean(data.isScience),
+    isCombo: Boolean(data.isCombo),
+    comboGrades: cleanComboGrades,
+    updatedBy: getStaffAttribution(user),
+    updatedAt: serverTimestamp(),
+  };
+  if (data.teacher1Name !== undefined) {
+    payload.teacher1Name = data.teacher1Name
+      .replace(/:/g, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX);
+  }
+  if (data.teacher2Name !== undefined) {
+    payload.teacher2Name = data.teacher2Name
+      .replace(/:/g, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX);
+  }
+  if (
+    typeof payload.teacher1Name === 'string' &&
+    typeof payload.teacher2Name === 'string' &&
+    payload.teacher1Name &&
+    payload.teacher2Name &&
+    payload.teacher1Name.toLowerCase() === payload.teacher2Name.toLowerCase()
+  ) {
+    throw new Error('Please enter two different teacher names.');
+  }
+  try {
+    await updateDoc(doc(db, 'calendars', calendarId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCalendarTeachers(
+  user: User,
+  calendarId: string,
+  data: {
+    teacher1Name: string;
+    teacher2Name: string;
+  }
+): Promise<void> {
+  const path = `calendars/${calendarId}`;
+  const clean1 = data.teacher1Name
+    .replace(/:/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX);
+  const clean2 = data.teacher2Name
+    .replace(/:/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX);
+  if (!clean1 || !clean2) {
+    throw new Error('Both teacher names must be entered.');
+  }
+  if (clean1.toLowerCase() === clean2.toLowerCase()) {
+    throw new Error('Please enter two different teacher names.');
+  }
   try {
     await updateDoc(doc(db, 'calendars', calendarId), {
-      name: cleanName,
-      category: data.category,
-      isScience: Boolean(data.isScience),
-      isCombo: Boolean(data.isCombo),
-      comboGrades: cleanComboGrades,
+      teacher1Name: clean1,
+      teacher2Name: clean2,
       updatedBy: getStaffAttribution(user),
       updatedAt: serverTimestamp(),
     });

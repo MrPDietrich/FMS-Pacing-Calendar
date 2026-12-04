@@ -168,6 +168,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'courseKey', 'name', 'category', 'isScience', 'isCombo', 'comboGrades',
+          'teacher1Name', 'teacher2Name',
           'order', 'schoolYear', 'createdByUid', 'updatedBy', 'updatedAt'
         ]) &&
         data.id is string && data.id == calendarId &&
@@ -177,6 +178,8 @@ service cloud.firestore {
         data.isScience is bool &&
         (!('isCombo' in data) || data.isCombo is bool) &&
         (!('comboGrades' in data) || (data.comboGrades is string && data.comboGrades.size() <= 16)) &&
+        (!('teacher1Name' in data) || (data.teacher1Name is string && data.teacher1Name.size() <= 60)) &&
+        (!('teacher2Name' in data) || (data.teacher2Name is string && data.teacher2Name.size() <= 60)) &&
         data.order is int && data.order >= 0 && data.order <= 1000 &&
         isValidSchoolYear(data.schoolYear) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
@@ -217,6 +220,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'calendarId', 'date', 'topic', 'notes', 'dayTag', 'standardIds',
+          'johnsonStandardIds', 'sancenStandardIds',
           'schoolYear', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         isValidId(data.calendarId) &&
@@ -227,6 +231,16 @@ service cloud.firestore {
         (!('dayTag' in data) || (data.dayTag is string && data.dayTag.size() <= 32)) &&
         data.standardIds is list && data.standardIds.size() <= 30 &&
         (data.standardIds.size() == 0 || (data.standardIds[0] is string && data.standardIds[0].size() <= 128)) &&
+        (!('johnsonStandardIds' in data) || (
+          data.johnsonStandardIds is list &&
+          data.johnsonStandardIds.size() <= 30 &&
+          (data.johnsonStandardIds.size() == 0 || (data.johnsonStandardIds[0] is string && data.johnsonStandardIds[0].size() <= 128))
+        )) &&
+        (!('sancenStandardIds' in data) || (
+          data.sancenStandardIds is list &&
+          data.sancenStandardIds.size() <= 30 &&
+          (data.sancenStandardIds.size() == 0 || (data.sancenStandardIds[0] is string && data.sancenStandardIds[0].size() <= 128))
+        )) &&
         isValidSchoolYear(data.schoolYear) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120 &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
@@ -285,15 +299,26 @@ service cloud.firestore {
         isValidCalendar(incoming(), calendarId) &&
         incoming().createdByUid == request.auth.uid &&
         ((incoming().schoolYear == '2026-2027' && isSeedCalendarId(calendarId)) || isAdmin());
-      allow update: if isAdmin() &&
-        isValidId(calendarId) &&
+      allow update: if isValidId(calendarId) &&
         isValidCalendar(incoming(), calendarId) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().schoolYear == existing().schoolYear &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'category', 'isScience', 'isCombo', 'comboGrades',
-          'order', 'courseKey', 'updatedBy', 'updatedAt'
-        ]);
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'isScience', 'isCombo', 'comboGrades',
+              'teacher1Name', 'teacher2Name',
+              'order', 'courseKey', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAuthorizedStaff() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'teacher1Name', 'teacher2Name', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if isAdmin() && isValidId(calendarId);
     }
 
@@ -339,7 +364,9 @@ service cloud.firestore {
         incoming().date == existing().date &&
         incoming().schoolYear == existing().schoolYear &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'topic', 'notes', 'dayTag', 'standardIds', 'updatedBy', 'updatedByUid', 'updatedAt'
+          'topic', 'notes', 'dayTag', 'standardIds',
+          'johnsonStandardIds', 'sancenStandardIds',
+          'updatedBy', 'updatedByUid', 'updatedAt'
         ]);
       allow delete: if isAuthorizedStaff() && isValidId(entryId);
     }
