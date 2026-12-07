@@ -54,8 +54,17 @@ export function HeaderBar({
         setSwitcherOpen(false);
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setSwitcherOpen(false);
+      }
+    }
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   const filteredCalendars = calendars.filter((c) => {
@@ -83,7 +92,7 @@ export function HeaderBar({
     <header className="no-print sticky top-0 z-30 bg-white border-b border-slate-200">
       <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
         {/* Left: Brand Title + Year Selector + Course Switcher */}
-        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => onSelectTab('home')}
@@ -105,13 +114,13 @@ export function HeaderBar({
             ))}
           </select>
 
-          <div className="relative" ref={dropdownRef}>
+          <div className="relative min-w-0" ref={dropdownRef}>
             <button
               type="button"
               onClick={() => setSwitcherOpen((prev) => !prev)}
               aria-expanded={switcherOpen}
               aria-haspopup="listbox"
-              className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-slate-900 bg-slate-100 hover:bg-slate-200/75 border border-slate-200 rounded-lg transition-colors cursor-pointer max-w-[220px] sm:max-w-[320px]"
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-slate-900 bg-slate-100 hover:bg-slate-200/75 border border-slate-200 rounded-lg transition-colors cursor-pointer max-w-full sm:max-w-[380px]"
             >
               <span className="truncate">
                 {selectedCalendar ? selectedCalendar.name : 'Select a Course...'}
@@ -212,69 +221,6 @@ export function HeaderBar({
           </div>
         </div>
 
-        {/* Center: View Tabs */}
-        <nav className="hidden xl:flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
-          <button
-            type="button"
-            onClick={() => onSelectTab('home')}
-            className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'home'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Departments
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSelectTab('teacher')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'teacher'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Teacher View</span>
-          </button>
-
-          {courseTabs.map((tab) => {
-            const active = activeTab === tab.id;
-            const disabled = !selectedCalendar;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                disabled={disabled}
-                title={disabled ? 'Select a course first' : tab.label}
-                onClick={() => onSelectTab(tab.id)}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  disabled
-                    ? 'text-slate-400 cursor-not-allowed'
-                    : active
-                    ? 'bg-white text-slate-900 shadow-xs cursor-pointer'
-                    : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => onSelectTab('compare')}
-            className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'compare'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Compare Years
-          </button>
-        </nav>
-
         {/* Right: Settings + Staff Profile / Sign Out */}
         <div className="flex items-center gap-2 shrink-0">
           <button
@@ -293,8 +239,8 @@ export function HeaderBar({
 
           <div className="h-5 w-px bg-slate-200 hidden sm:block" />
 
-          <div className="hidden lg:flex items-center gap-2 text-right">
-            <span className="text-xs font-medium text-slate-700 max-w-[140px] truncate">
+          <div className="hidden md:flex items-center gap-2 text-right">
+            <span className="text-xs font-medium text-slate-700 max-w-[180px] truncate">
               {user.displayName || user.email}
             </span>
           </div>
@@ -311,63 +257,69 @@ export function HeaderBar({
         </div>
       </div>
 
-      {/* Tablet/Mobile secondary tab strip */}
-      <div className="xl:hidden border-t border-slate-100 px-4 py-1.5 flex items-center gap-1 overflow-x-auto bg-slate-50/70">
-        <button
-          type="button"
-          onClick={() => onSelectTab('home')}
-          className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeTab === 'home'
-              ? 'bg-white text-slate-900 border border-slate-200'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
+      {/* Persistent Secondary Navigation Bar */}
+      <div className="border-t border-slate-100 bg-slate-50/80">
+        <nav
+          aria-label="Primary navigation"
+          className="max-w-[1600px] mx-auto px-4 sm:px-6 py-1.5 flex items-center gap-1 overflow-x-auto"
         >
-          Departments
-        </button>
-        <button
-          type="button"
-          onClick={() => onSelectTab('teacher')}
-          className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeTab === 'teacher'
-              ? 'bg-white text-slate-900 border border-slate-200'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Users className="w-3.5 h-3.5" />
-          <span>Teacher View</span>
-        </button>
-        {courseTabs.map((tab) => {
-          const active = activeTab === tab.id;
-          const disabled = !selectedCalendar;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              disabled={disabled}
-              onClick={() => onSelectTab(tab.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                disabled
-                  ? 'text-slate-400 cursor-not-allowed'
-                  : active
-                  ? 'bg-white text-slate-900 border border-slate-200 cursor-pointer'
-                  : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => onSelectTab('compare')}
-          className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeTab === 'compare'
-              ? 'bg-white text-slate-900 border border-slate-200'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          Compare Years
-        </button>
+          <button
+            type="button"
+            onClick={() => onSelectTab('home')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'home'
+                ? 'bg-white text-slate-900 border border-slate-200 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 border border-transparent'
+            }`}
+          >
+            Departments
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTab('teacher')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'teacher'
+                ? 'bg-white text-slate-900 border border-slate-200 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 border border-transparent'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Teacher View</span>
+          </button>
+          {courseTabs.map((tab) => {
+            const active = activeTab === tab.id;
+            const disabled = !selectedCalendar;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                disabled={disabled}
+                title={disabled ? 'Select a course first' : tab.label}
+                onClick={() => onSelectTab(tab.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 border ${
+                  disabled
+                    ? 'text-slate-400 border-transparent cursor-not-allowed'
+                    : active
+                    ? 'bg-white text-slate-900 border-slate-200 shadow-xs cursor-pointer'
+                    : 'text-slate-600 border-transparent hover:text-slate-900 hover:bg-white/60 cursor-pointer'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => onSelectTab('compare')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'compare'
+                ? 'bg-white text-slate-900 border border-slate-200 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 border border-transparent'
+            }`}
+          >
+            Compare Years
+          </button>
+        </nav>
       </div>
     </header>
   );
