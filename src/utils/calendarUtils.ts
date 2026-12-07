@@ -1167,6 +1167,248 @@ export function detectScheduledStandardDayChanges(
   return changes;
 }
 
+export function normalizeStandardCode(code: string): string {
+  const trimmed = code.trim();
+  if (!trimmed) return '';
+  if (/^WL\./i.test(trimmed)) return trimmed;
+
+  // Normalize trailing dotted single-letter substandard (e.g. L.7.4.A -> L.7.4.a)
+  let normalized = trimmed.replace(
+    /(\d)\.([A-Z])$/,
+    (_m, digit: string, ch: string) => `${digit}.${ch.toLowerCase()}`
+  );
+
+  // Normalize trailing attached single-letter substandard in dotted/coded standards
+  // (e.g. 7.EE.B.4A -> 7.EE.B.4a, L.5.4A -> L.5.4a, MU:Pr4.2.E.5A -> MU:Pr4.2.E.5a)
+  if (/[.:-]/.test(normalized)) {
+    normalized = normalized.replace(
+      /(\d)([A-Z])$/,
+      (_m, digit: string, ch: string) => `${digit}${ch.toLowerCase()}`
+    );
+    normalized = normalized.replace(
+      /(\d)\(([A-Z])\)$/,
+      (_m, digit: string, ch: string) => `${digit}(${ch.toLowerCase()})`
+    );
+  }
+
+  return normalized;
+}
+
+const STANDARD_GRADE_PRESETS = [
+  '6',
+  '7',
+  '8',
+  '6-8',
+  '7-8',
+  '5',
+  '4',
+  '3',
+  '2',
+  '1',
+  'K',
+  '6-7',
+  'K-5',
+];
+
+export function formatStandardGradeLabel(grade: string): string {
+  const clean = grade.trim();
+  if (!clean) return 'Grade 6–8';
+  return clean.includes('-') ? `Grades ${clean.replace(/-/g, '–')}` : `Grade ${clean}`;
+}
+
+export function getStandardGradeOptions(
+  existingGrades: string[],
+  currentGrade?: string
+): { value: string; label: string }[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  const add = (g: string | undefined) => {
+    const clean = (g || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    ordered.push(clean);
+  };
+
+  for (const g of STANDARD_GRADE_PRESETS) add(g);
+  for (const g of [...existingGrades].sort()) add(g);
+  add(currentGrade);
+
+  return ordered.map((value) => ({
+    value,
+    label: formatStandardGradeLabel(value),
+  }));
+}
+
+export function getStandardDomainOptions(
+  calendar: Pick<CalendarDoc, 'name' | 'category' | 'isScience'> | undefined,
+  existingDomains: string[],
+  currentDomain?: string
+): string[] {
+  const text = `${calendar?.name || ''} ${calendar?.category || ''}`.toLowerCase();
+  const isSdc = calendar?.category === 'SDC' || /\bsdc\b/.test(text);
+  const curated: string[] = [];
+
+  const isEla = /\bela\b|language arts|english|reading|writing/.test(text);
+  const isMath = /\bmath\b|mathematics|algebra|geometry/.test(text);
+  const isScience = Boolean(calendar?.isScience) || /\bscience\b/.test(text);
+  const isSocialStudies = /social studies|history|civics|geography/.test(text);
+  const isPe = /\bpe\b|physical education/.test(text);
+  const isArt = /\bart\b|visual art/.test(text);
+  const isMusic = /\bband\b|\bmusic\b|\bchoir\b|\borchestra\b/.test(text);
+  const isCte = /\bcte\b|career|digital media|technology/.test(text);
+  const isSpanish = /spanish|world language|french/.test(text);
+
+  if (isSdc && (isEla || isSocialStudies)) {
+    curated.push(
+      'ELA · Reading Literature',
+      'ELA · Reading Informational Text',
+      'ELA · Writing',
+      'ELA · Speaking & Listening',
+      'ELA · Language',
+      'Foundational Reading',
+      'Social Studies · Early Civilizations',
+      'Social Studies · Ancient Greece',
+      'Social Studies · Ancient Rome',
+      'Social Studies · Medieval World History',
+      'Social Studies · Medieval Europe',
+      'Social Studies · The Renaissance',
+      'Social Studies · Age of Exploration',
+      'Social Studies · U.S. Constitution',
+      'Social Studies · Early Republic',
+      'Social Studies · Westward Expansion',
+      'Social Studies · Civil War & Reconstruction',
+      'Social Studies · World History & Geography',
+      'Social Studies · U.S. History & Geography',
+      'Social Studies · Historical & Social Sciences Analysis'
+    );
+  } else if (isSdc && (isMath || isScience)) {
+    curated.push(
+      'Math · Ratios & Proportional Relationships',
+      'Math · The Number System',
+      'Math · Expressions & Equations',
+      'Math · Functions',
+      'Math · Geometry',
+      'Math · Statistics & Probability',
+      'Number & Operations in Base Ten',
+      'Number & Operations—Fractions',
+      'Science · Physical Science',
+      'Science · Life Science',
+      'Science · Earth & Space Science',
+      'Science · Engineering Design'
+    );
+  } else {
+    if (isEla) {
+      curated.push(
+        'Reading Literature',
+        'Reading Informational Text',
+        'Writing',
+        'Speaking & Listening',
+        'Language',
+        'Foundational Reading'
+      );
+    }
+    if (isMath) {
+      curated.push(
+        'Ratios & Proportional Relationships',
+        'The Number System',
+        'Expressions & Equations',
+        'Functions',
+        'Geometry',
+        'Statistics & Probability',
+        'Number & Operations—Fractions',
+        'Number & Operations in Base Ten',
+        'Operations & Algebraic Thinking',
+        'Measurement & Data'
+      );
+    }
+    if (isScience) {
+      curated.push(
+        'Physical Science',
+        'Life Science',
+        'Earth & Space Science',
+        'Engineering Design',
+        'Earth Systems'
+      );
+    }
+    if (isSocialStudies) {
+      curated.push(
+        'Early Civilizations',
+        'Ancient Greece',
+        'Ancient Rome',
+        'Geographic Foundations',
+        'Medieval World History',
+        'Medieval Europe',
+        'The Renaissance',
+        'Age of Exploration',
+        'U.S. Constitution',
+        'Early Republic',
+        'Westward Expansion',
+        'Civil War & Reconstruction',
+        'Enlightenment Foundations',
+        'World History & Geography',
+        'U.S. History & Geography',
+        'Historical & Social Sciences Analysis'
+      );
+    }
+    if (isPe) {
+      curated.push(
+        'Motor Skills & Movement',
+        'Movement Concepts',
+        'Physical Fitness',
+        'Fitness Concepts',
+        'Social Interaction'
+      );
+    }
+    if (isArt) {
+      curated.push('Creating', 'Presenting', 'Responding', 'Connecting');
+    }
+    if (isMusic) {
+      curated.push('Creating', 'Performing', 'Responding', 'Connecting', 'Music Literacy');
+    }
+    if (isCte) {
+      curated.push(
+        'Arts, Media & Entertainment',
+        'Foundation Standards',
+        'Digital Citizenship',
+        'Career Readiness',
+        'Technology Foundations'
+      );
+    }
+    if (isSpanish) {
+      curated.push(
+        'Communication (Interpretive)',
+        'Communication (Interpersonal)',
+        'Communication (Presentational)',
+        'Cultures',
+        'Connections',
+        'Comparisons',
+        'Communities',
+        'Structures',
+        'Language Foundations'
+      );
+    }
+  }
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const add = (domain: string | undefined) => {
+    const clean = (domain || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(clean);
+  };
+
+  for (const d of curated) add(d);
+  for (const d of [...existingDomains].sort()) add(d);
+  add(currentDomain);
+  add('General');
+
+  return result;
+}
+
 export interface ParsedStandardImportRow {
   code: string;
   description: string;
@@ -1278,7 +1520,7 @@ export function parseStandardsImport(rawText: string): {
       const rows: ParsedStandardImportRow[] = [];
       for (const item of list) {
         if (!item || typeof item !== 'object') continue;
-        const code = String(item.code || '').trim();
+        const code = normalizeStandardCode(String(item.code || ''));
         const description = String(item.description || '').trim();
         if (!code || !description) continue;
         const plannedDays = normalizePlannedDays(item.plannedDays);
@@ -1344,7 +1586,7 @@ export function parseStandardsImport(rawText: string): {
 
   const rows: ParsedStandardImportRow[] = [];
   for (const r of dataRows) {
-    const code = (r[colIdx.code] || '').trim();
+    const code = normalizeStandardCode(r[colIdx.code] || '');
     const description = (r[colIdx.description] || '').trim();
     if (!code || !description) continue;
     const plannedDays =

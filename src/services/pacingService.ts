@@ -46,6 +46,7 @@ import {
   getSchoolYearDateBounds,
   hasLockableAssessmentTag,
   isEntryDateLocked,
+  normalizeStandardCode,
   normalizeTeacherKey,
   parsePeTeacherTopics,
   resolvePeSharedTeachers,
@@ -288,7 +289,14 @@ export async function fetchYearBundle(schoolYear: string): Promise<YearBundle> {
       .sort((a, b) => a.order - b.order);
 
     const standards = stdSnap.docs
-      .map((d) => ({ ...(d.data() as Omit<StandardDoc, 'id'>), id: d.id }))
+      .map((d) => {
+        const raw = d.data() as Omit<StandardDoc, 'id'>;
+        return {
+          ...raw,
+          code: normalizeStandardCode(raw.code || ''),
+          id: d.id,
+        };
+      })
       .sort((a, b) => a.code.localeCompare(b.code));
 
     const entries = entrySnap.docs.map((d) => ({
@@ -642,7 +650,10 @@ export async function createNewSchoolYear(params: {
       batch.set(doc(db, 'standards', item.newId), {
         calendarId: item.calendarId,
         sourceStandardId: item.sourceStandardId,
-        code: item.std.code.slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
+        code: normalizeStandardCode(item.std.code).slice(
+          0,
+          VALIDATION_LIMITS.STANDARD_CODE_MAX
+        ),
         description: item.std.description.slice(0, VALIDATION_LIMITS.STANDARD_DESC_MAX),
         gradeLevel: item.std.gradeLevel.slice(0, VALIDATION_LIMITS.STANDARD_GRADE_MAX),
         domain: item.std.domain.slice(0, VALIDATION_LIMITS.STANDARD_DOMAIN_MAX),
@@ -1607,7 +1618,10 @@ export async function importFullBackupPayload(
     if (!validIdRe.test(id) || !validIdRe.test(calendarId) || !validYearRe.test(sy)) continue;
     if (!existingCalIds.has(calendarId)) continue;
 
-    const code = String(raw.code || '').trim().slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX);
+    const code = normalizeStandardCode(String(raw.code || '')).slice(
+      0,
+      VALIDATION_LIMITS.STANDARD_CODE_MAX
+    );
     const description = String(raw.description || '')
       .trim()
       .slice(0, VALIDATION_LIMITS.STANDARD_DESC_MAX);
@@ -2896,7 +2910,7 @@ export async function createStandard(
       .slice(0, VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX);
     await setDoc(doc(db, 'standards', standardId), {
       calendarId,
-      code: data.code.trim().slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
+      code: normalizeStandardCode(data.code).slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
       description: data.description.trim().slice(0, VALIDATION_LIMITS.STANDARD_DESC_MAX),
       gradeLevel: data.gradeLevel.trim().slice(0, VALIDATION_LIMITS.STANDARD_GRADE_MAX) || '6-8',
       domain: data.domain.trim().slice(0, VALIDATION_LIMITS.STANDARD_DOMAIN_MAX) || 'General',
@@ -2935,7 +2949,7 @@ export async function updateStandard(
       .trim()
       .slice(0, VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX);
     await updateDoc(doc(db, 'standards', standardId), {
-      code: data.code.trim().slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
+      code: normalizeStandardCode(data.code).slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
       description: data.description.trim().slice(0, VALIDATION_LIMITS.STANDARD_DESC_MAX),
       gradeLevel: data.gradeLevel.trim().slice(0, VALIDATION_LIMITS.STANDARD_GRADE_MAX) || '6-8',
       domain: data.domain.trim().slice(0, VALIDATION_LIMITS.STANDARD_DOMAIN_MAX) || 'General',
@@ -3279,7 +3293,7 @@ export async function bulkImportStandards(
         );
         batch.set(doc(db, 'standards', stdId), {
           calendarId,
-          code: row.code.slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
+          code: normalizeStandardCode(row.code).slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
           description: row.description.slice(0, VALIDATION_LIMITS.STANDARD_DESC_MAX),
           gradeLevel: row.gradeLevel.slice(0, VALIDATION_LIMITS.STANDARD_GRADE_MAX),
           domain: row.domain.slice(0, VALIDATION_LIMITS.STANDARD_DOMAIN_MAX),
@@ -3643,7 +3657,7 @@ export async function consolidateLegacyPeComboCourses(
       id: newStdId,
       payload: {
         calendarId: targetCalId,
-        code: std.code.trim().slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
+        code: normalizeStandardCode(std.code).slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
         description: std.description.trim().slice(0, VALIDATION_LIMITS.STANDARD_DESC_MAX),
         gradeLevel: std.gradeLevel.trim().slice(0, VALIDATION_LIMITS.STANDARD_GRADE_MAX) || '7-8',
         domain: std.domain.trim().slice(0, VALIDATION_LIMITS.STANDARD_DOMAIN_MAX) || 'General',

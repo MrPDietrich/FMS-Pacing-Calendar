@@ -6,7 +6,11 @@ import {
   type StandardDoc,
   type StandardType,
 } from '../types/pacing';
-import { getCourseKey, type ParsedStandardImportRow } from '../utils/calendarUtils';
+import {
+  getCourseKey,
+  normalizeStandardCode,
+  type ParsedStandardImportRow,
+} from '../utils/calendarUtils';
 import { CourseComboBadge } from './CourseComboBadge';
 
 interface PullCourseStandardsModalProps {
@@ -268,7 +272,7 @@ export function PullCourseStandardsModal({
       seenInImport.add(codeKey);
 
       rows.push({
-        code: s.code,
+        code: normalizeStandardCode(s.code),
         description: s.description,
         gradeLevel: s.gradeLevel,
         domain: s.domain,

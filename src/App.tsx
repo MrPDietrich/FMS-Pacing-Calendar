@@ -125,6 +125,7 @@ import {
   getCourseKey,
   getDefaultMonthKey,
   getTodayIso,
+  normalizeStandardCode,
 } from './utils/calendarUtils';
 
 function PacingWorkspace() {
@@ -484,7 +485,14 @@ function PacingWorkspace() {
       stdQuery,
       (snap) => {
         const list = snap.docs
-          .map((d) => ({ ...(d.data() as Omit<StandardDoc, 'id'>), id: d.id }))
+          .map((d) => {
+            const raw = d.data() as Omit<StandardDoc, 'id'>;
+            return {
+              ...raw,
+              code: normalizeStandardCode(raw.code || ''),
+              id: d.id,
+            };
+          })
           .sort((a, b) => a.code.localeCompare(b.code));
         setStandards(list);
       },

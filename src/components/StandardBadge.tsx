@@ -1,4 +1,5 @@
 import type { StandardType } from '../types/pacing';
+import { normalizeStandardCode } from '../utils/calendarUtils';
 
 export function getStandardBadgeClasses(type: StandardType): string {
   switch (type) {
@@ -42,7 +43,7 @@ export function StandardCodePill({ code, type, title }: StandardCodePillProps) {
         type
       )}`}
     >
-      {code}
+      {normalizeStandardCode(code)}
     </span>
   );
 }

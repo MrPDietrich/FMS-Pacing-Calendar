@@ -27,9 +27,12 @@ import {
 } from '../types/pacing';
 import {
   getEffectiveComboInfo,
+  getStandardDomainOptions,
+  getStandardGradeOptions,
   getStandardVerificationInfo,
   isCourseUsingTeacherSubCalendars,
   matchesNgssFilter,
+  normalizeStandardCode,
   type ParsedStandardImportRow,
 } from '../utils/calendarUtils';
 import { BulkImportModal, type BulkImportMode } from './BulkImportModal';
@@ -229,6 +232,24 @@ export function StandardsTriageView({
     [courseStandards]
   );
 
+  const gradeOptions = useMemo(() => {
+    const allGrades = Array.from(
+      new Set(allCalendarStandards.map((s) => s.gradeLevel).filter(Boolean))
+    );
+    return getStandardGradeOptions(allGrades, editingStd?.gradeLevel || formGrade);
+  }, [allCalendarStandards, editingStd, formGrade]);
+
+  const domainOptions = useMemo(() => {
+    const allDomains = Array.from(
+      new Set(allCalendarStandards.map((s) => s.domain).filter(Boolean))
+    );
+    return getStandardDomainOptions(
+      calendar,
+      allDomains,
+      editingStd?.domain || formDomain
+    );
+  }, [calendar, allCalendarStandards, editingStd, formDomain]);
+
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return courseStandards.filter((s) => {
@@ -258,11 +279,15 @@ export function StandardsTriageView({
       calendar?.comboGrades?.trim() ||
       calendar?.name.match(/\b(6|7|8)\b/)?.[1] ||
       '6-8';
+    const defaultDomain =
+      domainFilter !== 'all'
+        ? domainFilter
+        : domainOptions[0] || 'General';
     setEditingStd(null);
     setFormCode('');
     setFormDesc('');
     setFormGrade(inferredGrade);
-    setFormDomain('');
+    setFormDomain(defaultDomain);
     setFormType('essential');
     setFormNgss(calendar?.isScience ? 'integrated' : 'none');
     setEditorOpen(true);
@@ -270,10 +295,10 @@ export function StandardsTriageView({
 
   const openEditModal = (std: StandardDoc) => {
     setEditingStd(std);
-    setFormCode(std.code);
+    setFormCode(normalizeStandardCode(std.code));
     setFormDesc(std.description);
-    setFormGrade(std.gradeLevel);
-    setFormDomain(std.domain);
+    setFormGrade(std.gradeLevel || '6-8');
+    setFormDomain(std.domain || 'General');
     setFormType(std.type);
     setFormNgss(std.ngssModel);
     setEditorOpen(true);
@@ -281,13 +306,14 @@ export function StandardsTriageView({
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!calendar || !formCode.trim() || !formDesc.trim()) return;
+    const normalizedCode = normalizeStandardCode(formCode);
+    if (!calendar || !normalizedCode || !formDesc.trim()) return;
     setFormSaving(true);
     try {
       const payload = {
-        code: formCode,
+        code: normalizedCode,
         description: formDesc,
-        gradeLevel: formGrade,
+        gradeLevel: formGrade || '6-8',
         domain: formDomain || 'General',
         type: formType,
         ngssModel: formNgss,
@@ -726,7 +752,8 @@ export function StandardsTriageView({
                     maxLength={VALIDATION_LIMITS.STANDARD_CODE_MAX}
                     value={formCode}
                     onChange={(e) => setFormCode(e.target.value)}
-                    placeholder="e.g., 7.NS.A.1"
+                    onBlur={() => setFormCode((prev) => normalizeStandardCode(prev))}
+                    placeholder="e.g., 7.NS.A.1 or L.7.4.a"
                     className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
                   />
                 </div>
@@ -734,14 +761,18 @@ export function StandardsTriageView({
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Grade Level
                   </label>
-                  <input
+                  <select
                     required
-                    maxLength={VALIDATION_LIMITS.STANDARD_GRADE_MAX}
                     value={formGrade}
                     onChange={(e) => setFormGrade(e.target.value)}
-                    placeholder="e.g., 6, 7, 8"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
-                  />
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                  >
+                    {gradeOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -750,14 +781,18 @@ export function StandardsTriageView({
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Domain / Strand
                   </label>
-                  <input
+                  <select
                     required
-                    maxLength={VALIDATION_LIMITS.STANDARD_DOMAIN_MAX}
                     value={formDomain}
                     onChange={(e) => setFormDomain(e.target.value)}
-                    placeholder="e.g., The Number System"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
-                  />
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                  >
+                    {domainOptions.map((dom) => (
+                      <option key={dom} value={dom}>
+                        {dom}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
