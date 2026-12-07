@@ -3,23 +3,32 @@ import type { User } from 'firebase/auth';
 import { clearCachedSheetsAccessToken, requestSheetsAccessToken } from '../lib/firebase';
 import type {
   CalendarDoc,
+  CourseTeacherDoc,
   EntryDoc,
+  LabEquipmentDoc,
   NgssFilter,
   NonStudentDay,
   SchoolYearConfigDoc,
   StandardDoc,
+  TeacherEntryDoc,
 } from '../types/pacing';
 import {
   buildMonthGrid,
   buildSchoolYearMonths,
-  computeStandardPacingVariance,
+  entryHasAnyContent,
   formatShortDate,
   getQuarterForDate,
+  getStandardVerificationInfo,
+  hasLabDayTag,
+  isCourseUsingTeacherSubCalendars,
   isPeSharedTeachersCourse,
+  LAB_ROOM_SHORT_LABELS,
   matchesNgssFilter,
   parsePeTeacherTopics,
+  resolveEntryLabRoom,
   resolvePeSharedTeachers,
   resolvePeTeacherStandardIds,
+  teacherEntryToEntryDoc,
   type SchoolMonth,
 } from './calendarUtils';
 import { parseDayTags } from '../components/DayTagBadge';
@@ -36,12 +45,14 @@ function getExportTagPriority(singleTag: string): number {
   if (normalized === 'CA' || normalized.startsWith('BM')) return 1;
   if (normalized.startsWith('PM')) return 2;
   if (normalized === 'CFA') return 3;
-  if (normalized === 'RETEACH') return 4;
-  if (normalized === 'REVIEW') return 5;
-  if (normalized === 'ACTIVITY') return 6;
-  if (normalized === 'FLEX DAY') return 7;
-  if (normalized === 'REGULAR DAY') return 8;
-  return 9;
+  if (normalized === 'ASSESSMENT' || normalized === 'ASSESSMENTS') return 4;
+  if (normalized === 'LAB') return 5;
+  if (normalized === 'RETEACH') return 6;
+  if (normalized === 'REVIEW') return 7;
+  if (normalized === 'ACTIVITY') return 8;
+  if (normalized === 'FLEX DAY') return 9;
+  if (normalized === 'REGULAR DAY') return 10;
+  return 11;
 }
 
 function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | null {
@@ -58,8 +69,12 @@ function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | n
   if (normalized === 'REGULAR DAY') return { r: 241, g: 245, b: 249, argb: 'FFF1F5F9' };
   if (normalized === 'FLEX DAY') return { r: 204, g: 251, b: 241, argb: 'FFCCFBF1' };
   if (normalized === 'ACTIVITY') return { r: 207, g: 250, b: 254, argb: 'FFCFFAFE' };
+  if (normalized === 'LAB') return { r: 255, g: 237, b: 213, argb: 'FFFFEDD5' };
   if (normalized === 'RETEACH') return { r: 254, g: 243, b: 199, argb: 'FFFEF3C7' };
   if (normalized === 'REVIEW') return { r: 220, g: 252, b: 231, argb: 'FFDCFCE7' };
+  if (normalized === 'ASSESSMENT' || normalized === 'ASSESSMENTS') {
+    return { r: 224, g: 231, b: 255, argb: 'FFE0E7FF' };
+  }
   if (normalized === 'CFA') return { r: 243, g: 232, b: 255, argb: 'FFF3E8FF' };
   if (normalized.startsWith('PM')) return { r: 254, g: 202, b: 202, argb: 'FFFECACA' };
   if (normalized.startsWith('BM') || normalized === 'CA') {
@@ -71,10 +86,12 @@ function getTagExportColor(dayTag?: string, nonStudent?: NonStudentDay): Rgb | n
 function buildCellText(
   dayNumber: number,
   entry: EntryDoc | undefined,
+  teacherDayEntries: Array<{ teacher: CourseTeacherDoc; entry: TeacherEntryDoc }>,
   nonStudent: NonStudentDay | undefined,
   standardMap: Map<string, StandardDoc>,
   calendar: CalendarDoc,
-  ngssFilter: NgssFilter
+  ngssFilter: NgssFilter,
+  labEquipmentMap: Map<string, LabEquipmentDoc>
 ): string {
   const lines: string[] = [];
   const headerParts: string[] = [String(dayNumber)];
@@ -87,8 +104,13 @@ function buildCellText(
         : 'NO SCHOOL';
     headerParts.push(`[${typeLabel}]`);
   }
-  if (entry?.dayTag) {
-    headerParts.push(`[${entry.dayTag}]`);
+  const primaryTags: string[] = [];
+  if (entry?.dayTag) primaryTags.push(entry.dayTag);
+  for (const item of teacherDayEntries) {
+    if (item.entry.dayTag) primaryTags.push(`${item.teacher.shortLabel}: ${item.entry.dayTag}`);
+  }
+  if (primaryTags.length > 0) {
+    headerParts.push(`[${primaryTags.join(' | ')}]`);
   }
   lines.push(headerParts.join('  '));
 
@@ -137,7 +159,7 @@ function buildCellText(
     }
   } else {
     if (entry?.topic) {
-      lines.push(entry.topic);
+      lines.push(teacherDayEntries.length > 0 ? `Shared: ${entry.topic}` : entry.topic);
     }
     const taggedCodes = resolveCodes(entry?.standardIds || []);
     if (taggedCodes.length > 0) {
@@ -145,8 +167,55 @@ function buildCellText(
     }
   }
 
-  if (entry?.notes) {
-    lines.push(entry.notes.slice(0, 140));
+  for (const { teacher, entry: tEntry } of teacherDayEntries) {
+    const tCodes = resolveCodes(tEntry.standardIds || []);
+    const label = tEntry.topic?.trim()
+      ? `${teacher.shortLabel}: ${tEntry.topic.trim()}`
+      : teacher.shortLabel;
+    lines.push(tCodes.length > 0 ? `${label} (${tCodes.join(', ')})` : label);
+    if (calendar.isScience && hasLabDayTag(tEntry.dayTag)) {
+      const eqNames = (tEntry.labEquipmentIds || [])
+        .map((id) => labEquipmentMap.get(id)?.name)
+        .filter((n): n is string => Boolean(n));
+      if (eqNames.length > 0) {
+        const room = resolveEntryLabRoom(tEntry, calendar);
+        lines.push(`${teacher.shortLabel} ${LAB_ROOM_SHORT_LABELS[room]}: ${eqNames.join(', ')}`);
+      }
+    }
+    if (tEntry.links && tEntry.links.length > 0) {
+      lines.push(
+        `${teacher.shortLabel} Links: ${tEntry.links
+          .map((l) => `${l.label}: ${l.url}`)
+          .join(' | ')}`
+      );
+    }
+    if (tEntry.notes?.trim()) {
+      lines.push(`${teacher.shortLabel} Notes: ${tEntry.notes.trim().slice(0, 140)}`);
+    }
+  }
+
+  if (entry && calendar.isScience && hasLabDayTag(entry.dayTag)) {
+    const eqNames = (entry.labEquipmentIds || [])
+      .map((id) => labEquipmentMap.get(id)?.name)
+      .filter((n): n is string => Boolean(n));
+    if (eqNames.length > 0) {
+      const room = resolveEntryLabRoom(entry, calendar);
+      lines.push(`${LAB_ROOM_SHORT_LABELS[room]}: ${eqNames.join(', ')}`);
+    }
+  }
+
+  if (entry?.links && entry.links.length > 0) {
+    lines.push(
+      `Links: ${entry.links.map((l) => `${l.label}: ${l.url}`).join(' | ')}`
+    );
+  }
+
+  if (entry?.notes?.trim()) {
+    lines.push(
+      teacherDayEntries.length > 0
+        ? `Shared Notes: ${entry.notes.trim().slice(0, 140)}`
+        : entry.notes.trim().slice(0, 140)
+    );
   }
 
   return lines.join('\n');
@@ -157,6 +226,10 @@ interface ExportContext {
   yearConfig: SchoolYearConfigDoc;
   entries: EntryDoc[];
   standards: StandardDoc[];
+  labEquipment?: LabEquipmentDoc[];
+  courseTeachers?: CourseTeacherDoc[];
+  teacherEntries?: TeacherEntryDoc[];
+  viewTeacherId?: string | null;
   ngssFilter: NgssFilter;
   showWeekends: boolean;
   scope: 'month' | 'year';
@@ -164,12 +237,56 @@ interface ExportContext {
 }
 
 function prepareExportMaps(ctx: ExportContext) {
+  const calTeachers = [...(ctx.courseTeachers || [])]
+    .filter((t) => t.calendarId === ctx.calendar.id)
+    .sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName));
+  const useSubCalendars = isCourseUsingTeacherSubCalendars(ctx.calendar, calTeachers);
+  const isSharedOnlyScope = Boolean(useSubCalendars && ctx.viewTeacherId === '__shared__');
+  const activeTeacher =
+    useSubCalendars && ctx.viewTeacherId && !isSharedOnlyScope
+      ? calTeachers.find((t) => t.id === ctx.viewTeacherId) || null
+      : null;
+
   const entryMap = new Map<string, EntryDoc>();
   for (const e of ctx.entries) {
     if (e.calendarId === ctx.calendar.id) {
       entryMap.set(e.date, e);
     }
   }
+
+  const teacherEntriesByDate = new Map<
+    string,
+    Array<{ teacher: CourseTeacherDoc; entry: TeacherEntryDoc }>
+  >();
+  if (useSubCalendars && calTeachers.length > 0 && !isSharedOnlyScope) {
+    const tMap = new Map(calTeachers.map((t) => [t.id, t]));
+    for (const te of ctx.teacherEntries || []) {
+      if (te.calendarId !== ctx.calendar.id) continue;
+      if (activeTeacher && te.teacherId !== activeTeacher.id) continue;
+      const teacher = tMap.get(te.teacherId);
+      if (!teacher || !entryHasAnyContent(te)) continue;
+      if (activeTeacher) {
+        // When exporting a single teacher sub-calendar, merge cleanly into entryMap unless shared also exists
+        const existingShared = entryMap.get(te.date);
+        if (!existingShared || !entryHasAnyContent(existingShared)) {
+          entryMap.set(te.date, teacherEntryToEntryDoc(te));
+          continue;
+        }
+      }
+      const list = teacherEntriesByDate.get(te.date) || [];
+      list.push({ teacher, entry: te });
+      teacherEntriesByDate.set(te.date, list);
+    }
+  }
+
+  const exportTitleName = activeTeacher
+    ? `${ctx.calendar.name} (${activeTeacher.displayName})`
+    : isSharedOnlyScope
+    ? `${ctx.calendar.name} (Shared Events Only)`
+    : useSubCalendars
+    ? `${ctx.calendar.name} (All Teachers)`
+    : ctx.calendar.name;
+
   const standardMap = new Map<string, StandardDoc>();
   const courseStandards: StandardDoc[] = [];
   for (const s of ctx.standards) {
@@ -179,6 +296,10 @@ function prepareExportMaps(ctx: ExportContext) {
         courseStandards.push(s);
       }
     }
+  }
+  const labEquipmentMap = new Map<string, LabEquipmentDoc>();
+  for (const item of ctx.labEquipment || []) {
+    labEquipmentMap.set(item.id, item);
   }
   const nonStudentMap = new Map<string, NonStudentDay>();
   for (const ns of ctx.yearConfig.nonStudentDays) {
@@ -191,9 +312,30 @@ function prepareExportMaps(ctx: ExportContext) {
       ? allMonths.filter((m) => m.key === ctx.activeMonthKey)
       : allMonths;
 
+  const activeTeacherIdSet = new Set(calTeachers.map((t) => t.id));
+  const overviewEntries: EntryDoc[] = isSharedOnlyScope
+    ? ctx.entries.filter((e) => e.calendarId === ctx.calendar.id)
+    : useSubCalendars
+    ? [
+        ...ctx.entries.filter((e) => e.calendarId === ctx.calendar.id),
+        ...(ctx.teacherEntries || [])
+          .filter(
+            (te) =>
+              te.calendarId === ctx.calendar.id &&
+              activeTeacherIdSet.has(te.teacherId) &&
+              (!activeTeacher || te.teacherId === activeTeacher.id)
+          )
+          .map(teacherEntryToEntryDoc),
+      ]
+    : ctx.entries;
+
   return {
+    exportTitleName,
     entryMap,
+    teacherEntriesByDate,
+    overviewEntries,
     standardMap,
+    labEquipmentMap,
     courseStandards,
     nonStudentMap,
     monthsToExport: monthsToExport.length > 0 ? monthsToExport : allMonths.slice(0, 1),
@@ -208,44 +350,54 @@ function computeOverviewRows(
 ) {
   const courseEntries = entries.filter((e) => e.calendarId === calendarId);
   return courseStandards.map((std) => {
-    const datesByQ: Record<'Q1' | 'Q2' | 'Q3' | 'Q4', string[]> = {
-      Q1: [],
-      Q2: [],
-      Q3: [],
-      Q4: [],
+    const datesByQ: Record<'Q1' | 'Q2' | 'Q3' | 'Q4', Set<string>> = {
+      Q1: new Set(),
+      Q2: new Set(),
+      Q3: new Set(),
+      Q4: new Set(),
     };
-    const allDates: string[] = [];
+    const allDatesSet = new Set<string>();
     for (const e of courseEntries) {
       if (!e.standardIds.includes(std.id)) continue;
-      allDates.push(e.date);
+      allDatesSet.add(e.date);
       const q = getQuarterForDate(e.date, yearConfig.quarters);
-      if (q) datesByQ[q].push(e.date);
+      if (q) datesByQ[q].add(e.date);
     }
-    allDates.sort();
-    const fmt = (list: string[]) => {
-      if (list.length === 0) return '—';
-      const sorted = [...list].sort();
+    const allDates = Array.from(allDatesSet).sort();
+    const q1Dates = Array.from(datesByQ.Q1).sort();
+    const q2Dates = Array.from(datesByQ.Q2).sort();
+    const q3Dates = Array.from(datesByQ.Q3).sort();
+    const q4Dates = Array.from(datesByQ.Q4).sort();
+    const fmt = (sorted: string[]) => {
+      if (sorted.length === 0) return '—';
       return sorted.length === 1
         ? `1d (${formatShortDate(sorted[0])})`
         : `${sorted.length}d (${formatShortDate(sorted[0])}–${formatShortDate(sorted[sorted.length - 1])})`;
     };
 
-    const variance = computeStandardPacingVariance(std.plannedDays, allDates.length);
+    const verification = getStandardVerificationInfo(std, allDates.length);
 
     return {
       code: std.code,
       type: std.type,
       gradeLevel: std.gradeLevel,
       domain: std.domain,
-      q1: fmt(datesByQ.Q1),
-      q2: fmt(datesByQ.Q2),
-      s1Count: datesByQ.Q1.length + datesByQ.Q2.length,
-      q3: fmt(datesByQ.Q3),
-      q4: fmt(datesByQ.Q4),
-      s2Count: datesByQ.Q3.length + datesByQ.Q4.length,
-      plannedDays: variance.planned !== null ? String(variance.planned) : '—',
+      q1: fmt(q1Dates),
+      q2: fmt(q2Dates),
+      s1Count: q1Dates.length + q2Dates.length,
+      q3: fmt(q3Dates),
+      q4: fmt(q4Dates),
+      s2Count: q3Dates.length + q4Dates.length,
+      plannedDays:
+        typeof std.plannedDays === 'number' && Number.isFinite(std.plannedDays)
+          ? String(std.plannedDays)
+          : allDates.length > 0
+          ? String(allDates.length)
+          : '—',
       totalDays: allDates.length,
-      varianceLabel: variance.shortLabel,
+      verifiedLabel:
+        verification.verifiedDays !== null ? `${verification.verifiedDays}d` : '—',
+      verificationStatus: verification.label,
       pacingNote: std.pacingNote?.trim() || '',
       description: std.description,
     };
@@ -253,8 +405,17 @@ function computeOverviewRows(
 }
 
 export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
-  const { entryMap, standardMap, courseStandards, nonStudentMap, monthsToExport } =
-    prepareExportMaps(ctx);
+  const {
+    exportTitleName,
+    entryMap,
+    teacherEntriesByDate,
+    overviewEntries,
+    standardMap,
+    labEquipmentMap,
+    courseStandards,
+    nonStudentMap,
+    monthsToExport,
+  } = prepareExportMaps(ctx);
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Pacing Calendar Tracker';
   workbook.created = new Date();
@@ -274,7 +435,7 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
     // Title Banner
     ws.mergeCells(1, 1, 1, colCount);
     const titleCell = ws.getCell(1, 1);
-    titleCell.value = `${ctx.calendar.name} — ${month.label} (${ctx.yearConfig.label} Pacing Calendar)`;
+    titleCell.value = `${exportTitleName} — ${month.label} (${ctx.yearConfig.label} Pacing Calendar)`;
     titleCell.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
     titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
     titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
@@ -304,14 +465,17 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
       week.forEach((cellInfo, cIdx) => {
         const cell = excelRow.getCell(cIdx + 1);
         const entry = entryMap.get(cellInfo.dateStr);
+        const teacherDayItems = teacherEntriesByDate.get(cellInfo.dateStr) || [];
         const nonStudent = nonStudentMap.get(cellInfo.dateStr);
         cell.value = buildCellText(
           cellInfo.dayNumber,
           entry,
+          teacherDayItems,
           nonStudent,
           standardMap,
           ctx.calendar,
-          ctx.ngssFilter
+          ctx.ngssFilter,
+          labEquipmentMap
         );
         cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
         cell.font = {
@@ -319,7 +483,8 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
           color: { argb: cellInfo.isCurrentMonth ? 'FF0F172A' : 'FF64748B' },
         };
 
-        const tagColor = getTagExportColor(entry?.dayTag, nonStudent);
+        const effectiveTag = entry?.dayTag || teacherDayItems.find((i) => i.entry.dayTag)?.entry.dayTag;
+        const tagColor = getTagExportColor(effectiveTag, nonStudent);
         const fillArgb = tagColor
           ? tagColor.argb
           : cellInfo.isCurrentMonth
@@ -354,13 +519,13 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
       { width: 10 },
       { width: 10 },
       { width: 10 },
-      { width: 12 },
+      { width: 18 },
       { width: 30 },
       { width: 46 },
     ];
     overviewWs.mergeCells(1, 1, 1, 15);
     const title = overviewWs.getCell(1, 1);
-    title.value = `${ctx.calendar.name} — ${ctx.yearConfig.label} Standards Year Overview`;
+    title.value = `${exportTitleName} — ${ctx.yearConfig.label} Standards Year Overview`;
     title.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
     title.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
     overviewWs.getRow(1).height = 26;
@@ -384,9 +549,9 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
       'Q4 (S2)',
       'S2 Days',
       'Planned',
-      'Actual',
-      'Diff (+/-)',
-      'Adjustment Note',
+      'Scheduled',
+      'Verification',
+      'Notes',
       'Standard Description',
     ];
     const hRow = overviewWs.getRow(3);
@@ -401,7 +566,7 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
 
     const rows = computeOverviewRows(
       courseStandards,
-      ctx.entries,
+      overviewEntries,
       ctx.calendar.id,
       ctx.yearConfig
     );
@@ -420,7 +585,7 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
         r.s2Count,
         r.plannedDays,
         r.totalDays,
-        r.varianceLabel,
+        r.verificationStatus,
         r.pacingNote,
         r.description,
       ];
@@ -437,7 +602,7 @@ export async function exportCalendarToXlsx(ctx: ExportContext): Promise<void> {
   const a = document.createElement('a');
   const suffix = ctx.scope === 'month' ? ctx.activeMonthKey : ctx.yearConfig.schoolYear;
   a.href = url;
-  a.download = `${ctx.calendar.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}_${suffix}.xlsx`;
+  a.download = `${exportTitleName.replace(/[^a-zA-Z0-9_-]+/g, '_')}_${suffix}.xlsx`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -498,8 +663,17 @@ export async function exportCalendarToGoogleSheets(
   user: User,
   ctx: ExportContext
 ): Promise<{ spreadsheetId: string; spreadsheetUrl: string; title: string }> {
-  const { entryMap, standardMap, courseStandards, nonStudentMap, monthsToExport } =
-    prepareExportMaps(ctx);
+  const {
+    exportTitleName,
+    entryMap,
+    teacherEntriesByDate,
+    overviewEntries,
+    standardMap,
+    labEquipmentMap,
+    courseStandards,
+    nonStudentMap,
+    monthsToExport,
+  } = prepareExportMaps(ctx);
 
   const colCount = ctx.showWeekends ? 7 : 5;
   const dayHeaders = ctx.showWeekends
@@ -512,7 +686,7 @@ export async function exportCalendarToGoogleSheets(
     const weeks = buildMonthGrid(month.year, month.monthIndex, ctx.showWeekends);
     const titleRowCells = [
       makeSheetTextCell(
-        `${ctx.calendar.name} — ${month.label} (${ctx.yearConfig.label} Pacing Calendar)`,
+        `${exportTitleName} — ${month.label} (${ctx.yearConfig.label} Pacing Calendar)`,
         {
           bold: true,
           fontSize: 12,
@@ -539,16 +713,20 @@ export async function exportCalendarToGoogleSheets(
     const weekRows = weeks.map((week) => ({
       values: week.map((cellInfo) => {
         const entry = entryMap.get(cellInfo.dateStr);
+        const teacherDayItems = teacherEntriesByDate.get(cellInfo.dateStr) || [];
         const nonStudent = nonStudentMap.get(cellInfo.dateStr);
         const text = buildCellText(
           cellInfo.dayNumber,
           entry,
+          teacherDayItems,
           nonStudent,
           standardMap,
           ctx.calendar,
-          ctx.ngssFilter
+          ctx.ngssFilter,
+          labEquipmentMap
         );
-        const tagColor = getTagExportColor(entry?.dayTag, nonStudent);
+        const effectiveTag = entry?.dayTag || teacherDayItems.find((i) => i.entry.dayTag)?.entry.dayTag;
+        const tagColor = getTagExportColor(effectiveTag, nonStudent);
         const defaultBg = cellInfo.isCurrentMonth
           ? { red: 1, green: 1, blue: 1 }
           : { red: 0.973, green: 0.98, blue: 0.988 };
@@ -602,7 +780,7 @@ export async function exportCalendarToGoogleSheets(
   if (ctx.scope === 'year') {
     const overviewRows = computeOverviewRows(
       courseStandards,
-      ctx.entries,
+      overviewEntries,
       ctx.calendar.id,
       ctx.yearConfig
     );
@@ -619,9 +797,9 @@ export async function exportCalendarToGoogleSheets(
       'Q4 (S2)',
       'S2 Days',
       'Planned',
-      'Actual',
-      'Diff (+/-)',
-      'Adjustment Note',
+      'Scheduled',
+      'Verification',
+      'Notes',
       'Standard Description',
     ];
     const sheetId = monthsToExport.length + 1;
@@ -644,7 +822,7 @@ export async function exportCalendarToGoogleSheets(
             {
               values: [
                 makeSheetTextCell(
-                  `${ctx.calendar.name} — ${ctx.yearConfig.label} Standards Year Overview`,
+                  `${exportTitleName} — ${ctx.yearConfig.label} Standards Year Overview`,
                   {
                     bold: true,
                     fontSize: 12,
@@ -694,7 +872,7 @@ export async function exportCalendarToGoogleSheets(
                 makeSheetTextCell(String(r.s2Count), { bordered: true }),
                 makeSheetTextCell(r.plannedDays, { bordered: true }),
                 makeSheetTextCell(String(r.totalDays), { bold: true, bordered: true }),
-                makeSheetTextCell(r.varianceLabel, { bold: true, bordered: true }),
+                makeSheetTextCell(r.verificationStatus, { bold: true, bordered: true }),
                 makeSheetTextCell(r.pacingNote, { bordered: true }),
                 makeSheetTextCell(r.description, { bordered: true }),
               ],
@@ -734,8 +912,8 @@ export async function exportCalendarToGoogleSheets(
 
   const spreadsheetTitle =
     ctx.scope === 'month'
-      ? `${ctx.calendar.name} — ${monthsToExport[0].label} Pacing Calendar`
-      : `${ctx.calendar.name} — ${ctx.yearConfig.label} Pacing Calendar`;
+      ? `${exportTitleName} — ${monthsToExport[0].label} Pacing Calendar`
+      : `${exportTitleName} — ${ctx.yearConfig.label} Pacing Calendar`;
 
   const createRequest = async (token: string) =>
     fetch('https://sheets.googleapis.com/v4/spreadsheets', {

@@ -4,37 +4,64 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Flame,
   Loader2,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchYearBundle, type YearBundle } from '../services/pacingService';
-import type { CalendarDoc, StandardDoc } from '../types/pacing';
+import type {
+  CalendarDoc,
+  CourseTeacherDoc,
+  EntryDoc,
+  SchoolYearConfigDoc,
+  StandardDoc,
+  TeacherEntryDoc,
+} from '../types/pacing';
 import {
+  buildEffectiveEntriesForTeacher,
+  entryHasAnyContent,
   formatComboLabel,
   formatSchoolYearLabel,
   getCourseKey,
   getEffectivePlannedDays,
   getQuarterForDate,
+  isCourseUsingTeacherSubCalendars,
+  teacherEntryToEntryDoc,
   type QuarterId,
 } from '../utils/calendarUtils';
+import { AssessmentHeatMap } from './AssessmentHeatMap';
 import { CourseComboBadge } from './CourseComboBadge';
-import { DayTagBadge, parseDayTags } from './DayTagBadge';
+import { DayTagBadge, formatDayTags, parseDayTags } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
 
 interface ComparisonViewProps {
   availableSchoolYears: string[];
   defaultYearA: string;
   defaultCalendarIdA: string | null;
+  yearConfig: SchoolYearConfigDoc;
+  calendars: CalendarDoc[];
+  entries: EntryDoc[];
+  courseTeachers?: CourseTeacherDoc[];
+  teacherEntries?: TeacherEntryDoc[];
+  initialMode?: 'compare' | 'heatmap';
+  onJumpToCalendarDate?: (
+    calendarId: string,
+    monthKey: string,
+    dateStr?: string,
+    targetTeacherId?: string | 'shared'
+  ) => void;
   onOpenNewYearSettings: () => void;
 }
 
 const DAY_TAG_GROUPS: { key: string; label: string; matcher: (tag: string) => boolean }[] = [
   { key: 'CFA', label: 'CFA', matcher: (t) => t === 'CFA' },
   { key: 'CA', label: 'CA', matcher: (t) => t === 'CA' },
+  { key: 'ASSESSMENT', label: 'Assessment', matcher: (t) => t === 'ASSESSMENT' || t === 'ASSESSMENTS' },
   { key: 'PM', label: 'PM', matcher: (t) => t.startsWith('PM') },
   { key: 'BM', label: 'BM', matcher: (t) => t.startsWith('BM') },
+  { key: 'LAB', label: 'Lab', matcher: (t) => t === 'LAB' },
   { key: 'FLEX', label: 'Flex Day', matcher: (t) => t === 'FLEX DAY' },
   { key: 'ACTIVITY', label: 'Activity', matcher: (t) => t === 'ACTIVITY' },
   { key: 'RETEACH', label: 'Reteach', matcher: (t) => t === 'RETEACH' },
@@ -75,7 +102,8 @@ interface CalendarMetrics {
 function computeCalendarMetrics(
   calendar: CalendarDoc | undefined,
   bundle: YearBundle | undefined,
-  scopeWindow: 'YEAR' | 'S1' | 'S2' | QuarterId
+  scopeWindow: 'YEAR' | 'S1' | 'S2' | QuarterId,
+  teacherScope: string = ''
 ): CalendarMetrics | null {
   if (!calendar || !bundle) return null;
 
@@ -135,7 +163,57 @@ function computeCalendarMetrics(
     }
   }
 
-  const calEntries = bundle.entries.filter((e) => e.calendarId === calendar.id);
+  const calTeachers = (bundle.courseTeachers || []).filter(
+    (t) => t.calendarId === calendar.id
+  );
+  const usesSubCalendars =
+    isCourseUsingTeacherSubCalendars(calendar, calTeachers) && calTeachers.length > 0;
+  const sharedCalEntries = bundle.entries.filter((e) => e.calendarId === calendar.id);
+
+  const calEntries: EntryDoc[] = (() => {
+    if (!usesSubCalendars) return sharedCalEntries;
+    if (teacherScope === '__shared__') return sharedCalEntries;
+    if (teacherScope && calTeachers.some((t) => t.id === teacherScope)) {
+      return buildEffectiveEntriesForTeacher(
+        calendar.id,
+        teacherScope,
+        sharedCalEntries,
+        bundle.teacherEntries || []
+      );
+    }
+    const activeTeacherIds = new Set(calTeachers.map((t) => t.id));
+    const byDate = new Map<string, EntryDoc>();
+    const mergeIntoDate = (src: EntryDoc) => {
+      if (!entryHasAnyContent(src)) return;
+      const existing = byDate.get(src.date);
+      if (!existing) {
+        byDate.set(src.date, {
+          ...src,
+          standardIds: Array.from(new Set(src.standardIds)),
+          dayTag: formatDayTags(parseDayTags(src.dayTag)) || undefined,
+        });
+        return;
+      }
+      const mergedStds = Array.from(new Set([...existing.standardIds, ...src.standardIds]));
+      const mergedTag = formatDayTags([
+        ...parseDayTags(existing.dayTag),
+        ...parseDayTags(src.dayTag),
+      ]);
+      byDate.set(src.date, {
+        ...existing,
+        topic: existing.topic || src.topic,
+        standardIds: mergedStds,
+        dayTag: mergedTag || undefined,
+      });
+    };
+
+    for (const se of sharedCalEntries) mergeIntoDate(se);
+    for (const te of bundle.teacherEntries || []) {
+      if (te.calendarId !== calendar.id || !activeTeacherIds.has(te.teacherId)) continue;
+      mergeIntoDate(teacherEntryToEntryDoc(te));
+    }
+    return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+  })();
 
   const qCovered: Record<QuarterId | 'S1' | 'S2' | 'YEAR', Set<string>> = {
     Q1: new Set(),
@@ -254,8 +332,16 @@ export function ComparisonView({
   availableSchoolYears,
   defaultYearA,
   defaultCalendarIdA,
+  yearConfig,
+  calendars,
+  entries,
+  courseTeachers = [],
+  teacherEntries = [],
+  initialMode = 'compare',
+  onJumpToCalendarDate,
   onOpenNewYearSettings,
 }: ComparisonViewProps) {
+  const [mode, setMode] = useState<'compare' | 'heatmap'>(initialMode);
   const [yearA, setYearA] = useState(defaultYearA);
   const [yearB, setYearB] = useState(() => {
     const other = availableSchoolYears.find((y) => y !== defaultYearA);
@@ -264,11 +350,17 @@ export function ComparisonView({
 
   const [calIdA, setCalIdA] = useState(defaultCalendarIdA || '');
   const [calIdB, setCalIdB] = useState('');
+  const [teacherScopeA, setTeacherScopeA] = useState('');
+  const [teacherScopeB, setTeacherScopeB] = useState('');
   const [scopeWindow, setScopeWindow] = useState<'YEAR' | 'S1' | 'S2' | QuarterId>('YEAR');
   const [expandedDomains, setExpandedDomains] = useState<Set<string>>(() => new Set());
 
   const [bundlesByYear, setBundlesByYear] = useState<Record<string, YearBundle>>({});
   const [loadingYears, setLoadingYears] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
 
   useEffect(() => {
     if (availableSchoolYears.length === 0) return;
@@ -331,13 +423,51 @@ export function ComparisonView({
   const calendarA = bundleA?.calendars.find((c) => c.id === calIdA);
   const calendarB = bundleB?.calendars.find((c) => c.id === calIdB);
 
+  const calTeachersA = useMemo(
+    () =>
+      calendarA && bundleA
+        ? (bundleA.courseTeachers || [])
+            .filter((t) => t.calendarId === calendarA.id)
+            .sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName))
+        : [],
+    [calendarA, bundleA]
+  );
+  const usesSubA = Boolean(
+    calendarA && isCourseUsingTeacherSubCalendars(calendarA, calTeachersA) && calTeachersA.length > 0
+  );
+  const effectiveTeacherScopeA =
+    !usesSubA
+      ? ''
+      : teacherScopeA === '__shared__' || calTeachersA.some((t) => t.id === teacherScopeA)
+      ? teacherScopeA
+      : '';
+
+  const calTeachersB = useMemo(
+    () =>
+      calendarB && bundleB
+        ? (bundleB.courseTeachers || [])
+            .filter((t) => t.calendarId === calendarB.id)
+            .sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName))
+        : [],
+    [calendarB, bundleB]
+  );
+  const usesSubB = Boolean(
+    calendarB && isCourseUsingTeacherSubCalendars(calendarB, calTeachersB) && calTeachersB.length > 0
+  );
+  const effectiveTeacherScopeB =
+    !usesSubB
+      ? ''
+      : teacherScopeB === '__shared__' || calTeachersB.some((t) => t.id === teacherScopeB)
+      ? teacherScopeB
+      : '';
+
   const metricsA = useMemo(
-    () => computeCalendarMetrics(calendarA, bundleA, scopeWindow),
-    [calendarA, bundleA, scopeWindow]
+    () => computeCalendarMetrics(calendarA, bundleA, scopeWindow, effectiveTeacherScopeA),
+    [calendarA, bundleA, scopeWindow, effectiveTeacherScopeA]
   );
   const metricsB = useMemo(
-    () => computeCalendarMetrics(calendarB, bundleB, scopeWindow),
-    [calendarB, bundleB, scopeWindow]
+    () => computeCalendarMetrics(calendarB, bundleB, scopeWindow, effectiveTeacherScopeB),
+    [calendarB, bundleB, scopeWindow, effectiveTeacherScopeB]
   );
 
   const combinedStandardRows = useMemo(() => {
@@ -417,6 +547,53 @@ export function ComparisonView({
 
   return (
     <div className="space-y-5">
+      {/* Mode Switcher */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="inline-flex items-center p-1 bg-slate-100 border border-slate-200 rounded-lg self-start">
+          <button
+            type="button"
+            onClick={() => setMode('compare')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+              mode === 'compare'
+                ? 'bg-white text-indigo-700 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            Compare Years
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('heatmap')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+              mode === 'heatmap'
+                ? 'bg-white text-amber-700 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5" />
+            Assessment Heat Map
+          </button>
+        </div>
+
+        <span className="text-xs text-slate-500">
+          {mode === 'heatmap'
+            ? `Showing ${yearConfig.label} grade-level weekly assessment & lab density`
+            : 'Compare standards coverage, instructional days, and assessments side-by-side'}
+        </span>
+      </div>
+
+      {mode === 'heatmap' ? (
+        <AssessmentHeatMap
+          yearConfig={yearConfig}
+          calendars={calendars}
+          entries={entries}
+          courseTeachers={courseTeachers}
+          teacherEntries={teacherEntries}
+          onJumpToCalendarDate={onJumpToCalendarDate}
+        />
+      ) : (
+        <>
       {/* Header */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -480,7 +657,10 @@ export function ComparisonView({
               <select
                 aria-label="Calendar A Course"
                 value={calIdA}
-                onChange={(e) => setCalIdA(e.target.value)}
+                onChange={(e) => {
+                  setCalIdA(e.target.value);
+                  setTeacherScopeA('');
+                }}
                 className="px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
               >
                 {(bundleA?.calendars || []).map((c) => {
@@ -493,6 +673,22 @@ export function ComparisonView({
                 })}
               </select>
             </div>
+            {usesSubA && (
+              <select
+                aria-label="Calendar A Teacher Scope"
+                value={effectiveTeacherScopeA}
+                onChange={(e) => setTeacherScopeA(e.target.value)}
+                className="w-full px-3 py-1.5 text-xs font-medium bg-white border border-indigo-200 rounded-lg focus:outline-none focus:border-indigo-600"
+              >
+                <option value="">All Teachers (Combined Roll-Up)</option>
+                {calTeachersA.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.displayName} ({t.shortLabel})
+                  </option>
+                ))}
+                <option value="__shared__">Shared Events Only</option>
+              </select>
+            )}
           </div>
 
           {/* Calendar B */}
@@ -519,7 +715,10 @@ export function ComparisonView({
               <select
                 aria-label="Calendar B Course"
                 value={calIdB}
-                onChange={(e) => setCalIdB(e.target.value)}
+                onChange={(e) => {
+                  setCalIdB(e.target.value);
+                  setTeacherScopeB('');
+                }}
                 className="px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
               >
                 {(bundleB?.calendars || []).map((c) => {
@@ -532,6 +731,22 @@ export function ComparisonView({
                 })}
               </select>
             </div>
+            {usesSubB && (
+              <select
+                aria-label="Calendar B Teacher Scope"
+                value={effectiveTeacherScopeB}
+                onChange={(e) => setTeacherScopeB(e.target.value)}
+                className="w-full px-3 py-1.5 text-xs font-medium bg-white border border-emerald-200 rounded-lg focus:outline-none focus:border-emerald-600"
+              >
+                <option value="">All Teachers (Combined Roll-Up)</option>
+                {calTeachersB.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.displayName} ({t.shortLabel})
+                  </option>
+                ))}
+                <option value="__shared__">Shared Events Only</option>
+              </select>
+            )}
           </div>
         </div>
       </div>
@@ -648,7 +863,7 @@ export function ComparisonView({
                     Assessments & Day Types Comparison
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Compare CFA, CA, PM, BM, Flex Days, Activity, Reteach, and Review totals.
+                    Compare CFA, CA, PM, BM, Lab, Flex Days, Activity, Reteach, and Review totals.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
@@ -669,7 +884,7 @@ export function ComparisonView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3">
                 {DAY_TAG_GROUPS.map((g) => {
                   const aVal = metricsA.tagCounts[g.key] || 0;
                   const bVal = metricsB.tagCounts[g.key] || 0;
@@ -978,6 +1193,8 @@ export function ComparisonView({
             </div>
           </>
         )
+      )}
+        </>
       )}
     </div>
   );

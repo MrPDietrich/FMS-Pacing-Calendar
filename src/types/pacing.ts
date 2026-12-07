@@ -25,6 +25,7 @@ export type NgssFilter = 'integrated' | 'discipline-specific' | 'all';
 
 export type ViewTab =
   | 'home'
+  | 'teacher'
   | 'calendar'
   | 'triage'
   | 'overview'
@@ -76,10 +77,47 @@ export interface CalendarDoc {
   comboGrades?: string;
   teacher1Name?: string;
   teacher2Name?: string;
+  useTeacherSubCalendars?: boolean;
   order: number;
   schoolYear: string;
   createdByUid: string;
   updatedBy: string;
+  updatedAt?: Timestamp | null;
+}
+
+export type TeacherColorKey =
+  | 'sky'
+  | 'emerald'
+  | 'violet'
+  | 'amber'
+  | 'rose'
+  | 'teal'
+  | 'indigo'
+  | 'orange';
+
+export const TEACHER_COLOR_KEYS: TeacherColorKey[] = [
+  'sky',
+  'emerald',
+  'violet',
+  'amber',
+  'rose',
+  'teal',
+  'indigo',
+  'orange',
+];
+
+export interface CourseTeacherDoc {
+  id: string;
+  calendarId: string;
+  teacherKey: string;
+  displayName: string;
+  shortLabel: string;
+  colorKey: TeacherColorKey;
+  order: number;
+  schoolYear: string;
+  createdByUid: string;
+  updatedBy: string;
+  updatedByUid: string;
   updatedAt?: Timestamp | null;
 }
 
@@ -94,11 +132,34 @@ export interface StandardDoc {
   type: StandardType;
   ngssModel: NgssModel;
   plannedDays?: number | null;
+  verifiedDays?: number | null;
+  verifiedBy?: string | null;
+  verifiedByUid?: string | null;
+  verifiedAt?: Timestamp | null;
   pacingNote?: string;
   schoolYear: string;
   updatedBy: string;
   updatedByUid: string;
   updatedAt?: Timestamp | null;
+}
+
+export type LabRoomId = '6th-lab' | '7-8-lab';
+
+export interface LabEquipmentDoc {
+  id: string;
+  labRoom: LabRoomId;
+  name: string;
+  quantity?: number | null;
+  notes: string;
+  createdByUid: string;
+  updatedBy: string;
+  updatedByUid: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface LessonLink {
+  label: string;
+  url: string;
 }
 
 export interface EntryDoc {
@@ -108,10 +169,79 @@ export interface EntryDoc {
   topic: string;
   notes: string;
   dayTag?: string;
+  links?: LessonLink[];
   standardIds: string[];
   johnsonStandardIds?: string[];
   sancenStandardIds?: string[];
+  labRoom?: LabRoomId;
+  labEquipmentIds?: string[];
+  dateLocked?: boolean;
   schoolYear: string;
+  updatedBy: string;
+  updatedByUid: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface TeacherEntryDoc {
+  id: string;
+  calendarId: string;
+  teacherId: string;
+  date: string; // YYYY-MM-DD
+  topic: string;
+  notes: string;
+  dayTag?: string;
+  links?: LessonLink[];
+  standardIds: string[];
+  labRoom?: LabRoomId;
+  labEquipmentIds?: string[];
+  dateLocked?: boolean;
+  schoolYear: string;
+  updatedBy: string;
+  updatedByUid: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface CourseUnitDoc {
+  id: string;
+  calendarId: string;
+  teacherId?: string;
+  schoolYear: string;
+  title: string;
+  colorKey: TeacherColorKey;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  notes?: string;
+  createdByUid: string;
+  updatedBy: string;
+  updatedByUid: string;
+  updatedAt?: Timestamp | null;
+}
+
+export type TeacherScope = 'all' | 'johnson' | 'sancen';
+
+export interface LessonDockDayPayload {
+  topic: string;
+  notes: string;
+  dayTag: string;
+  links?: LessonLink[];
+  standardIds: string[];
+  johnsonStandardIds?: string[];
+  sancenStandardIds?: string[];
+  labRoom?: LabRoomId;
+  labEquipmentIds?: string[];
+  dateLocked?: boolean;
+}
+
+export interface LessonDockItemDoc {
+  id: string;
+  calendarId: string;
+  schoolYear: string;
+  title: string;
+  teacherScope: TeacherScope;
+  teacherId?: string;
+  sourceStartDate?: string;
+  days: LessonDockDayPayload[];
+  createdByUid: string;
   updatedBy: string;
   updatedByUid: string;
   updatedAt?: Timestamp | null;
@@ -125,6 +255,12 @@ export interface AdminDoc {
 }
 
 export interface AdminEmailDoc {
+  email: string;
+  grantedBy: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface ScienceTeacherEmailDoc {
   email: string;
   grantedBy: string;
   createdAt?: Timestamp | null;
@@ -145,6 +281,10 @@ export const VALIDATION_LIMITS = {
   CALENDAR_NAME_MAX: 80,
   CALENDAR_COMBO_GRADES_MAX: 16,
   CALENDAR_TEACHER_NAME_MAX: 60,
+  TEACHER_KEY_MAX: 64,
+  TEACHER_KEY_PATTERN: /^[a-z0-9_-]+$/,
+  TEACHER_DISPLAY_NAME_MAX: 60,
+  TEACHER_SHORT_LABEL_MAX: 16,
   STANDARD_CODE_MAX: 40,
   STANDARD_DESC_MAX: 1500,
   STANDARD_GRADE_MAX: 16,
@@ -154,7 +294,18 @@ export const VALIDATION_LIMITS = {
   ENTRY_TOPIC_MAX: 160,
   ENTRY_NOTES_MAX: 2000,
   ENTRY_DAY_TAG_MAX: 32,
+  ENTRY_LINKS_MAX: 8,
+  LINK_LABEL_MAX: 60,
+  LINK_URL_MAX: 500,
   ENTRY_STANDARD_IDS_MAX: 30,
+  ENTRY_LAB_EQUIPMENT_IDS_MAX: 30,
+  UNIT_TITLE_MAX: 100,
+  UNIT_NOTES_MAX: 400,
+  LAB_EQUIPMENT_NAME_MAX: 80,
+  LAB_EQUIPMENT_NOTES_MAX: 240,
+  LAB_EQUIPMENT_QTY_MAX: 999,
+  LESSON_DOCK_TITLE_MAX: 160,
+  LESSON_DOCK_DAYS_MAX: 60,
   NON_STUDENT_LABEL_MAX: 80,
   NON_STUDENT_DAYS_MAX: 120,
   UPDATED_BY_MAX: 120,

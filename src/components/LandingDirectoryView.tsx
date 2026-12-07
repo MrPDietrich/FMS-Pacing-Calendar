@@ -5,6 +5,7 @@ import {
   CalendarDays,
   ChevronRight,
   Clock,
+  Flame,
   Layers,
   Search,
   Settings,
@@ -15,23 +16,33 @@ import {
   CALENDAR_CATEGORIES,
   type CalendarCategory,
   type CalendarDoc,
+  type CourseTeacherDoc,
   type EntryDoc,
+  type LabEquipmentDoc,
   type SchoolYearConfigDoc,
   type StandardDoc,
+  type TeacherEntryDoc,
   type ViewTab,
 } from '../types/pacing';
 import {
   findContiguousEntrySeries,
+  findContiguousTeacherEntrySeries,
   formatLongDate,
   formatShortDate,
   getEffectiveComboInfo,
   getQuarterForDate,
   getSchoolYearDateBounds,
   getTodayIso,
+  hasLabDayTag,
+  isCourseUsingTeacherSubCalendars,
   isPeSharedTeachersCourse,
+  LAB_ROOM_SHORT_LABELS,
   parsePeTeacherTopics,
+  resolveEntryLabRoom,
   resolvePeSharedTeachers,
   resolvePeTeacherStandardIds,
+  TEACHER_COLOR_THEMES,
+  teacherEntryToEntryDoc,
   type EntrySeriesInfo,
 } from '../utils/calendarUtils';
 import { CourseComboBadge } from './CourseComboBadge';
@@ -43,10 +54,18 @@ interface LandingDirectoryViewProps {
   calendars: CalendarDoc[];
   standards: StandardDoc[];
   entries: EntryDoc[];
+  courseTeachers?: CourseTeacherDoc[];
+  teacherEntries?: TeacherEntryDoc[];
+  labEquipment?: LabEquipmentDoc[];
   onSelectCourse: (calendarId: string, targetTab?: ViewTab) => void;
-  onJumpToCourseDate: (calendarId: string, dateStr: string) => void;
+  onJumpToCourseDate: (
+    calendarId: string,
+    dateStr: string,
+    targetTeacherId?: string | 'shared'
+  ) => void;
   onOpenSettings: () => void;
   onOpenCompare: () => void;
+  onOpenHeatMap?: () => void;
 }
 
 interface DepartmentTheme {
@@ -133,6 +152,7 @@ const DEPARTMENT_THEMES: Record<CalendarCategory, DepartmentTheme> = {
 const STANDARD_DAY_TAG_OPTIONS = [
   'CFA',
   'CA',
+  'Lab',
   'Flex Day',
   'Activity',
   'Reteach',
@@ -142,6 +162,8 @@ const STANDARD_DAY_TAG_OPTIONS = [
 const PRESET_DAY_TAG_SET = new Set([
   'BM',
   'PM',
+  'ASSESSMENT',
+  'ASSESSMENTS',
   ...STANDARD_DAY_TAG_OPTIONS.map((t) => t.toUpperCase()),
 ]);
 
@@ -152,7 +174,8 @@ function hasScheduledContent(entry: EntryDoc): boolean {
     entry.topic.trim() ||
       entry.notes.trim() ||
       (entry.dayTag || '').trim() ||
-      entry.standardIds.length > 0
+      entry.standardIds.length > 0 ||
+      (entry.labEquipmentIds?.length || 0) > 0
   );
 }
 
@@ -164,6 +187,8 @@ function matchesDayTagFilter(tag: string | undefined, filterValue: string): bool
     const upper = item.toUpperCase();
     if (filterValue === '__ALL_ASSESSMENTS__') {
       return (
+        upper === 'ASSESSMENT' ||
+        upper === 'ASSESSMENTS' ||
         upper === 'CFA' ||
         upper === 'CA' ||
         upper.startsWith('BM') ||
@@ -196,6 +221,8 @@ function isWeekendDate(dateStr: string): boolean {
 interface MatchedEntryRow {
   entry: EntryDoc;
   calendar: CalendarDoc;
+  teacher?: CourseTeacherDoc;
+  isSharedMilestone?: boolean;
   resolvedStandards: StandardDoc[];
   quarter: string | null;
   seriesStartDate: string;
@@ -208,10 +235,14 @@ export function LandingDirectoryView({
   calendars,
   standards,
   entries,
+  courseTeachers = [],
+  teacherEntries = [],
+  labEquipment = [],
   onSelectCourse,
   onJumpToCourseDate,
   onOpenSettings,
   onOpenCompare,
+  onOpenHeatMap,
 }: LandingDirectoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDate, setSelectedDate] = useState('');
@@ -252,6 +283,14 @@ export function LandingDirectoryView({
     return map;
   }, [standards]);
 
+  const labEquipmentById = useMemo(() => {
+    const map = new Map<string, LabEquipmentDoc>();
+    for (const item of labEquipment) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [labEquipment]);
+
   const nonStudentDayByDate = useMemo(() => {
     const map = new Map<string, SchoolYearConfigDoc['nonStudentDays'][number]>();
     for (const item of yearConfig.nonStudentDays) {
@@ -259,6 +298,27 @@ export function LandingDirectoryView({
     }
     return map;
   }, [yearConfig.nonStudentDays]);
+
+  const teachersByCalendar = useMemo(() => {
+    const map = new Map<string, CourseTeacherDoc[]>();
+    for (const ct of courseTeachers) {
+      const list = map.get(ct.calendarId) || [];
+      list.push(ct);
+      map.set(ct.calendarId, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName));
+    }
+    return map;
+  }, [courseTeachers]);
+
+  const teacherById = useMemo(() => {
+    const map = new Map<string, CourseTeacherDoc>();
+    for (const ct of courseTeachers) {
+      map.set(ct.id, ct);
+    }
+    return map;
+  }, [courseTeachers]);
 
   const customDayTags = useMemo(() => {
     const extras = new Set<string>();
@@ -269,13 +329,20 @@ export function LandingDirectoryView({
         }
       }
     }
+    for (const te of teacherEntries) {
+      for (const clean of parseDayTags(te.dayTag)) {
+        if (!PRESET_DAY_TAG_SET.has(clean.toUpperCase())) {
+          extras.add(clean);
+        }
+      }
+    }
     return Array.from(extras).sort((a, b) => a.localeCompare(b));
-  }, [entries]);
+  }, [entries, teacherEntries]);
 
   const statsByCalendar = useMemo(() => {
     const stdCount = new Map<string, number>();
     const essentialCount = new Map<string, number>();
-    const entryCount = new Map<string, number>();
+    const scheduledDatesByCal = new Map<string, Set<string>>();
 
     for (const s of standards) {
       stdCount.set(s.calendarId, (stdCount.get(s.calendarId) || 0) + 1);
@@ -286,12 +353,31 @@ export function LandingDirectoryView({
 
     for (const e of entries) {
       if (hasScheduledContent(e)) {
-        entryCount.set(e.calendarId, (entryCount.get(e.calendarId) || 0) + 1);
+        const set = scheduledDatesByCal.get(e.calendarId) || new Set<string>();
+        set.add(e.date);
+        scheduledDatesByCal.set(e.calendarId, set);
       }
     }
 
+    for (const te of teacherEntries) {
+      const cal = calendarById.get(te.calendarId);
+      const teacher = teacherById.get(te.teacherId);
+      const calTeachers = teachersByCalendar.get(te.calendarId) || [];
+      if (!cal || !teacher || !isCourseUsingTeacherSubCalendars(cal, calTeachers)) continue;
+      if (hasScheduledContent(teacherEntryToEntryDoc(te))) {
+        const set = scheduledDatesByCal.get(te.calendarId) || new Set<string>();
+        set.add(te.date);
+        scheduledDatesByCal.set(te.calendarId, set);
+      }
+    }
+
+    const entryCount = new Map<string, number>();
+    for (const [calId, dates] of scheduledDatesByCal.entries()) {
+      entryCount.set(calId, dates.size);
+    }
+
     return { stdCount, essentialCount, entryCount };
-  }, [standards, entries]);
+  }, [standards, entries, teacherEntries, calendarById, teacherById, teachersByCalendar]);
 
   const comboCourseCount = useMemo(
     () => calendars.filter((c) => getEffectiveComboInfo(c).isCombo).length,
@@ -316,10 +402,14 @@ export function LandingDirectoryView({
             return `${t.teacher1Name} ${t.teacher1Short} ${t.teacher2Name} ${t.teacher2Short}`;
           })()
         : '';
-      const hay = `${c.name} ${c.category} ${comboHay} ${peHay}`.toLowerCase();
+      const subTeachers = teachersByCalendar.get(c.id) || [];
+      const subTeacherHay = isCourseUsingTeacherSubCalendars(c, subTeachers)
+        ? subTeachers.map((t) => `${t.displayName} ${t.shortLabel}`).join(' ')
+        : '';
+      const hay = `${c.name} ${c.category} ${comboHay} ${peHay} ${subTeacherHay}`.toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
-  }, [calendars, searchQuery, selectedDepartment]);
+  }, [calendars, searchQuery, selectedDepartment, teachersByCalendar]);
 
   // Determine whether cross-calendar entry search should be displayed
   const trimmedQuery = searchQuery.trim();
@@ -347,20 +437,40 @@ export function LandingDirectoryView({
       entryByCalendarAndDate.set(`${e.calendarId}::${e.date}`, e);
     }
 
+    const teacherEntriesByKey = new Map<string, TeacherEntryDoc[]>();
+    const teacherEntryByKeyAndDate = new Map<string, TeacherEntryDoc>();
+    for (const te of teacherEntries) {
+      const asEntry = teacherEntryToEntryDoc(te);
+      if (!hasScheduledContent(asEntry)) continue;
+      const key = `${te.calendarId}::${te.teacherId}`;
+      const list = teacherEntriesByKey.get(key) || [];
+      list.push(te);
+      teacherEntriesByKey.set(key, list);
+      teacherEntryByKeyAndDate.set(`${key}::${te.date}`, te);
+    }
+
     const seriesCache = new Map<string, EntrySeriesInfo>();
-    const getSeriesFor = (calId: string, dateStr: string): EntrySeriesInfo => {
-      const cacheKey = `${calId}::${dateStr}`;
+    const getSeriesFor = (calId: string, dateStr: string, teacherId?: string): EntrySeriesInfo => {
+      const scope = teacherId || 'shared';
+      const cacheKey = `${calId}::${scope}::${dateStr}`;
       const cached = seriesCache.get(cacheKey);
       if (cached) return cached;
-      const calEntries = entriesByCalendar.get(calId) || [];
-      const info = findContiguousEntrySeries(
-        calId,
-        dateStr,
-        calEntries,
-        yearConfig.nonStudentDays
-      );
+      const info = teacherId
+        ? findContiguousTeacherEntrySeries(
+            calId,
+            teacherId,
+            dateStr,
+            teacherEntriesByKey.get(`${calId}::${teacherId}`) || [],
+            yearConfig.nonStudentDays
+          )
+        : findContiguousEntrySeries(
+            calId,
+            dateStr,
+            entriesByCalendar.get(calId) || [],
+            yearConfig.nonStudentDays
+          );
       for (const d of info.dates) {
-        seriesCache.set(`${calId}::${d}`, info);
+        seriesCache.set(`${calId}::${scope}::${d}`, info);
       }
       return info;
     };
@@ -368,16 +478,19 @@ export function LandingDirectoryView({
     const seenSeriesKeys = new Set<string>();
     const matched: MatchedEntryRow[] = [];
 
-    for (const entry of activeEntries) {
-      const cal = calendarById.get(entry.calendarId);
-      if (!cal) continue;
+    const considerRecord = (
+      entry: EntryDoc,
+      cal: CalendarDoc,
+      teacher?: CourseTeacherDoc,
+      isSharedMilestone?: boolean
+    ) => {
       if (selectedDepartment === '__COMBO__') {
-        if (!getEffectiveComboInfo(cal).isCombo) continue;
+        if (!getEffectiveComboInfo(cal).isCombo) return;
       } else if (selectedDepartment !== 'all' && cal.category !== selectedDepartment) {
-        continue;
+        return;
       }
-      if (selectedDate && entry.date !== selectedDate) continue;
-      if (!matchesDayTagFilter(entry.dayTag, selectedDayTag)) continue;
+      if (selectedDate && entry.date !== selectedDate) return;
+      if (!matchesDayTagFilter(entry.dayTag, selectedDayTag)) return;
 
       const resolvedStandards: StandardDoc[] = [];
       for (const sid of entry.standardIds) {
@@ -386,11 +499,15 @@ export function LandingDirectoryView({
       }
 
       if (tokens.length > 0) {
-        const isPeShared = isPeSharedTeachersCourse(cal);
+        const isPeShared = !teacher && isPeSharedTeachersCourse(cal);
         const peTeachers = isPeShared ? resolvePeSharedTeachers(cal) : undefined;
         const peParsed = isPeShared ? parsePeTeacherTopics(entry.topic, peTeachers) : null;
         const peStdSplit = isPeShared ? resolvePeTeacherStandardIds(entry, peTeachers) : null;
-        const teacherAliases = peTeachers
+        const teacherAliases = teacher
+          ? `${teacher.displayName} ${teacher.shortLabel}`
+          : isSharedMilestone
+          ? 'shared milestone'
+          : peTeachers
           ? [
               peParsed?.johnson || (peStdSplit && peStdSplit.johnsonIds.length > 0)
                 ? `${peTeachers.teacher1Name} ${peTeachers.teacher1Short}`
@@ -402,10 +519,20 @@ export function LandingDirectoryView({
               .filter(Boolean)
               .join(' ')
           : '';
+        const labNames =
+          cal.isScience && hasLabDayTag(entry.dayTag)
+            ? [
+                LAB_ROOM_SHORT_LABELS[resolveEntryLabRoom(entry, cal)],
+                ...(entry.labEquipmentIds || [])
+                  .map((id) => labEquipmentById.get(id)?.name || '')
+                  .filter(Boolean),
+              ].join(' ')
+            : '';
         const entryContentHay = [
           entry.dayTag || '',
           entry.topic,
           teacherAliases,
+          labNames,
           entry.notes,
           entry.date,
           formatShortDate(entry.date),
@@ -416,29 +543,35 @@ export function LandingDirectoryView({
 
         const fullHay = `${cal.name} ${cal.category} ${entryContentHay}`.toLowerCase();
 
-        // Every token must appear across course + entry
-        if (!tokens.every((t) => fullHay.includes(t))) continue;
+        if (!tokens.every((t) => fullHay.includes(t))) return;
 
-        // If the user hasn't picked a specific date or day-tag, avoid dumping hundreds
-        // of entries when the query only typed a course/department name like "Math".
         if (!selectedDate && selectedDayTag === 'all') {
           const matchesEntrySpecificContent = tokens.some((t) =>
             entryContentHay.includes(t)
           );
-          if (!matchesEntrySpecificContent) continue;
+          if (!matchesEntrySpecificContent) return;
         }
       }
 
-      const series = getSeriesFor(cal.id, entry.date);
-      const seriesKey = `${cal.id}::${series.startDate}::${series.endDate}`;
+      const series = getSeriesFor(cal.id, entry.date, teacher?.id);
+      const scope = teacher ? teacher.id : 'shared';
+      const seriesKey = `${cal.id}::${scope}::${series.startDate}::${series.endDate}`;
       if (!selectedDate && seenSeriesKeys.has(seriesKey)) {
-        continue;
+        return;
       }
       seenSeriesKeys.add(seriesKey);
 
-      const anchorEntry = selectedDate
-        ? entry
-        : entryByCalendarAndDate.get(`${cal.id}::${series.startDate}`) || entry;
+      let anchorEntry = entry;
+      if (!selectedDate) {
+        if (teacher) {
+          const startTe = teacherEntryByKeyAndDate.get(
+            `${cal.id}::${teacher.id}::${series.startDate}`
+          );
+          if (startTe) anchorEntry = teacherEntryToEntryDoc(startTe);
+        } else {
+          anchorEntry = entryByCalendarAndDate.get(`${cal.id}::${series.startDate}`) || entry;
+        }
+      }
 
       const startQuarter = getQuarterForDate(series.startDate, yearConfig.quarters);
       const endQuarter = getQuarterForDate(series.endDate, yearConfig.quarters);
@@ -450,12 +583,34 @@ export function LandingDirectoryView({
       matched.push({
         entry: anchorEntry,
         calendar: cal,
+        teacher,
+        isSharedMilestone,
         resolvedStandards,
         quarter: quarterLabel,
         seriesStartDate: series.startDate,
         seriesEndDate: series.endDate,
         seriesDayCount: series.dates.length,
       });
+    };
+
+    for (const entry of activeEntries) {
+      const cal = calendarById.get(entry.calendarId);
+      if (!cal) continue;
+      const calTeachers = teachersByCalendar.get(cal.id) || [];
+      const isSharedMilestone =
+        isCourseUsingTeacherSubCalendars(cal, calTeachers) && calTeachers.length > 0;
+      considerRecord(entry, cal, undefined, isSharedMilestone);
+    }
+
+    for (const te of teacherEntries) {
+      const cal = calendarById.get(te.calendarId);
+      const teacher = teacherById.get(te.teacherId);
+      if (!cal || !teacher) continue;
+      const calTeachers = teachersByCalendar.get(cal.id) || [];
+      if (!isCourseUsingTeacherSubCalendars(cal, calTeachers)) continue;
+      const asEntry = teacherEntryToEntryDoc(te);
+      if (!hasScheduledContent(asEntry)) continue;
+      considerRecord(asEntry, cal, teacher, false);
     }
 
     matched.sort((a, b) => {
@@ -466,20 +621,36 @@ export function LandingDirectoryView({
         CALENDAR_CATEGORIES.indexOf(a.calendar.category) -
         CALENDAR_CATEGORIES.indexOf(b.calendar.category);
       if (catDiff !== 0) return catDiff;
-      return a.calendar.order - b.calendar.order;
+      if (a.calendar.order !== b.calendar.order) {
+        return a.calendar.order - b.calendar.order;
+      }
+      return (a.teacher?.order ?? -1) - (b.teacher?.order ?? -1);
     });
 
     const validSelectedDate = /^\d{4}-\d{2}-\d{2}$/.test(selectedDate)
       ? selectedDate
       : '';
 
-    const scheduledAnyOnDateIds = new Set(
-      validSelectedDate
-        ? activeEntries
-            .filter((e) => e.date === validSelectedDate)
-            .map((e) => e.calendarId)
-        : []
-    );
+    const scheduledAnyOnDateIds = new Set<string>();
+    if (validSelectedDate) {
+      for (const e of activeEntries) {
+        if (e.date === validSelectedDate) scheduledAnyOnDateIds.add(e.calendarId);
+      }
+      for (const te of teacherEntries) {
+        if (te.date !== validSelectedDate) continue;
+        const cal = calendarById.get(te.calendarId);
+        const teacher = teacherById.get(te.teacherId);
+        const calTeachers = teachersByCalendar.get(te.calendarId) || [];
+        if (
+          cal &&
+          teacher &&
+          isCourseUsingTeacherSubCalendars(cal, calTeachers) &&
+          hasScheduledContent(teacherEntryToEntryDoc(te))
+        ) {
+          scheduledAnyOnDateIds.add(te.calendarId);
+        }
+      }
+    }
 
     const unscheduledCalendars =
       validSelectedDate && selectedDayTag === 'all' && trimmedQuery.length === 0
@@ -518,7 +689,10 @@ export function LandingDirectoryView({
     hasEntryFilter,
     trimmedQuery,
     entries,
+    teacherEntries,
     calendarById,
+    teacherById,
+    teachersByCalendar,
     standardById,
     selectedDepartment,
     selectedDate,
@@ -527,6 +701,7 @@ export function LandingDirectoryView({
     yearConfig.nonStudentDays,
     calendars,
     filteredCalendars.length,
+    labEquipmentById,
   ]);
 
   const totalMatchedDays = useMemo(
@@ -606,12 +781,23 @@ export function LandingDirectoryView({
               <span>{CALENDAR_CATEGORIES.length} Departments</span>
               <span aria-hidden="true">·</span>
               <span>
-                Search across all calendars by date, assessment (BM, PM, CFA, CA), standard, or topic
+                Search across all calendars by date, assessment (BM, PM, CFA, CA), lab, standard, or topic
               </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenHeatMap && (
+              <button
+                type="button"
+                onClick={onOpenHeatMap}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Flame className="w-3.5 h-3.5" />
+                Assessment Heat Map
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onOpenCompare}
@@ -824,9 +1010,15 @@ export function LandingDirectoryView({
                 {entrySearchData.rows.length === 0
                   ? 'No matching calendar entries found for the current filters.'
                   : selectedDate
-                  ? `${entrySearchData.rows.length} ${
-                      entrySearchData.rows.length === 1 ? 'course has' : 'courses have'
-                    } an entry scheduled on this date`
+                  ? entrySearchData.rows.length === uniqueCourseMatchCount
+                    ? `${uniqueCourseMatchCount} ${
+                        uniqueCourseMatchCount === 1 ? 'course has' : 'courses have'
+                      } an entry scheduled on this date`
+                    : `${entrySearchData.rows.length} scheduled ${
+                        entrySearchData.rows.length === 1 ? 'entry' : 'entries'
+                      } across ${uniqueCourseMatchCount} ${
+                        uniqueCourseMatchCount === 1 ? 'course' : 'courses'
+                      } on this date`
                   : totalMatchedDays > entrySearchData.rows.length
                   ? `${entrySearchData.rows.length} ${
                       entrySearchData.rows.length === 1 ? 'matching event' : 'matching events'
@@ -924,37 +1116,77 @@ export function LandingDirectoryView({
                           {items.map(
                             ({
                               entry,
+                              teacher,
+                              isSharedMilestone,
                               resolvedStandards,
                               quarter,
                               seriesStartDate,
                               seriesEndDate,
                               seriesDayCount,
-                            }) => (
-                              <button
-                                key={`${calendar.id}::${seriesStartDate}::${seriesEndDate}`}
-                                type="button"
-                                onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
-                                className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-indigo-50/50 hover:border-indigo-300 transition-colors flex items-start justify-between gap-3 cursor-pointer"
-                              >
-                                <div className="min-w-0 space-y-1.5 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="text-xs font-bold text-slate-900 tabular-nums">
-                                      {seriesDayCount > 1
-                                        ? `${getWeekdayShort(seriesStartDate)}, ${formatShortDate(seriesStartDate)} – ${getWeekdayShort(seriesEndDate)}, ${formatShortDate(seriesEndDate)}`
-                                        : `${getWeekdayShort(entry.date)}, ${formatShortDate(entry.date)}`}
-                                    </span>
-                                    {seriesDayCount > 1 && (
-                                      <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 tabular-nums">
-                                        {seriesDayCount} days
+                            }) => {
+                              const teacherTheme = teacher
+                                ? TEACHER_COLOR_THEMES[teacher.colorKey] ||
+                                  TEACHER_COLOR_THEMES.sky
+                                : null;
+                              return (
+                                <button
+                                  key={`${calendar.id}::${teacher?.id || 'shared'}::${seriesStartDate}::${seriesEndDate}::${entry.date}`}
+                                  type="button"
+                                  onClick={() =>
+                                    onJumpToCourseDate(
+                                      calendar.id,
+                                      entry.date,
+                                      teacher ? teacher.id : isSharedMilestone ? 'shared' : undefined
+                                    )
+                                  }
+                                  className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-indigo-50/50 hover:border-indigo-300 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+                                >
+                                  <div className="min-w-0 space-y-1.5 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                        {seriesDayCount > 1
+                                          ? `${getWeekdayShort(seriesStartDate)}, ${formatShortDate(seriesStartDate)} – ${getWeekdayShort(seriesEndDate)}, ${formatShortDate(seriesEndDate)}`
+                                          : `${getWeekdayShort(entry.date)}, ${formatShortDate(entry.date)}`}
                                       </span>
-                                    )}
-                                    {quarter && (
-                                      <span className="text-[10px] font-semibold text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                                        {quarter}
-                                      </span>
-                                    )}
-                                    {entry.dayTag && <DayTagBadge tag={entry.dayTag} />}
-                                  </div>
+                                      {teacher && teacherTheme && (
+                                        <span
+                                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold leading-none ${teacherTheme.badgeBg} ${teacherTheme.badgeText} ${teacherTheme.badgeBorder}`}
+                                          title={teacher.displayName}
+                                        >
+                                          <span
+                                            className={`w-1.5 h-1.5 rounded-full ${teacherTheme.dotBg}`}
+                                          />
+                                          {teacher.shortLabel}
+                                        </span>
+                                      )}
+                                      {isSharedMilestone && !teacher && (
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-white text-[10px] font-bold leading-none">
+                                          Shared
+                                        </span>
+                                      )}
+                                      {seriesDayCount > 1 && (
+                                        <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 tabular-nums">
+                                          {seriesDayCount} days
+                                        </span>
+                                      )}
+                                      {quarter && (
+                                        <span className="text-[10px] font-semibold text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                                          {quarter}
+                                        </span>
+                                      )}
+                                      {entry.dayTag && (
+                                        <DayTagBadge
+                                          tag={entry.dayTag}
+                                          labEquipmentCount={
+                                            calendar.isScience && hasLabDayTag(entry.dayTag)
+                                              ? (entry.labEquipmentIds || []).filter((id) =>
+                                                  labEquipmentById.has(id)
+                                                ).length
+                                              : 0
+                                          }
+                                        />
+                                      )}
+                                    </div>
 
                                   {(() => {
                                     const isPeShared = isPeSharedTeachersCourse(calendar);
@@ -1119,12 +1351,13 @@ export function LandingDirectoryView({
                                   })()}
                                 </div>
 
-                                <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-700 shrink-0 mt-0.5">
-                                  Open
-                                  <ChevronRight className="w-3.5 h-3.5" />
-                                </span>
-                              </button>
-                            )
+                                  <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-700 shrink-0 mt-0.5">
+                                    Open
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  </span>
+                                </button>
+                              );
+                            }
                           )}
                         </div>
                       </div>
@@ -1137,6 +1370,8 @@ export function LandingDirectoryView({
                     ({
                       entry,
                       calendar,
+                      teacher,
+                      isSharedMilestone,
                       resolvedStandards,
                       quarter,
                       seriesStartDate,
@@ -1144,9 +1379,13 @@ export function LandingDirectoryView({
                       seriesDayCount,
                     }) => {
                       const deptTheme = DEPARTMENT_THEMES[calendar.category];
+                      const teacherTheme = teacher
+                        ? TEACHER_COLOR_THEMES[teacher.colorKey] ||
+                          TEACHER_COLOR_THEMES.sky
+                        : null;
                       return (
                         <div
-                          key={`${calendar.id}::${seriesStartDate}::${seriesEndDate}::${entry.date}`}
+                          key={`${calendar.id}::${teacher?.id || 'shared'}::${seriesStartDate}::${seriesEndDate}::${entry.date}`}
                           className="px-5 py-3.5 hover:bg-slate-50/90 transition-colors flex flex-col sm:flex-row sm:items-start justify-between gap-3"
                         >
                           <div className="min-w-0 flex-1 space-y-1.5">
@@ -1167,22 +1406,55 @@ export function LandingDirectoryView({
                               )}
                               <button
                                 type="button"
-                                onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
+                                onClick={() =>
+                                  onJumpToCourseDate(
+                                    calendar.id,
+                                    entry.date,
+                                    teacher ? teacher.id : isSharedMilestone ? 'shared' : undefined
+                                  )
+                                }
                                 className="text-sm font-bold text-slate-900 hover:text-indigo-700 cursor-pointer"
                               >
                                 {calendar.name}
                               </button>
                               <CourseComboBadge calendar={calendar} compact />
+                              {teacher && teacherTheme && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-bold leading-none ${teacherTheme.badgeBg} ${teacherTheme.badgeText} ${teacherTheme.badgeBorder}`}
+                                  title={teacher.displayName}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${teacherTheme.dotBg}`}
+                                  />
+                                  {teacher.displayName}
+                                </span>
+                              )}
+                              {isSharedMilestone && !teacher && (
+                                <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[11px] font-bold leading-none">
+                                  Shared Event
+                                </span>
+                              )}
                               <span
                                 className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${deptTheme.badgeClasses}`}
                               >
                                 {calendar.category}
                               </span>
-                              {entry.dayTag && <DayTagBadge tag={entry.dayTag} />}
+                              {entry.dayTag && (
+                                <DayTagBadge
+                                  tag={entry.dayTag}
+                                  labEquipmentCount={
+                                    calendar.isScience && hasLabDayTag(entry.dayTag)
+                                      ? (entry.labEquipmentIds || []).filter((id) =>
+                                          labEquipmentById.has(id)
+                                        ).length
+                                      : 0
+                                  }
+                                />
+                              )}
                             </div>
 
                             {(() => {
-                              const isPeShared = isPeSharedTeachersCourse(calendar);
+                              const isPeShared = !teacher && isPeSharedTeachersCourse(calendar);
                               const peTeachers = isPeShared
                                 ? resolvePeSharedTeachers(calendar)
                                 : undefined;
@@ -1352,7 +1624,13 @@ export function LandingDirectoryView({
 
                           <button
                             type="button"
-                            onClick={() => onJumpToCourseDate(calendar.id, entry.date)}
+                            onClick={() =>
+                              onJumpToCourseDate(
+                                calendar.id,
+                                entry.date,
+                                teacher ? teacher.id : isSharedMilestone ? 'shared' : undefined
+                              )
+                            }
                             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg whitespace-nowrap shrink-0 self-start cursor-pointer"
                           >
                             {seriesDayCount > 1 ? 'Open Event' : 'Open Day'}
@@ -1446,6 +1724,9 @@ export function LandingDirectoryView({
                   const essentials = statsByCalendar.essentialCount.get(cal.id) || 0;
                   const totalStds = statsByCalendar.stdCount.get(cal.id) || 0;
                   const pacedDays = statsByCalendar.entryCount.get(cal.id) || 0;
+                  const calTeachers = teachersByCalendar.get(cal.id) || [];
+                  const usesSubCals =
+                    isCourseUsingTeacherSubCalendars(cal, calTeachers) && calTeachers.length > 0;
 
                   return (
                     <div key={cal.id} className={`group transition-colors ${theme.rowHover}`}>
@@ -1478,6 +1759,25 @@ export function LandingDirectoryView({
                               </>
                             )}
                           </div>
+                          {usesSubCals && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {calTeachers.map((t) => {
+                                const tTheme =
+                                  TEACHER_COLOR_THEMES[t.colorKey] || TEACHER_COLOR_THEMES.sky;
+                                return (
+                                  <span
+                                    key={t.id}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none ${tTheme.badgeBg} ${tTheme.badgeText} ${tTheme.badgeBorder}`}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${tTheme.dotBg}`}
+                                    />
+                                    {t.shortLabel}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
 
                         <ChevronRight

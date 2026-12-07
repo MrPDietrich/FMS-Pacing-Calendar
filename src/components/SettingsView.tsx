@@ -6,12 +6,14 @@ import {
   Download,
   Edit3,
   FileText,
+  FlaskConical,
   Lock,
   Plus,
   Shield,
   Trash2,
   Upload,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -24,39 +26,47 @@ import {
   type AdminEmailDoc,
   type CalendarCategory,
   type CalendarDoc,
+  type CourseTeacherDoc,
   type EntryDoc,
+  type LabEquipmentDoc,
+  type LabRoomId,
   type NonStudentDay,
   type NonStudentDayType,
   type SchoolYearConfigDoc,
   type SchoolYearQuarters,
+  type ScienceTeacherEmailDoc,
   type StaffProfileDoc,
   type StandardDoc,
+  type TeacherEntryDoc,
 } from '../types/pacing';
 import {
   buildDefaultSchoolYearConfig,
-  DEFAULT_PE_TEACHER_1,
-  DEFAULT_PE_TEACHER_2,
   formatSchoolYearLabel,
   formatShortDate,
   getDatesInRange,
   getEffectiveComboInfo,
   getNextSchoolYear,
-  isPeSharedTeachersCourse,
-  resolvePeSharedTeachers,
+  isCourseUsingTeacherSubCalendars,
 } from '../utils/calendarUtils';
 import { CourseComboBadge } from './CourseComboBadge';
+import { LabEquipmentManagerModal } from './LabEquipmentManagerModal';
 
 interface SettingsViewProps {
   user: User;
   isAdmin: boolean;
+  canEditLabEquipment: boolean;
   activeSchoolYear: string;
   availableSchoolYears: string[];
   yearConfig: SchoolYearConfigDoc;
   calendars: CalendarDoc[];
   standards: StandardDoc[];
   entries: EntryDoc[];
+  courseTeachers?: CourseTeacherDoc[];
+  teacherEntries?: TeacherEntryDoc[];
+  labEquipment: LabEquipmentDoc[];
   admins: AdminDoc[];
   adminEmails: AdminEmailDoc[];
+  scienceTeacherEmails: ScienceTeacherEmailDoc[];
   staffProfiles: StaffProfileDoc[];
   onChangeSchoolYear: (year: string) => void;
   onSaveYearConfig: (
@@ -83,14 +93,15 @@ interface SettingsViewProps {
       isScience: boolean;
       isCombo: boolean;
       comboGrades: string;
-      teacher1Name?: string;
-      teacher2Name?: string;
     }
   ) => Promise<void>;
   onDeleteCalendar: (calendarId: string) => Promise<void>;
+  onOpenCourseTeachersModal?: (calendarId: string) => void;
   onGrantAdmin: (email: string, matchedUid?: string) => Promise<void>;
   onRevokeAdminUid: (uid: string) => Promise<void>;
   onRevokeAdminEmail: (email: string) => Promise<void>;
+  onGrantScienceTeacher: (email: string) => Promise<void>;
+  onRevokeScienceTeacher: (email: string) => Promise<void>;
   onDownloadBackup: () => Promise<void>;
   onImportBackup: (
     payload: FullBackupPayload,
@@ -100,24 +111,58 @@ interface SettingsViewProps {
     calendarsRestored: number;
     standardsRestored: number;
     entriesRestored: number;
+    labEquipmentRestored: number;
+    lessonDockItemsRestored: number;
+    courseTeachersRestored: number;
+    teacherEntriesRestored: number;
+    courseUnitsRestored: number;
   }>;
+  onCreateLabEquipment: (data: {
+    labRoom: LabRoomId;
+    name: string;
+    quantity?: number | null;
+    notes?: string;
+  }) => Promise<string>;
+  onUpdateLabEquipment: (
+    itemId: string,
+    data: {
+      labRoom: LabRoomId;
+      name: string;
+      quantity?: number | null;
+      notes?: string;
+    }
+  ) => Promise<void>;
+  onDeleteLabEquipment: (itemId: string) => Promise<void>;
+  onSeedStarterLabEquipment: (labRoom: LabRoomId) => Promise<number>;
 }
 
 type DeleteTarget =
-  | { kind: 'course'; calendar: CalendarDoc; standardCount: number; entryCount: number }
+  | {
+      kind: 'course';
+      calendar: CalendarDoc;
+      standardCount: number;
+      entryCount: number;
+      teacherCount: number;
+      teacherEntryCount: number;
+    }
   | { kind: 'year'; schoolYear: string };
 
 export function SettingsView({
   user,
   isAdmin,
+  canEditLabEquipment,
   activeSchoolYear,
   availableSchoolYears,
   yearConfig,
   calendars,
   standards,
   entries,
+  courseTeachers = [],
+  teacherEntries = [],
+  labEquipment,
   admins,
   adminEmails,
+  scienceTeacherEmails,
   staffProfiles,
   onChangeSchoolYear,
   onSaveYearConfig,
@@ -126,11 +171,18 @@ export function SettingsView({
   onCreateCalendar,
   onUpdateCalendar,
   onDeleteCalendar,
+  onOpenCourseTeachersModal,
   onGrantAdmin,
   onRevokeAdminUid,
   onRevokeAdminEmail,
+  onGrantScienceTeacher,
+  onRevokeScienceTeacher,
   onDownloadBackup,
   onImportBackup,
+  onCreateLabEquipment,
+  onUpdateLabEquipment,
+  onDeleteLabEquipment,
+  onSeedStarterLabEquipment,
 }: SettingsViewProps) {
   // Add calendar state
   const [courseName, setCourseName] = useState('');
@@ -149,8 +201,6 @@ export function SettingsView({
   const [editCalIsScience, setEditCalIsScience] = useState(false);
   const [editCalIsCombo, setEditCalIsCombo] = useState(false);
   const [editCalComboGrades, setEditCalComboGrades] = useState('');
-  const [editCalTeacher1, setEditCalTeacher1] = useState('');
-  const [editCalTeacher2, setEditCalTeacher2] = useState('');
   const [savingCalEdit, setSavingCalEdit] = useState(false);
   const [calEditError, setCalEditError] = useState<string | null>(null);
 
@@ -166,6 +216,13 @@ export function SettingsView({
   const [grantingAdmin, setGrantingAdmin] = useState(false);
   const [adminStatusMsg, setAdminStatusMsg] = useState<string | null>(null);
   const [adminErrorMsg, setAdminErrorMsg] = useState<string | null>(null);
+
+  // Science teacher management state (Lab Equipment Editors)
+  const [selectedScienceUid, setSelectedScienceUid] = useState('');
+  const [newScienceEmail, setNewScienceEmail] = useState('');
+  const [grantingScience, setGrantingScience] = useState(false);
+  const [scienceStatusMsg, setScienceStatusMsg] = useState<string | null>(null);
+  const [scienceErrorMsg, setScienceErrorMsg] = useState<string | null>(null);
 
   // District calendar (quarters + non-student days) state
   const [startMonth, setStartMonth] = useState(yearConfig.startMonth);
@@ -205,6 +262,8 @@ export function SettingsView({
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [restoreErrorMsg, setRestoreErrorMsg] = useState<string | null>(null);
   const [restoreSuccessMsg, setRestoreSuccessMsg] = useState<string | null>(null);
+  const [labManagerOpen, setLabManagerOpen] = useState(false);
+  const [labManagerRoom, setLabManagerRoom] = useState<LabRoomId>('7-8-lab');
 
   useEffect(() => {
     setStartMonth(yearConfig.startMonth);
@@ -219,6 +278,35 @@ export function SettingsView({
     setNewYearStr(getNextSchoolYear(activeSchoolYear));
     setSourceYearForNew(activeSchoolYear);
   }, [activeSchoolYear]);
+
+  useEffect(() => {
+    if (labManagerOpen) return;
+    if (!deleteTarget && !restoreCandidate && !editingCalendar && !newYearOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (deleteTarget) {
+        if (!deletingTarget) setDeleteTarget(null);
+      } else if (restoreCandidate) {
+        if (!restoringBackup) setRestoreCandidate(null);
+      } else if (editingCalendar) {
+        if (!savingCalEdit) setEditingCalendar(null);
+      } else if (newYearOpen) {
+        if (!creatingYear) setNewYearOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [
+    labManagerOpen,
+    deleteTarget,
+    deletingTarget,
+    restoreCandidate,
+    restoringBackup,
+    editingCalendar,
+    savingCalEdit,
+    newYearOpen,
+    creatingYear,
+  ]);
 
   const handleSaveQuartersAndMonths = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -409,39 +497,18 @@ export function SettingsView({
 
   const openEditCalendarModal = (cal: CalendarDoc) => {
     const comboInfo = getEffectiveComboInfo(cal);
-    const peTeachers = resolvePeSharedTeachers(cal);
     setEditingCalendar(cal);
     setEditCalName(cal.name);
     setEditCalCategory(cal.category);
     setEditCalIsScience(cal.isScience);
     setEditCalIsCombo(comboInfo.isCombo);
     setEditCalComboGrades(comboInfo.comboGrades);
-    setEditCalTeacher1(peTeachers.teacher1Name);
-    setEditCalTeacher2(peTeachers.teacher2Name);
     setCalEditError(null);
   };
 
   const handleSaveCalendarEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCalendar || !editCalName.trim() || !isAdmin) return;
-    const isPeShared = isPeSharedTeachersCourse({
-      id: editingCalendar.id,
-      courseKey: editingCalendar.courseKey,
-      name: editCalName,
-      category: editCalCategory,
-    });
-    const cleanT1 = editCalTeacher1.replace(/:/g, '').trim().replace(/\s+/g, ' ');
-    const cleanT2 = editCalTeacher2.replace(/:/g, '').trim().replace(/\s+/g, ' ');
-    if (isPeShared) {
-      if (!cleanT1 || !cleanT2) {
-        setCalEditError('Please enter a name for both teachers.');
-        return;
-      }
-      if (cleanT1.toLowerCase() === cleanT2.toLowerCase()) {
-        setCalEditError('Please enter two different teacher names.');
-        return;
-      }
-    }
 
     setSavingCalEdit(true);
     setCalStatusMsg(null);
@@ -454,12 +521,6 @@ export function SettingsView({
         isScience: editCalIsScience,
         isCombo: editCalIsCombo,
         comboGrades: editCalIsCombo ? editCalComboGrades : '',
-        ...(isPeShared
-          ? {
-              teacher1Name: cleanT1,
-              teacher2Name: cleanT2,
-            }
-          : {}),
       });
       setCalStatusMsg(`Updated "${editCalName.trim()}".`);
       setEditingCalendar(null);
@@ -495,6 +556,30 @@ export function SettingsView({
       );
     } finally {
       setGrantingAdmin(false);
+    }
+  };
+
+  const handleGrantScienceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const pickedStaff = staffProfiles.find((s) => s.uid === selectedScienceUid);
+    const emailToGrant = (newScienceEmail.trim() || pickedStaff?.email || '').toLowerCase();
+    if (!emailToGrant) return;
+
+    setGrantingScience(true);
+    setScienceStatusMsg(null);
+    setScienceErrorMsg(null);
+    try {
+      await onGrantScienceTeacher(emailToGrant);
+      setSelectedScienceUid('');
+      setNewScienceEmail('');
+      setScienceStatusMsg(`Granted Science Lab Equipment editor access to ${emailToGrant}.`);
+    } catch (err) {
+      setScienceErrorMsg(
+        err instanceof Error ? err.message : 'Unable to grant Science Teacher access.'
+      );
+    } finally {
+      setGrantingScience(false);
     }
   };
 
@@ -1100,6 +1185,9 @@ export function SettingsView({
           {calendars.map((cal) => {
             const stdCount = standards.filter((s) => s.calendarId === cal.id).length;
             const entryCount = entries.filter((e) => e.calendarId === cal.id).length;
+            const calTeachers = courseTeachers.filter((t) => t.calendarId === cal.id);
+            const tEntryCount = teacherEntries.filter((e) => e.calendarId === cal.id).length;
+            const usesSubCals = isCourseUsingTeacherSubCalendars(cal, calTeachers);
             return (
               <div
                 key={cal.id}
@@ -1108,45 +1196,70 @@ export function SettingsView({
                 <div className="min-w-0 flex items-center gap-2 flex-wrap">
                   <span className="font-semibold text-slate-900 truncate">{cal.name}</span>
                   <CourseComboBadge calendar={cal} compact />
+                  {usesSubCals && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-semibold">
+                      <Users className="w-2.5 h-2.5" />
+                      {calTeachers.length} {calTeachers.length === 1 ? 'teacher' : 'teachers'}
+                    </span>
+                  )}
                   <span className="text-slate-500">
                     {cal.category}
                     {cal.isScience ? ' · CA NGSS' : ''}
                   </span>
                   <span className="text-[11px] text-slate-400 tabular-nums">
-                    ({stdCount} stds · {entryCount} paced days)
+                    ({stdCount} stds · {entryCount + tEntryCount} paced days)
                   </span>
                 </div>
-                {isAdmin && (
-                  <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
+                  {onOpenCourseTeachersModal && (
                     <button
                       type="button"
-                      onClick={() => openEditCalendarModal(cal)}
-                      aria-label={`Edit ${cal.name}`}
-                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                      onClick={() => onOpenCourseTeachersModal(cal.id)}
+                      aria-label={`Manage teachers for ${cal.name}`}
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                        usesSubCals
+                          ? 'text-indigo-700 bg-indigo-50 hover:bg-indigo-100'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Edit
+                      <Users className="w-3.5 h-3.5" />
+                      Teachers ({calTeachers.length})
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteTarget({
-                          kind: 'course',
-                          calendar: cal,
-                          standardCount: stdCount,
-                          entryCount,
-                        });
-                        setDeleteConfirmInput('');
-                        setDeleteErrorMsg(null);
-                      }}
-                      aria-label={`Delete ${cal.name}`}
-                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Delete
-                    </button>
-                  </div>
-                )}
+                  )}
+                  {isAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEditCalendarModal(cal)}
+                        aria-label={`Edit ${cal.name}`}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteTarget({
+                            kind: 'course',
+                            calendar: cal,
+                            standardCount: stdCount,
+                            entryCount,
+                            teacherCount: calTeachers.length,
+                            teacherEntryCount: tEntryCount,
+                          });
+                          setDeleteConfirmInput('');
+                          setDeleteErrorMsg(null);
+                        }}
+                        aria-label={`Delete ${cal.name}`}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -1158,8 +1271,48 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* 4. Administrators (No UID Required) & Safety Backup */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {/* 3b. Shared Science Lab Equipment */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+            <FlaskConical className="w-4 h-4 text-orange-600" />
+            Shared Science Lab Equipment
+          </h2>
+          <p className="text-xs text-slate-500">
+            Shared inventory for the 6th Grade Lab ({labEquipment.filter((i) => i.labRoom === '6th-lab').length}{' '}
+            items) and 7th/8th Grade Lab ({labEquipment.filter((i) => i.labRoom === '7-8-lab').length} items).{' '}
+            {canEditLabEquipment
+              ? 'You have edit access as a Science Teacher or Administrator.'
+              : 'View-only for general staff; Science Teachers (including SDC Science) and Administrators can edit.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setLabManagerRoom('6th-lab');
+              setLabManagerOpen(true);
+            }}
+            className="px-3 py-2 text-xs font-semibold text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg cursor-pointer"
+          >
+            6th Grade Lab
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setLabManagerRoom('7-8-lab');
+              setLabManagerOpen(true);
+            }}
+            className="px-3 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg cursor-pointer"
+          >
+            {canEditLabEquipment ? 'Manage 7th/8th & 6th Labs' : 'View 7th/8th & 6th Labs'}
+          </button>
+        </div>
+      </div>
+
+      {/* 4. Administrators, Science Teachers & Safety Backup */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <div className="space-y-6">
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <Shield className="w-4 h-4 text-slate-500" />
@@ -1275,6 +1428,121 @@ export function SettingsView({
               </button>
             </form>
           )}
+        </div>
+
+        {/* Science Teachers (Lab Equipment Editors) */}
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <FlaskConical className="w-4 h-4 text-orange-600" />
+            <h2>Science Teachers (Lab Equipment Editors)</h2>
+          </div>
+
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Science teachers (including SDC Science teachers) and administrators can add, edit, or
+            remove items from the Shared Lab Equipment inventory. All other staff can view the
+            equipment list read-only.
+          </p>
+
+          <div className="text-xs text-slate-700 space-y-1.5 border border-slate-200 rounded-lg p-3 bg-slate-50/50">
+            {scienceTeacherEmails.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No science teachers added yet (Administrators always have lab edit access).
+              </p>
+            ) : (
+              scienceTeacherEmails
+                .slice()
+                .sort((a, b) => a.email.localeCompare(b.email))
+                .map((rec) => (
+                  <div key={rec.email} className="flex items-center justify-between gap-2 py-0.5">
+                    <div className="font-mono text-slate-800 truncate">{rec.email}</div>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setScienceErrorMsg(null);
+                          setScienceStatusMsg(null);
+                          try {
+                            await onRevokeScienceTeacher(rec.email);
+                            setScienceStatusMsg(
+                              `Removed Science Teacher lab edit access for ${rec.email}.`
+                            );
+                          } catch (err) {
+                            setScienceErrorMsg(
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to revoke Science Teacher access.'
+                            );
+                          }
+                        }}
+                        className="text-xs text-red-600 hover:underline cursor-pointer shrink-0"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                ))
+            )}
+          </div>
+
+          {isAdmin && (
+            <form onSubmit={handleGrantScienceSubmit} className="pt-1 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-700">Add Science Teacher</div>
+
+              {staffProfiles.length > 0 && (
+                <select
+                  value={selectedScienceUid}
+                  onChange={(e) => {
+                    const uid = e.target.value;
+                    setSelectedScienceUid(uid);
+                    const profile = staffProfiles.find((s) => s.uid === uid);
+                    if (profile) {
+                      setNewScienceEmail(profile.email);
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-orange-600"
+                >
+                  <option value="">Choose a signed-in staff member...</option>
+                  {staffProfiles
+                    .slice()
+                    .sort((a, b) => a.displayName.localeCompare(b.displayName))
+                    .map((s) => (
+                      <option key={s.uid} value={s.uid}>
+                        {s.displayName} ({s.email})
+                      </option>
+                    ))}
+                </select>
+              )}
+
+              <input
+                type="email"
+                required
+                value={newScienceEmail}
+                onChange={(e) => {
+                  setNewScienceEmail(e.target.value);
+                  setSelectedScienceUid('');
+                }}
+                placeholder={`science-teacher@${ALLOWED_DOMAIN || 'gonzales.k12.ca.us'}`}
+                className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-orange-600"
+              />
+
+              {scienceErrorMsg && (
+                <p className="text-xs text-red-700 font-medium">{scienceErrorMsg}</p>
+              )}
+              {scienceStatusMsg && (
+                <p className="text-xs text-emerald-700 font-medium">{scienceStatusMsg}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={grantingScience || !newScienceEmail.trim()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-orange-600 rounded-lg hover:bg-orange-700 cursor-pointer disabled:opacity-50"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {grantingScience ? 'Granting...' : 'Grant Science Lab Access'}
+              </button>
+            </form>
+          )}
+        </div>
         </div>
 
         {/* Access Lock & Backup */}
@@ -1462,7 +1730,13 @@ export function SettingsView({
                   </p>
                   <ul className="list-disc list-inside font-medium text-slate-800 tabular-nums">
                     <li>{deleteTarget.standardCount} standards in this course</li>
-                    <li>{deleteTarget.entryCount} paced calendar days</li>
+                    <li>{deleteTarget.entryCount} shared/course paced calendar days</li>
+                    {(deleteTarget.teacherCount > 0 || deleteTarget.teacherEntryCount > 0) && (
+                      <li>
+                        {deleteTarget.teacherCount} teacher sub-calendars and{' '}
+                        {deleteTarget.teacherEntryCount} teacher entries
+                      </li>
+                    )}
                   </ul>
                 </div>
               ) : (
@@ -1577,6 +1851,21 @@ export function SettingsView({
                   {restoreCandidate.payload.calendars.length} courses ·{' '}
                   {restoreCandidate.payload.standards.length} standards ·{' '}
                   {restoreCandidate.payload.entries.length} paced calendar days
+                  {(restoreCandidate.payload.courseTeachers?.length || 0) > 0
+                    ? ` · ${restoreCandidate.payload.courseTeachers!.length} teacher sub-calendars`
+                    : ''}
+                  {(restoreCandidate.payload.teacherEntries?.length || 0) > 0
+                    ? ` · ${restoreCandidate.payload.teacherEntries!.length} teacher entries`
+                    : ''}
+                  {(restoreCandidate.payload.labEquipment?.length || 0) > 0
+                    ? ` · ${restoreCandidate.payload.labEquipment!.length} lab equipment items`
+                    : ''}
+                  {(restoreCandidate.payload.lessonDockItems?.length || 0) > 0
+                    ? ` · ${restoreCandidate.payload.lessonDockItems!.length} docked lessons`
+                    : ''}
+                  {(restoreCandidate.payload.courseUnits?.length || 0) > 0
+                    ? ` · ${restoreCandidate.payload.courseUnits!.length} unit containers`
+                    : ''}
                 </div>
               </div>
 
@@ -1638,7 +1927,7 @@ export function SettingsView({
                     const res = await onImportBackup(restoreCandidate.payload, restoreMode);
                     setRestoreCandidate(null);
                     setRestoreSuccessMsg(
-                      `Restored ${res.schoolYearsRestored} school year(s), ${res.calendarsRestored} course(s), ${res.standardsRestored} standard(s), and ${res.entriesRestored} calendar entry(s).`
+                      `Restored ${res.schoolYearsRestored} school year(s), ${res.calendarsRestored} course(s), ${res.standardsRestored} standard(s), ${res.entriesRestored} calendar entry(s), ${res.courseTeachersRestored} teacher sub-calendar(s), ${res.teacherEntriesRestored} teacher entry(s), ${res.labEquipmentRestored} lab equipment item(s), ${res.lessonDockItemsRestored} docked lesson(s), and ${res.courseUnitsRestored} unit container(s).`
                     );
                   } catch (err) {
                     setRestoreCandidate(null);
@@ -1782,78 +2071,6 @@ export function SettingsView({
                   </div>
                 )}
 
-                {isPeSharedTeachersCourse({
-                  id: editingCalendar.id,
-                  courseKey: editingCalendar.courseKey,
-                  name: editCalName,
-                  category: editCalCategory,
-                }) && (() => {
-                  const previewTeachers = resolvePeSharedTeachers({
-                    teacher1Name: editCalTeacher1,
-                    teacher2Name: editCalTeacher2,
-                  });
-                  return (
-                    <div className="mt-2 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                      <div className="text-[11px] font-bold text-slate-800">
-                        Shared PE Teacher Names ({yearConfig.label})
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label
-                              htmlFor="edit-cal-teacher-1"
-                              className="text-[11px] font-semibold text-slate-600"
-                            >
-                              Teacher 1 Name
-                            </label>
-                            <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold">
-                              {previewTeachers.teacher1Short}
-                            </span>
-                          </div>
-                          <input
-                            id="edit-cal-teacher-1"
-                            type="text"
-                            required
-                            maxLength={VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX}
-                            value={editCalTeacher1}
-                            onChange={(e) => {
-                              setEditCalTeacher1(e.target.value);
-                              if (calEditError) setCalEditError(null);
-                            }}
-                            placeholder={`e.g., ${DEFAULT_PE_TEACHER_1}`}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-sky-600"
-                          />
-                        </div>
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label
-                              htmlFor="edit-cal-teacher-2"
-                              className="text-[11px] font-semibold text-slate-600"
-                            >
-                              Teacher 2 Name
-                            </label>
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
-                              {previewTeachers.teacher2Short}
-                            </span>
-                          </div>
-                          <input
-                            id="edit-cal-teacher-2"
-                            type="text"
-                            required
-                            maxLength={VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX}
-                            value={editCalTeacher2}
-                            onChange={(e) => {
-                              setEditCalTeacher2(e.target.value);
-                              if (calEditError) setCalEditError(null);
-                            }}
-                            placeholder={`e.g., ${DEFAULT_PE_TEACHER_2}`}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
                 {calEditError && (
                   <p className="text-xs font-medium text-red-700">{calEditError}</p>
                 )}
@@ -1871,18 +2088,7 @@ export function SettingsView({
               </button>
               <button
                 type="submit"
-                disabled={
-                  savingCalEdit ||
-                  !editCalName.trim() ||
-                  (isPeSharedTeachersCourse({
-                    id: editingCalendar.id,
-                    courseKey: editingCalendar.courseKey,
-                    name: editCalName,
-                    category: editCalCategory,
-                  }) &&
-                    (!editCalTeacher1.replace(/:/g, '').trim() ||
-                      !editCalTeacher2.replace(/:/g, '').trim()))
-                }
+                disabled={savingCalEdit || !editCalName.trim()}
                 className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-45"
               >
                 {savingCalEdit ? 'Saving...' : 'Save Changes'}
@@ -1891,6 +2097,18 @@ export function SettingsView({
           </form>
         </div>
       )}
+
+      <LabEquipmentManagerModal
+        open={labManagerOpen}
+        canEdit={canEditLabEquipment}
+        initialLabRoom={labManagerRoom}
+        labEquipment={labEquipment}
+        onClose={() => setLabManagerOpen(false)}
+        onCreateItem={onCreateLabEquipment}
+        onUpdateItem={onUpdateLabEquipment}
+        onDeleteItem={onDeleteLabEquipment}
+        onSeedStarterItems={onSeedStarterLabEquipment}
+      />
     </div>
   );
 }

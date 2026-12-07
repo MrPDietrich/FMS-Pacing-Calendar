@@ -2,9 +2,11 @@ import type { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   setDoc,
@@ -16,19 +18,41 @@ import { ALLOWED_DOMAIN, SCHOOL_YEAR } from '../config/authConfig';
 import { SEED_CALENDARS, SEED_STANDARDS } from '../data/seedData';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  TEACHER_COLOR_KEYS,
   VALIDATION_LIMITS,
   type CalendarCategory,
   type CalendarDoc,
+  type CourseTeacherDoc,
+  type CourseUnitDoc,
   type EntryDoc,
+  type LabEquipmentDoc,
+  type LabRoomId,
+  type LessonDockDayPayload,
+  type LessonLink,
   type NgssModel,
   type SchoolYearConfigDoc,
   type StandardDoc,
   type StandardType,
+  type TeacherColorKey,
+  type TeacherEntryDoc,
+  type TeacherScope,
 } from '../types/pacing';
 import {
   buildDefaultSchoolYearConfig,
   buildInstructionalCopyPlan,
+  entryHasAnyContent,
   getCourseKey,
+  getDatesInRange,
+  getSchoolYearDateBounds,
+  hasLockableAssessmentTag,
+  isEntryDateLocked,
+  normalizeTeacherKey,
+  parsePeTeacherTopics,
+  resolvePeSharedTeachers,
+  resolvePeTeacherStandardIds,
+  resolveTeacherShortLabel,
+  sanitizeLessonLinks,
+  teacherEntryToEntryDoc,
   type ParsedStandardImportRow,
 } from '../utils/calendarUtils';
 
@@ -234,15 +258,21 @@ export interface YearBundle {
   calendars: CalendarDoc[];
   standards: StandardDoc[];
   entries: EntryDoc[];
+  courseTeachers: CourseTeacherDoc[];
+  teacherEntries: TeacherEntryDoc[];
+  courseUnits: CourseUnitDoc[];
 }
 
 export async function fetchYearBundle(schoolYear: string): Promise<YearBundle> {
   try {
-    const [yearSnap, calSnap, stdSnap, entrySnap] = await Promise.all([
+    const [yearSnap, calSnap, stdSnap, entrySnap, ctSnap, teSnap, unitSnap] = await Promise.all([
       getDoc(doc(db, 'schoolYears', schoolYear)),
       getDocs(query(collection(db, 'calendars'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'standards'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'entries'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear))),
     ]);
 
     const config: SchoolYearConfigDoc = yearSnap.exists()
@@ -266,7 +296,20 @@ export async function fetchYearBundle(schoolYear: string): Promise<YearBundle> {
       id: d.id,
     }));
 
-    return { config, calendars, standards, entries };
+    const courseTeachers = ctSnap.docs
+      .map((d) => ({ ...(d.data() as Omit<CourseTeacherDoc, 'id'>), id: d.id }))
+      .sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName));
+
+    const teacherEntries = teSnap.docs.map((d) => ({
+      ...(d.data() as Omit<TeacherEntryDoc, 'id'>),
+      id: d.id,
+    }));
+
+    const courseUnits = unitSnap.docs
+      .map((d) => ({ ...(d.data() as Omit<CourseUnitDoc, 'id'>), id: d.id }))
+      .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title));
+
+    return { config, calendars, standards, entries, courseTeachers, teacherEntries, courseUnits };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `schoolYears/${schoolYear}`);
   }
@@ -303,6 +346,7 @@ export async function createNewSchoolYear(params: {
     comboGrades?: string;
     teacher1Name?: string;
     teacher2Name?: string;
+    useTeacherSubCalendars?: boolean;
     order: number;
   }> = [];
 
@@ -341,6 +385,9 @@ export async function createNewSchoolYear(params: {
         ...(cleanComboGrades ? { comboGrades: cleanComboGrades } : {}),
         ...(cleanTeacher1 ? { teacher1Name: cleanTeacher1 } : {}),
         ...(cleanTeacher2 ? { teacher2Name: cleanTeacher2 } : {}),
+        ...(typeof srcCal.useTeacherSubCalendars === 'boolean'
+          ? { useTeacherSubCalendars: srcCal.useTeacherSubCalendars }
+          : {}),
         order: srcCal.order,
       });
     }
@@ -360,6 +407,9 @@ export async function createNewSchoolYear(params: {
         ...(cal.comboGrades ? { comboGrades: cal.comboGrades } : {}),
         ...(cal.teacher1Name ? { teacher1Name: cal.teacher1Name } : {}),
         ...(cal.teacher2Name ? { teacher2Name: cal.teacher2Name } : {}),
+        ...(typeof cal.useTeacherSubCalendars === 'boolean'
+          ? { useTeacherSubCalendars: cal.useTeacherSubCalendars }
+          : {}),
         order: cal.order,
         schoolYear: targetYear,
         createdByUid: user.uid,
@@ -420,18 +470,85 @@ export async function createNewSchoolYear(params: {
     });
   });
 
-  // 4a. Prepare copied pacing plan first so newly copied standards inherit exact plannedDays
+  // 4a. Prepare courseTeachers mapping BEFORE preparing copied teacherEntries so newly copied standards inherit plannedDays from both shared & teacher entries
+  const existingTargetCtSnap = await getDocs(
+    query(collection(db, 'courseTeachers'), where('schoolYear', '==', targetYear))
+  );
+  const existingCtByCalAndKey = new Map<string, string>();
+  for (const d of existingTargetCtSnap.docs) {
+    const data = d.data() as CourseTeacherDoc;
+    existingCtByCalAndKey.set(`${data.calendarId}__${data.teacherKey}`, d.id);
+  }
+
+  const teacherIdMap = new Map<string, string>();
+  const teachersToCreate: Array<{
+    id: string;
+    calendarId: string;
+    teacherKey: string;
+    displayName: string;
+    shortLabel: string;
+    colorKey: TeacherColorKey;
+    order: number;
+  }> = [];
+
+  for (const srcCt of sourceBundle.courseTeachers) {
+    const targetCalId = calendarIdMap.get(srcCt.calendarId);
+    if (!targetCalId) continue;
+    const existingCtId = existingCtByCalAndKey.get(`${targetCalId}__${srcCt.teacherKey}`);
+    if (existingCtId) {
+      teacherIdMap.set(srcCt.id, existingCtId);
+      continue;
+    }
+    const newCtId = makeCourseTeacherId();
+    teacherIdMap.set(srcCt.id, newCtId);
+    teachersToCreate.push({
+      id: newCtId,
+      calendarId: targetCalId,
+      teacherKey: srcCt.teacherKey,
+      displayName: srcCt.displayName,
+      shortLabel: srcCt.shortLabel,
+      colorKey: srcCt.colorKey,
+      order: srcCt.order,
+    });
+  }
+
+  // 4b. Prepare copied pacing plans (shared entries + teacherEntries) so newly copied standards inherit exact unique-day plannedDays
   const allPlannedWrites: Array<{
     calendarId: string;
     date: string;
     topic: string;
     notes: string;
     dayTag: string;
+    links?: LessonLink[];
     standardIds: string[];
     johnsonStandardIds?: string[];
     sancenStandardIds?: string[];
+    labRoom?: LabRoomId;
+    labEquipmentIds?: string[];
+    dateLocked?: boolean;
   }> = [];
-  const copiedDaysByNewStdId = new Map<string, number>();
+  const teacherEntryWrites: Array<{
+    calendarId: string;
+    teacherId: string;
+    date: string;
+    topic: string;
+    notes: string;
+    dayTag: string;
+    links?: LessonLink[];
+    standardIds: string[];
+    labRoom?: LabRoomId;
+    labEquipmentIds?: string[];
+    dateLocked?: boolean;
+  }> = [];
+  const copiedDatesByNewStdId = new Map<string, Set<string>>();
+  const recordCopiedStdDate = (stdId: string, date: string) => {
+    let set = copiedDatesByNewStdId.get(stdId);
+    if (!set) {
+      set = new Set<string>();
+      copiedDatesByNewStdId.set(stdId, set);
+    }
+    set.add(date);
+  };
 
   if (copyMode === 'copy-pacing') {
     const entriesBySourceCal = new Map<string, EntryDoc[]>();
@@ -454,7 +571,49 @@ export async function createNewSchoolYear(params: {
       for (const p of plan) {
         allPlannedWrites.push({ calendarId: targetCalId, ...p });
         for (const newStdId of p.standardIds) {
-          copiedDaysByNewStdId.set(newStdId, (copiedDaysByNewStdId.get(newStdId) || 0) + 1);
+          recordCopiedStdDate(newStdId, p.date);
+        }
+      }
+    }
+
+    if (sourceBundle.teacherEntries.length > 0) {
+      const tEntriesBySourceKey = new Map<string, EntryDoc[]>();
+      for (const te of sourceBundle.teacherEntries) {
+        const k = `${te.calendarId}__${te.teacherId}`;
+        const list = tEntriesBySourceKey.get(k) || [];
+        list.push(teacherEntryToEntryDoc(te));
+        tEntriesBySourceKey.set(k, list);
+      }
+
+      for (const srcCt of sourceBundle.courseTeachers) {
+        const targetCalId = calendarIdMap.get(srcCt.calendarId);
+        const targetTeacherId = teacherIdMap.get(srcCt.id);
+        if (!targetCalId || !targetTeacherId) continue;
+        const srcEntries = tEntriesBySourceKey.get(`${srcCt.calendarId}__${srcCt.id}`) || [];
+        if (srcEntries.length === 0) continue;
+        const plan = buildInstructionalCopyPlan(
+          srcEntries,
+          sourceBundle.config,
+          targetConfig,
+          standardIdMap
+        );
+        for (const p of plan) {
+          teacherEntryWrites.push({
+            calendarId: targetCalId,
+            teacherId: targetTeacherId,
+            date: p.date,
+            topic: p.topic,
+            notes: p.notes,
+            dayTag: p.dayTag,
+            ...(p.links && p.links.length > 0 ? { links: p.links } : {}),
+            standardIds: p.standardIds,
+            labRoom: p.labRoom,
+            labEquipmentIds: p.labEquipmentIds,
+            dateLocked: p.dateLocked,
+          });
+          for (const newStdId of p.standardIds) {
+            recordCopiedStdDate(newStdId, p.date);
+          }
         }
       }
     }
@@ -464,7 +623,7 @@ export async function createNewSchoolYear(params: {
     const chunk = standardsToCreate.slice(i, i + 15);
     const batch = writeBatch(db);
     for (const item of chunk) {
-      const copiedCount = copiedDaysByNewStdId.get(item.newId) || 0;
+      const copiedCount = copiedDatesByNewStdId.get(item.newId)?.size || 0;
       const rawPlanned =
         typeof item.std.plannedDays === 'number' && Number.isFinite(item.std.plannedDays)
           ? item.std.plannedDays
@@ -503,7 +662,7 @@ export async function createNewSchoolYear(params: {
     }
   }
 
-  // 4b. Write copied pacing entries mapped onto instructional days
+  // 4c. Write copied pacing entries mapped onto instructional days
   let entriesCreated = 0;
   if (copyMode === 'copy-pacing') {
     for (let i = 0; i < allPlannedWrites.length; i += 15) {
@@ -511,12 +670,14 @@ export async function createNewSchoolYear(params: {
       const batch = writeBatch(db);
       for (const item of chunk) {
         const entryId = `${item.calendarId}__${item.date}`;
+        const cleanLinks = sanitizeLessonLinks(item.links);
         batch.set(doc(db, 'entries', entryId), {
           calendarId: item.calendarId,
           date: item.date,
           topic: item.topic.slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
           notes: item.notes.slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
           dayTag: item.dayTag.slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
           standardIds: item.standardIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
           ...(Array.isArray(item.johnsonStandardIds)
             ? {
@@ -534,6 +695,13 @@ export async function createNewSchoolYear(params: {
                 ),
               }
             : {}),
+          ...buildLabFieldsPayload({
+            labRoom: item.labRoom,
+            labEquipmentIds: item.labEquipmentIds,
+          }),
+          ...(item.dateLocked && hasLockableAssessmentTag(item.dayTag)
+            ? { dateLocked: true }
+            : {}),
           schoolYear: targetYear,
           updatedBy,
           updatedByUid: user.uid,
@@ -546,6 +714,167 @@ export async function createNewSchoolYear(params: {
         handleFirestoreError(error, OperationType.CREATE, 'entries');
       }
       entriesCreated += chunk.length;
+    }
+  }
+
+  // 5. Commit courseTeachers BEFORE teacherEntries so Firestore exists() rules pass
+  for (let i = 0; i < teachersToCreate.length; i += 15) {
+    const chunk = teachersToCreate.slice(i, i + 15);
+    const batch = writeBatch(db);
+    for (const ct of chunk) {
+      batch.set(doc(db, 'courseTeachers', ct.id), {
+        id: ct.id,
+        calendarId: ct.calendarId,
+        teacherKey: ct.teacherKey,
+        displayName: ct.displayName.slice(0, VALIDATION_LIMITS.TEACHER_DISPLAY_NAME_MAX),
+        shortLabel: ct.shortLabel.slice(0, VALIDATION_LIMITS.TEACHER_SHORT_LABEL_MAX),
+        colorKey: ct.colorKey,
+        order: Math.min(Math.max(0, Math.round(ct.order)), 100),
+        schoolYear: targetYear,
+        createdByUid: user.uid,
+        updatedBy,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'courseTeachers');
+    }
+  }
+
+  // 6. Write copied teacherEntries when copyMode === 'copy-pacing'
+  if (copyMode === 'copy-pacing' && teacherEntryWrites.length > 0) {
+    for (let i = 0; i < teacherEntryWrites.length; i += 15) {
+      const chunk = teacherEntryWrites.slice(i, i + 15);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const tEntryId = `${item.calendarId}__${item.teacherId}__${item.date}`;
+        if (tEntryId.length > VALIDATION_LIMITS.ID_MAX) continue;
+        const cleanLinks = sanitizeLessonLinks(item.links);
+        batch.set(doc(db, 'teacherEntries', tEntryId), {
+          calendarId: item.calendarId,
+          teacherId: item.teacherId,
+          date: item.date,
+          topic: item.topic.slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+          notes: item.notes.slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+          dayTag: item.dayTag.slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+          standardIds: item.standardIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
+          ...buildLabFieldsPayload({
+            labRoom: item.labRoom,
+            labEquipmentIds: item.labEquipmentIds,
+          }),
+          ...(item.dateLocked && hasLockableAssessmentTag(item.dayTag)
+            ? { dateLocked: true }
+            : {}),
+          schoolYear: targetYear,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, 'teacherEntries');
+      }
+      entriesCreated += chunk.length;
+    }
+  }
+
+  // 7. Clone courseUnits mapped proportionally onto target instructional dates when copyMode === 'copy-pacing'
+  if (copyMode === 'copy-pacing' && sourceBundle.courseUnits.length > 0) {
+    const srcBounds = getSchoolYearDateBounds(sourceBundle.config);
+    const tgtBounds = getSchoolYearDateBounds(targetConfig);
+    const srcNonSet = new Set(sourceBundle.config.nonStudentDays.map((d) => d.date));
+    const tgtNonSet = new Set(targetConfig.nonStudentDays.map((d) => d.date));
+    const srcDays = getDatesInRange(
+      srcBounds.minDate,
+      srcBounds.maxDate,
+      false,
+      srcBounds.minDate,
+      srcBounds.maxDate,
+      srcNonSet
+    );
+    const tgtDays = getDatesInRange(
+      targetConfig.quarters.q1.start || tgtBounds.minDate,
+      tgtBounds.maxDate,
+      false,
+      tgtBounds.minDate,
+      tgtBounds.maxDate,
+      tgtNonSet
+    );
+
+    if (tgtDays.length > 0 && srcDays.length > 0) {
+      const existingUnitSnap = await getDocs(
+        query(collection(db, 'courseUnits'), where('schoolYear', '==', targetYear))
+      );
+      const existingUnitKeys = new Set<string>();
+      for (const d of existingUnitSnap.docs) {
+        const u = d.data() as CourseUnitDoc;
+        existingUnitKeys.add(
+          `${u.calendarId}__${u.teacherId || ''}__${u.title.trim().toLowerCase()}`
+        );
+      }
+
+      const mapDateToTgt = (dStr: string) => {
+        const found = srcDays.findIndex((d) => d >= dStr);
+        const idx = found >= 0 ? found : srcDays.length - 1;
+        return tgtDays[Math.min(idx, tgtDays.length - 1)];
+      };
+
+      const unitsToCreate: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const srcU of sourceBundle.courseUnits) {
+        const targetCalId = calendarIdMap.get(srcU.calendarId);
+        if (!targetCalId) continue;
+        const mappedTeacherId = srcU.teacherId ? teacherIdMap.get(srcU.teacherId) : undefined;
+        if (srcU.teacherId && !mappedTeacherId) continue;
+        const cleanTitle = srcU.title.trim().slice(0, VALIDATION_LIMITS.UNIT_TITLE_MAX);
+        if (!cleanTitle) continue;
+        const dedupKey = `${targetCalId}__${mappedTeacherId || ''}__${cleanTitle.toLowerCase()}`;
+        if (existingUnitKeys.has(dedupKey)) continue;
+        existingUnitKeys.add(dedupKey);
+
+        const newStart = mapDateToTgt(srcU.startDate);
+        const rawEnd = mapDateToTgt(srcU.endDate);
+        const newEnd = rawEnd >= newStart ? rawEnd : newStart;
+        const unitId = makeCourseUnitId();
+        const cleanNotes = (srcU.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
+
+        unitsToCreate.push({
+          id: unitId,
+          data: {
+            id: unitId,
+            calendarId: targetCalId,
+            ...(mappedTeacherId ? { teacherId: mappedTeacherId } : {}),
+            schoolYear: targetYear,
+            title: cleanTitle,
+            colorKey: TEACHER_COLOR_KEYS.includes(srcU.colorKey) ? srcU.colorKey : 'indigo',
+            startDate: newStart,
+            endDate: newEnd,
+            ...(cleanNotes ? { notes: cleanNotes } : {}),
+            createdByUid: user.uid,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      for (let i = 0; i < unitsToCreate.length; i += 15) {
+        const chunk = unitsToCreate.slice(i, i + 15);
+        const batch = writeBatch(db);
+        for (const u of chunk) {
+          batch.set(doc(db, 'courseUnits', u.id), u.data);
+        }
+        try {
+          await batch.commit();
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, 'courseUnits');
+        }
+      }
     }
   }
 
@@ -580,8 +909,15 @@ export async function copyCoursePacingFromPriorYear(params: {
   } = params;
 
   const sourceBundle = await fetchYearBundle(sourceSchoolYear);
+  const srcCalendar = sourceBundle.calendars.find((c) => c.id === sourceCalendarId);
   const srcStandards = sourceBundle.standards.filter((s) => s.calendarId === sourceCalendarId);
   const srcEntries = sourceBundle.entries.filter((e) => e.calendarId === sourceCalendarId);
+  const srcCourseTeachers = sourceBundle.courseTeachers
+    .filter((t) => t.calendarId === sourceCalendarId)
+    .sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName));
+  const srcTeacherEntries = sourceBundle.teacherEntries.filter(
+    (te) => te.calendarId === sourceCalendarId
+  );
 
   const targetBySourceId = new Map<string, string>();
   const targetByCode = new Map<string, string>();
@@ -611,18 +947,21 @@ export async function copyCoursePacingFromPriorYear(params: {
   );
 
   const updatedBy = getStaffAttribution(user);
+  let totalCopiedCount = plan.length;
   try {
     for (let i = 0; i < plan.length; i += 15) {
       const chunk = plan.slice(i, i + 15);
       const batch = writeBatch(db);
       for (const item of chunk) {
         const entryId = `${targetCalendarId}__${item.date}`;
+        const cleanLinks = sanitizeLessonLinks(item.links);
         batch.set(doc(db, 'entries', entryId), {
           calendarId: targetCalendarId,
           date: item.date,
           topic: item.topic.slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
           notes: item.notes.slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
           dayTag: item.dayTag.slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
           standardIds: item.standardIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
           ...(Array.isArray(item.johnsonStandardIds)
             ? {
@@ -640,6 +979,13 @@ export async function copyCoursePacingFromPriorYear(params: {
                 ),
               }
             : {}),
+          ...buildLabFieldsPayload({
+            labRoom: item.labRoom,
+            labEquipmentIds: item.labEquipmentIds,
+          }),
+          ...(item.dateLocked && hasLockableAssessmentTag(item.dayTag)
+            ? { dateLocked: true }
+            : {}),
           schoolYear: targetSchoolYear,
           updatedBy,
           updatedByUid: user.uid,
@@ -649,18 +995,217 @@ export async function copyCoursePacingFromPriorYear(params: {
       await batch.commit();
     }
 
-    // Automatically initialize plannedDays on target standards that do not have a baseline yet
-    const copiedCountByTargetStdId = new Map<string, number>();
+    const copiedDatesByTargetStdId = new Map<string, Set<string>>();
+    const addCopiedStdDate = (stdId: string, date: string) => {
+      let set = copiedDatesByTargetStdId.get(stdId);
+      if (!set) {
+        set = new Set<string>();
+        copiedDatesByTargetStdId.set(stdId, set);
+      }
+      set.add(date);
+    };
+
     for (const item of plan) {
       for (const id of item.standardIds) {
-        copiedCountByTargetStdId.set(id, (copiedCountByTargetStdId.get(id) || 0) + 1);
+        addCopiedStdDate(id, item.date);
       }
     }
+
+    // Also copy Teacher Sub-Calendars and teacherEntries if source course used them
+    if (srcTeacherEntries.length > 0 && srcCourseTeachers.length > 0) {
+      if (srcCalendar?.useTeacherSubCalendars) {
+        await updateDoc(doc(db, 'calendars', targetCalendarId), {
+          useTeacherSubCalendars: true,
+          updatedBy,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const existingTargetCtSnap = await getDocs(
+        query(collection(db, 'courseTeachers'), where('schoolYear', '==', targetSchoolYear))
+      );
+      const targetCtByKey = new Map<string, string>();
+      for (const d of existingTargetCtSnap.docs) {
+        const data = d.data() as CourseTeacherDoc;
+        if (data.calendarId === targetCalendarId) {
+          targetCtByKey.set(data.teacherKey, d.id);
+        }
+      }
+
+      const teacherIdMap = new Map<string, string>();
+      const teachersToCreate: Array<{
+        id: string;
+        src: CourseTeacherDoc;
+      }> = [];
+
+      for (const srcCt of srcCourseTeachers) {
+        const existingId = targetCtByKey.get(srcCt.teacherKey);
+        if (existingId) {
+          teacherIdMap.set(srcCt.id, existingId);
+        } else {
+          const newId = makeCourseTeacherId();
+          teacherIdMap.set(srcCt.id, newId);
+          teachersToCreate.push({ id: newId, src: srcCt });
+        }
+      }
+
+      for (let i = 0; i < teachersToCreate.length; i += 15) {
+        const chunk = teachersToCreate.slice(i, i + 15);
+        const batch = writeBatch(db);
+        for (const { id, src } of chunk) {
+          batch.set(doc(db, 'courseTeachers', id), {
+            id,
+            calendarId: targetCalendarId,
+            teacherKey: src.teacherKey,
+            displayName: src.displayName.slice(0, VALIDATION_LIMITS.TEACHER_DISPLAY_NAME_MAX),
+            shortLabel: src.shortLabel.slice(0, VALIDATION_LIMITS.TEACHER_SHORT_LABEL_MAX),
+            colorKey: TEACHER_COLOR_KEYS.includes(src.colorKey) ? src.colorKey : 'sky',
+            order: Math.min(Math.max(0, Math.round(src.order)), 100),
+            schoolYear: targetSchoolYear,
+            createdByUid: user.uid,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+
+      const teacherEntryWrites: Array<{
+        teacherId: string;
+        item: ReturnType<typeof buildInstructionalCopyPlan>[number];
+      }> = [];
+
+      for (const srcCt of srcCourseTeachers) {
+        const targetTeacherId = teacherIdMap.get(srcCt.id);
+        if (!targetTeacherId) continue;
+        const srcList = srcTeacherEntries
+          .filter((te) => te.teacherId === srcCt.id)
+          .map(teacherEntryToEntryDoc);
+        if (srcList.length === 0) continue;
+        const tPlan = buildInstructionalCopyPlan(
+          srcList,
+          sourceConfig,
+          targetConfig,
+          standardIdMap,
+          overrideTargetStartDate
+        );
+        for (const item of tPlan) {
+          teacherEntryWrites.push({ teacherId: targetTeacherId, item });
+          for (const id of item.standardIds) {
+            addCopiedStdDate(id, item.date);
+          }
+        }
+      }
+
+      for (let i = 0; i < teacherEntryWrites.length; i += 15) {
+        const chunk = teacherEntryWrites.slice(i, i + 15);
+        const batch = writeBatch(db);
+        for (const { teacherId, item } of chunk) {
+          const tEntryId = `${targetCalendarId}__${teacherId}__${item.date}`;
+          if (tEntryId.length > VALIDATION_LIMITS.ID_MAX) continue;
+          const cleanLinks = sanitizeLessonLinks(item.links);
+          batch.set(doc(db, 'teacherEntries', tEntryId), {
+            calendarId: targetCalendarId,
+            teacherId,
+            date: item.date,
+            topic: item.topic.slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+            notes: item.notes.slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+            dayTag: item.dayTag.slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
+            ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+            standardIds: item.standardIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
+            ...buildLabFieldsPayload({
+              labRoom: item.labRoom,
+              labEquipmentIds: item.labEquipmentIds,
+            }),
+            ...(item.dateLocked && hasLockableAssessmentTag(item.dayTag)
+              ? { dateLocked: true }
+              : {}),
+            schoolYear: targetSchoolYear,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        totalCopiedCount += chunk.length;
+      }
+    }
+
+    // Copy courseUnits from source year mapped proportionally onto target instructional dates
+    const srcUnits = sourceBundle.courseUnits.filter((u) => u.calendarId === sourceCalendarId);
+    if (srcUnits.length > 0) {
+      const srcBounds = getSchoolYearDateBounds(sourceConfig);
+      const tgtBounds = getSchoolYearDateBounds(targetConfig);
+      const srcNonSet = new Set(sourceConfig.nonStudentDays.map((d) => d.date));
+      const tgtNonSet = new Set(targetConfig.nonStudentDays.map((d) => d.date));
+      const srcDays = getDatesInRange(srcBounds.minDate, srcBounds.maxDate, false, srcBounds.minDate, srcBounds.maxDate, srcNonSet);
+      const tgtDays = getDatesInRange(
+        overrideTargetStartDate || targetConfig.quarters.q1.start || tgtBounds.minDate,
+        tgtBounds.maxDate,
+        false,
+        tgtBounds.minDate,
+        tgtBounds.maxDate,
+        tgtNonSet
+      );
+      if (tgtDays.length > 0 && srcDays.length > 0) {
+        const srcTeacherIdMap = new Map<string, string>();
+        if (srcCourseTeachers.length > 0) {
+          const tgtCtSnap = await getDocs(
+            query(collection(db, 'courseTeachers'), where('schoolYear', '==', targetSchoolYear))
+          );
+          const tgtByKey = new Map<string, string>();
+          for (const d of tgtCtSnap.docs) {
+            const ct = d.data() as CourseTeacherDoc;
+            if (ct.calendarId === targetCalendarId) tgtByKey.set(ct.teacherKey, d.id);
+          }
+          for (const sct of srcCourseTeachers) {
+            const matchId = tgtByKey.get(sct.teacherKey);
+            if (matchId) srcTeacherIdMap.set(sct.id, matchId);
+          }
+        }
+        const mapDateToTgt = (dStr: string) => {
+          const found = srcDays.findIndex((d) => d >= dStr);
+          const idx = found >= 0 ? found : srcDays.length - 1;
+          return tgtDays[Math.min(idx, tgtDays.length - 1)];
+        };
+        for (let i = 0; i < srcUnits.length; i += 15) {
+          const chunk = srcUnits.slice(i, i + 15);
+          const batch = writeBatch(db);
+          for (const srcU of chunk) {
+            const newStart = mapDateToTgt(srcU.startDate);
+            const rawEnd = mapDateToTgt(srcU.endDate);
+            const newEnd = rawEnd >= newStart ? rawEnd : newStart;
+            const unitId = makeCourseUnitId();
+            const mappedTeacherId = srcU.teacherId ? srcTeacherIdMap.get(srcU.teacherId) : undefined;
+            const cleanNotes = (srcU.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
+            batch.set(doc(db, 'courseUnits', unitId), {
+              id: unitId,
+              calendarId: targetCalendarId,
+              ...(mappedTeacherId ? { teacherId: mappedTeacherId } : {}),
+              schoolYear: targetSchoolYear,
+              title: srcU.title.trim().slice(0, VALIDATION_LIMITS.UNIT_TITLE_MAX),
+              colorKey: TEACHER_COLOR_KEYS.includes(srcU.colorKey) ? srcU.colorKey : 'indigo',
+              startDate: newStart,
+              endDate: newEnd,
+              ...(cleanNotes ? { notes: cleanNotes } : {}),
+              createdByUid: user.uid,
+              updatedBy,
+              updatedByUid: user.uid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+      }
+    }
+
+    // Automatically initialize plannedDays on target standards that do not have a baseline yet
     const baselineUpdates: Array<{ standardId: string; plannedDays: number }> = [];
     for (const tStd of targetStandards) {
       if (tStd.calendarId !== targetCalendarId) continue;
       if (tStd.plannedDays === null || tStd.plannedDays === undefined) {
-        const count = copiedCountByTargetStdId.get(tStd.id) || 0;
+        const count = copiedDatesByTargetStdId.get(tStd.id)?.size || 0;
         if (count > 0) {
           baselineUpdates.push({ standardId: tStd.id, plannedDays: count });
         }
@@ -673,17 +1218,29 @@ export async function copyCoursePacingFromPriorYear(params: {
     handleFirestoreError(error, OperationType.WRITE, 'entries');
   }
 
-  return plan.length;
+  return totalCopiedCount;
 }
 
 export async function exportFullBackupPayload(): Promise<Record<string, unknown>> {
   try {
-    const [yearsSnap, calSnap, stdSnap, entrySnap] = await Promise.all([
-      getDocs(query(collection(db, 'schoolYears'), where('schoolYear', '>=', '2020'))),
-      getDocs(query(collection(db, 'calendars'), where('schoolYear', '>=', '2020'))),
-      getDocs(query(collection(db, 'standards'), where('schoolYear', '>=', '2020'))),
-      getDocs(query(collection(db, 'entries'), where('schoolYear', '>=', '2020'))),
-    ]);
+    const [yearsSnap, calSnap, stdSnap, entrySnap, labSnap, dockSnap, ctSnap, teSnap, unitSnap] =
+      await Promise.all([
+        getDocs(query(collection(db, 'schoolYears'), where('schoolYear', '>=', '2020'))),
+        getDocs(query(collection(db, 'calendars'), where('schoolYear', '>=', '2020'))),
+        getDocs(query(collection(db, 'standards'), where('schoolYear', '>=', '2020'))),
+        getDocs(query(collection(db, 'entries'), where('schoolYear', '>=', '2020'))),
+        getDocs(
+          query(
+            collection(db, 'labEquipment'),
+            where('labRoom', 'in', ['6th-lab', '7-8-lab']),
+            limit(200)
+          )
+        ),
+        getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '>=', '2020'))),
+        getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '>=', '2020'))),
+        getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '>=', '2020'))),
+        getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '>=', '2020'))),
+      ]);
 
     return {
       exportedAt: new Date().toISOString(),
@@ -692,6 +1249,11 @@ export async function exportFullBackupPayload(): Promise<Record<string, unknown>
       calendars: calSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       standards: stdSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       entries: entrySnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      labEquipment: labSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      lessonDockItems: dockSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      courseTeachers: ctSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      teacherEntries: teSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      courseUnits: unitSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'backup');
@@ -705,6 +1267,11 @@ export interface FullBackupPayload {
   calendars: Array<Record<string, unknown>>;
   standards: Array<Record<string, unknown>>;
   entries: Array<Record<string, unknown>>;
+  labEquipment?: Array<Record<string, unknown>>;
+  lessonDockItems?: Array<Record<string, unknown>>;
+  courseTeachers?: Array<Record<string, unknown>>;
+  teacherEntries?: Array<Record<string, unknown>>;
+  courseUnits?: Array<Record<string, unknown>>;
 }
 
 export function parseFullBackupJson(rawText: string): FullBackupPayload {
@@ -730,14 +1297,34 @@ export function parseFullBackupJson(rawText: string): FullBackupPayload {
   const entries = Array.isArray(obj.entries)
     ? (obj.entries.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
     : [];
+  const labEquipment = Array.isArray(obj.labEquipment)
+    ? (obj.labEquipment.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
+    : [];
+  const lessonDockItems = Array.isArray(obj.lessonDockItems)
+    ? (obj.lessonDockItems.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
+    : [];
+  const courseTeachers = Array.isArray(obj.courseTeachers)
+    ? (obj.courseTeachers.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
+    : [];
+  const teacherEntries = Array.isArray(obj.teacherEntries)
+    ? (obj.teacherEntries.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
+    : [];
+  const courseUnits = Array.isArray(obj.courseUnits)
+    ? (obj.courseUnits.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
+    : [];
 
   if (
     schoolYears.length === 0 &&
     calendars.length === 0 &&
     standards.length === 0 &&
-    entries.length === 0
+    entries.length === 0 &&
+    labEquipment.length === 0 &&
+    lessonDockItems.length === 0 &&
+    courseTeachers.length === 0 &&
+    teacherEntries.length === 0 &&
+    courseUnits.length === 0
   ) {
-    throw new Error('Backup file does not contain any school years, calendars, standards, or entries.');
+    throw new Error('Backup file does not contain any school years, calendars, standards, entries, or lab equipment.');
   }
 
   return {
@@ -747,6 +1334,11 @@ export function parseFullBackupJson(rawText: string): FullBackupPayload {
     calendars,
     standards,
     entries,
+    labEquipment,
+    lessonDockItems,
+    courseTeachers,
+    teacherEntries,
+    courseUnits,
   };
 }
 
@@ -759,6 +1351,11 @@ export async function importFullBackupPayload(
   calendarsRestored: number;
   standardsRestored: number;
   entriesRestored: number;
+  labEquipmentRestored: number;
+  lessonDockItemsRestored: number;
+  courseTeachersRestored: number;
+  teacherEntriesRestored: number;
+  courseUnitsRestored: number;
 }> {
   const updatedBy = getStaffAttribution(user);
   const validYearRe = /^20[2-4][0-9]-20[2-4][0-9]$/;
@@ -776,23 +1373,53 @@ export async function importFullBackupPayload(
   const validTypes: StandardType[] = ['essential', 'supporting', 'prerequisite', 'unassigned'];
   const validNgss: NgssModel[] = ['integrated', 'discipline-specific', 'both', 'none'];
 
-  const [existingYearsSnap, existingCalsSnap, existingStdsSnap, existingEntriesSnap] =
-    await Promise.all([
-      getDocs(query(collection(db, 'schoolYears'), where('schoolYear', '>=', '2020'))),
-      getDocs(query(collection(db, 'calendars'), where('schoolYear', '>=', '2020'))),
-      getDocs(query(collection(db, 'standards'), where('schoolYear', '>=', '2020'))),
-      getDocs(query(collection(db, 'entries'), where('schoolYear', '>=', '2020'))),
-    ]);
+  const [
+    existingYearsSnap,
+    existingCalsSnap,
+    existingStdsSnap,
+    existingEntriesSnap,
+    existingLabSnap,
+    existingDockSnap,
+    existingCtSnap,
+    existingTeSnap,
+    existingUnitSnap,
+  ] = await Promise.all([
+    getDocs(query(collection(db, 'schoolYears'), where('schoolYear', '>=', '2020'))),
+    getDocs(query(collection(db, 'calendars'), where('schoolYear', '>=', '2020'))),
+    getDocs(query(collection(db, 'standards'), where('schoolYear', '>=', '2020'))),
+    getDocs(query(collection(db, 'entries'), where('schoolYear', '>=', '2020'))),
+    getDocs(
+      query(
+        collection(db, 'labEquipment'),
+        where('labRoom', 'in', ['6th-lab', '7-8-lab']),
+        limit(200)
+      )
+    ),
+    getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '>=', '2020'))),
+    getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '>=', '2020'))),
+    getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '>=', '2020'))),
+    getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '>=', '2020'))),
+  ]);
 
   const existingYearIds = new Set(existingYearsSnap.docs.map((d) => d.id));
   const existingCalIds = new Set(existingCalsSnap.docs.map((d) => d.id));
   const existingStdIds = new Set(existingStdsSnap.docs.map((d) => d.id));
   const existingEntryIds = new Set(existingEntriesSnap.docs.map((d) => d.id));
+  const existingLabIds = new Set(existingLabSnap.docs.map((d) => d.id));
+  const existingDockIds = new Set(existingDockSnap.docs.map((d) => d.id));
+  const existingCtIds = new Set(existingCtSnap.docs.map((d) => d.id));
+  const existingTeIds = new Set(existingTeSnap.docs.map((d) => d.id));
+  const existingUnitIds = new Set(existingUnitSnap.docs.map((d) => d.id));
 
   let schoolYearsRestored = 0;
   let calendarsRestored = 0;
   let standardsRestored = 0;
   let entriesRestored = 0;
+  let labEquipmentRestored = 0;
+  let lessonDockItemsRestored = 0;
+  let courseTeachersRestored = 0;
+  let teacherEntriesRestored = 0;
+  let courseUnitsRestored = 0;
 
   // 1. Restore schoolYears
   for (const raw of payload.schoolYears) {
@@ -904,6 +1531,10 @@ export async function importFullBackupPayload(
       typeof raw.courseKey === 'string' && validIdRe.test(raw.courseKey.trim())
         ? raw.courseKey.trim()
         : undefined;
+    const hasUseSubCals = typeof raw.useTeacherSubCalendars === 'boolean';
+    const useTeacherSubCalendars = hasUseSubCals
+      ? Boolean(raw.useTeacherSubCalendars)
+      : undefined;
 
     if (!existingCalIds.has(id)) {
       calCreates.push({
@@ -916,6 +1547,7 @@ export async function importFullBackupPayload(
         ...(comboGrades ? { comboGrades } : {}),
         ...(teacher1Name ? { teacher1Name } : {}),
         ...(teacher2Name ? { teacher2Name } : {}),
+        ...(typeof useTeacherSubCalendars === 'boolean' ? { useTeacherSubCalendars } : {}),
         order,
         schoolYear: sy,
         createdByUid: user.uid,
@@ -934,6 +1566,7 @@ export async function importFullBackupPayload(
           ...(comboGrades || isCombo === false ? { comboGrades } : {}),
           ...(teacher1Name !== undefined ? { teacher1Name } : {}),
           ...(teacher2Name !== undefined ? { teacher2Name } : {}),
+          ...(typeof useTeacherSubCalendars === 'boolean' ? { useTeacherSubCalendars } : {}),
           order,
           ...(courseKey ? { courseKey } : {}),
           updatedBy,
@@ -997,6 +1630,15 @@ export async function importFullBackupPayload(
         ? raw.plannedDays
         : undefined
     );
+    const verifiedDays = sanitizePlannedDays(
+      typeof raw.verifiedDays === 'number' || raw.verifiedDays === null
+        ? raw.verifiedDays
+        : undefined
+    );
+    const verifiedBy =
+      typeof raw.verifiedBy === 'string' && raw.verifiedBy.trim()
+        ? raw.verifiedBy.trim().slice(0, VALIDATION_LIMITS.UPDATED_BY_MAX)
+        : updatedBy;
     const pacingNote =
       typeof raw.pacingNote === 'string'
         ? raw.pacingNote.trim().slice(0, VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX)
@@ -1019,6 +1661,14 @@ export async function importFullBackupPayload(
           type,
           ngssModel,
           ...(plannedDays !== null ? { plannedDays } : {}),
+          ...(verifiedDays !== null
+            ? {
+                verifiedDays,
+                verifiedBy,
+                verifiedByUid: user.uid,
+                verifiedAt: serverTimestamp(),
+              }
+            : {}),
           ...(pacingNote ? { pacingNote } : {}),
           schoolYear: sy,
           updatedBy,
@@ -1038,6 +1688,19 @@ export async function importFullBackupPayload(
           type,
           ngssModel,
           plannedDays,
+          ...(verifiedDays !== null
+            ? {
+                verifiedDays,
+                verifiedBy,
+                verifiedByUid: user.uid,
+                verifiedAt: serverTimestamp(),
+              }
+            : {
+                verifiedDays: null,
+                verifiedBy: null,
+                verifiedByUid: null,
+                verifiedAt: null,
+              }),
           pacingNote: pacingNote ?? '',
           updatedBy,
           updatedByUid: user.uid,
@@ -1102,7 +1765,16 @@ export async function importFullBackupPayload(
     const standardIds = sanitizeStdIdList(raw.standardIds) ?? [];
     const johnsonStandardIds = sanitizeStdIdList(raw.johnsonStandardIds);
     const sancenStandardIds = sanitizeStdIdList(raw.sancenStandardIds);
+    const cleanLinks = sanitizeLessonLinks(
+      Array.isArray(raw.links) ? (raw.links as LessonLink[]) : undefined
+    );
+    const labRoom: LabRoomId | undefined =
+      raw.labRoom === '6th-lab' || raw.labRoom === '7-8-lab' ? raw.labRoom : undefined;
+    const labEquipmentIds = sanitizeStdIdList(raw.labEquipmentIds);
+    const dateLocked =
+      raw.dateLocked === true && hasLockableAssessmentTag(dayTag);
 
+    const labFields = buildLabFieldsPayload({ labRoom, labEquipmentIds });
     if (!existingEntryIds.has(entryId)) {
       entryCreates.push({
         id: entryId,
@@ -1112,9 +1784,12 @@ export async function importFullBackupPayload(
           topic,
           notes,
           dayTag,
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
           standardIds,
           ...(johnsonStandardIds !== undefined ? { johnsonStandardIds } : {}),
           ...(sancenStandardIds !== undefined ? { sancenStandardIds } : {}),
+          ...labFields,
+          ...(dateLocked ? { dateLocked: true } : {}),
           schoolYear: sy,
           updatedBy,
           updatedByUid: user.uid,
@@ -1129,9 +1804,13 @@ export async function importFullBackupPayload(
           topic,
           notes,
           dayTag,
+          links: cleanLinks,
           standardIds,
           ...(johnsonStandardIds !== undefined ? { johnsonStandardIds } : {}),
           ...(sancenStandardIds !== undefined ? { sancenStandardIds } : {}),
+          labRoom: labFields.labRoom ?? deleteField(),
+          labEquipmentIds: labFields.labEquipmentIds ?? deleteField(),
+          dateLocked,
           updatedBy,
           updatedByUid: user.uid,
           updatedAt: serverTimestamp(),
@@ -1161,11 +1840,499 @@ export async function importFullBackupPayload(
     handleFirestoreError(error, OperationType.WRITE, 'entries');
   }
 
+  // 5. Restore shared lab equipment (if present in backup)
+  const labCreates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const labUpdates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  for (const raw of payload.labEquipment || []) {
+    const id = String(raw.id || '').trim();
+    const labRoom: LabRoomId | null =
+      raw.labRoom === '6th-lab' || raw.labRoom === '7-8-lab' ? raw.labRoom : null;
+    const name = String(raw.name || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.LAB_EQUIPMENT_NAME_MAX);
+    if (!validIdRe.test(id) || !labRoom || !name) continue;
+    const quantity = sanitizeLabEquipmentQuantity(
+      typeof raw.quantity === 'number' || raw.quantity === null
+        ? raw.quantity
+        : undefined
+    );
+    const notes = String(raw.notes || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.LAB_EQUIPMENT_NOTES_MAX);
+
+    if (!existingLabIds.has(id)) {
+      labCreates.push({
+        id,
+        data: {
+          id,
+          labRoom,
+          name,
+          quantity,
+          notes,
+          createdByUid: user.uid,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+      existingLabIds.add(id);
+    } else if (mode === 'merge-overwrite') {
+      labUpdates.push({
+        id,
+        data: {
+          labRoom,
+          name,
+          quantity,
+          notes,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  try {
+    for (let i = 0; i < labCreates.length; i += 15) {
+      const batch = writeBatch(db);
+      for (const item of labCreates.slice(i, i + 15)) {
+        batch.set(doc(db, 'labEquipment', item.id), item.data);
+      }
+      await batch.commit();
+      labEquipmentRestored += Math.min(15, labCreates.length - i);
+    }
+    for (let i = 0; i < labUpdates.length; i += 100) {
+      const batch = writeBatch(db);
+      for (const item of labUpdates.slice(i, i + 100)) {
+        batch.update(doc(db, 'labEquipment', item.id), item.data);
+      }
+      await batch.commit();
+      labEquipmentRestored += Math.min(100, labUpdates.length - i);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'labEquipment');
+  }
+
+  // 6. Restore Lesson Dock items (if present in backup)
+  const dockCreates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const dockUpdates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const sanitizeStdIdListForDock = (val: unknown) =>
+    Array.isArray(val)
+      ? Array.from(
+          new Set(
+            val.filter(
+              (sid): sid is string => typeof sid === 'string' && validIdRe.test(sid)
+            )
+          )
+        ).slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX)
+      : undefined;
+
+  for (const raw of payload.lessonDockItems || []) {
+    const id = String(raw.id || '').trim();
+    const calendarId = String(raw.calendarId || '').trim();
+    const sy = String(raw.schoolYear || '').trim();
+    if (!validIdRe.test(id) || !existingCalIds.has(calendarId) || !validYearRe.test(sy)) {
+      continue;
+    }
+    const title =
+      String(raw.title || 'Docked Lesson')
+        .trim()
+        .slice(0, VALIDATION_LIMITS.LESSON_DOCK_TITLE_MAX) || 'Docked Lesson';
+    const teacherScope: TeacherScope =
+      raw.teacherScope === 'johnson' || raw.teacherScope === 'sancen'
+        ? raw.teacherScope
+        : 'all';
+    const sourceStartDate =
+      typeof raw.sourceStartDate === 'string' && validDateRe.test(raw.sourceStartDate)
+        ? raw.sourceStartDate
+        : undefined;
+    const dockTeacherId =
+      typeof raw.teacherId === 'string' && validIdRe.test(raw.teacherId.trim())
+        ? raw.teacherId.trim()
+        : undefined;
+    const rawDays = Array.isArray(raw.days) ? raw.days : [];
+    const cleanDays = rawDays
+      .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+      .slice(0, VALIDATION_LIMITS.LESSON_DOCK_DAYS_MAX)
+      .map((d) =>
+        sanitizeLessonDockDayPayload({
+          topic: String(d.topic || ''),
+          notes: String(d.notes || ''),
+          dayTag: String(d.dayTag || ''),
+          ...(Array.isArray(d.links)
+            ? { links: sanitizeLessonLinks(d.links as LessonLink[]) }
+            : {}),
+          standardIds: sanitizeStdIdListForDock(d.standardIds) ?? [],
+          ...(d.johnsonStandardIds !== undefined
+            ? { johnsonStandardIds: sanitizeStdIdListForDock(d.johnsonStandardIds) ?? [] }
+            : {}),
+          ...(d.sancenStandardIds !== undefined
+            ? { sancenStandardIds: sanitizeStdIdListForDock(d.sancenStandardIds) ?? [] }
+            : {}),
+          ...(d.labRoom === '6th-lab' || d.labRoom === '7-8-lab'
+            ? { labRoom: d.labRoom }
+            : {}),
+          ...(d.labEquipmentIds !== undefined
+            ? { labEquipmentIds: sanitizeStdIdListForDock(d.labEquipmentIds) ?? [] }
+            : {}),
+          ...(d.dateLocked === true ? { dateLocked: true } : {}),
+        })
+      );
+    if (cleanDays.length === 0) continue;
+
+    if (!existingDockIds.has(id)) {
+      dockCreates.push({
+        id,
+        data: {
+          id,
+          calendarId,
+          schoolYear: sy,
+          title,
+          teacherScope,
+          ...(dockTeacherId ? { teacherId: dockTeacherId } : {}),
+          ...(sourceStartDate ? { sourceStartDate } : {}),
+          days: cleanDays,
+          createdByUid: user.uid,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+      existingDockIds.add(id);
+    } else if (mode === 'merge-overwrite') {
+      dockUpdates.push({
+        id,
+        data: {
+          title,
+          teacherScope,
+          teacherId: dockTeacherId ?? deleteField(),
+          sourceStartDate: sourceStartDate ?? deleteField(),
+          days: cleanDays,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  try {
+    for (let i = 0; i < dockCreates.length; i += 15) {
+      const batch = writeBatch(db);
+      for (const item of dockCreates.slice(i, i + 15)) {
+        batch.set(doc(db, 'lessonDockItems', item.id), item.data);
+      }
+      await batch.commit();
+      lessonDockItemsRestored += Math.min(15, dockCreates.length - i);
+    }
+    for (let i = 0; i < dockUpdates.length; i += 100) {
+      const batch = writeBatch(db);
+      for (const item of dockUpdates.slice(i, i + 100)) {
+        batch.update(doc(db, 'lessonDockItems', item.id), item.data);
+      }
+      await batch.commit();
+      lessonDockItemsRestored += Math.min(100, dockUpdates.length - i);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'lessonDockItems');
+  }
+
+  // 7. Restore courseTeachers (must commit BEFORE teacherEntries!)
+  const ctCreates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const ctUpdates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  for (const raw of payload.courseTeachers || []) {
+    const id = String(raw.id || '').trim();
+    const calendarId = String(raw.calendarId || '').trim();
+    const sy = String(raw.schoolYear || '').trim();
+    if (!validIdRe.test(id) || !existingCalIds.has(calendarId) || !validYearRe.test(sy)) {
+      continue;
+    }
+    const displayName = String(raw.displayName || 'Teacher')
+      .replace(/:/g, '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.TEACHER_DISPLAY_NAME_MAX);
+    if (!displayName) continue;
+    const rawKey = typeof raw.teacherKey === 'string' ? raw.teacherKey.trim().toLowerCase() : '';
+    const teacherKey =
+      rawKey && VALIDATION_LIMITS.TEACHER_KEY_PATTERN.test(rawKey)
+        ? rawKey.slice(0, VALIDATION_LIMITS.TEACHER_KEY_MAX)
+        : normalizeTeacherKey(displayName);
+    const shortLabel = resolveTeacherShortLabel(
+      displayName,
+      typeof raw.shortLabel === 'string' ? raw.shortLabel : undefined
+    ).slice(0, VALIDATION_LIMITS.TEACHER_SHORT_LABEL_MAX);
+    const colorKey: TeacherColorKey = TEACHER_COLOR_KEYS.includes(raw.colorKey as TeacherColorKey)
+      ? (raw.colorKey as TeacherColorKey)
+      : 'sky';
+    const order =
+      typeof raw.order === 'number' && Number.isFinite(raw.order)
+        ? Math.min(Math.max(0, Math.round(raw.order)), 100)
+        : 0;
+
+    if (!existingCtIds.has(id)) {
+      ctCreates.push({
+        id,
+        data: {
+          id,
+          calendarId,
+          teacherKey,
+          displayName,
+          shortLabel,
+          colorKey,
+          order,
+          schoolYear: sy,
+          createdByUid: user.uid,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+      existingCtIds.add(id);
+    } else if (mode === 'merge-overwrite') {
+      ctUpdates.push({
+        id,
+        data: {
+          teacherKey,
+          displayName,
+          shortLabel,
+          colorKey,
+          order,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  try {
+    for (let i = 0; i < ctCreates.length; i += 15) {
+      const batch = writeBatch(db);
+      for (const item of ctCreates.slice(i, i + 15)) {
+        batch.set(doc(db, 'courseTeachers', item.id), item.data);
+      }
+      await batch.commit();
+      courseTeachersRestored += Math.min(15, ctCreates.length - i);
+    }
+    for (let i = 0; i < ctUpdates.length; i += 100) {
+      const batch = writeBatch(db);
+      for (const item of ctUpdates.slice(i, i + 100)) {
+        batch.update(doc(db, 'courseTeachers', item.id), item.data);
+      }
+      await batch.commit();
+      courseTeachersRestored += Math.min(100, ctUpdates.length - i);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'courseTeachers');
+  }
+
+  // 8. Restore teacherEntries
+  const teCreates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const teUpdates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  for (const raw of payload.teacherEntries || []) {
+    const calendarId = String(raw.calendarId || '').trim();
+    const teacherId = String(raw.teacherId || '').trim();
+    const date = String(raw.date || '').trim();
+    const sy = String(raw.schoolYear || '').trim();
+    if (
+      !validIdRe.test(calendarId) ||
+      !validIdRe.test(teacherId) ||
+      !validDateRe.test(date) ||
+      !validYearRe.test(sy)
+    ) {
+      continue;
+    }
+    if (!existingCalIds.has(calendarId) || !existingCtIds.has(teacherId)) continue;
+    const tEntryId = `${calendarId}__${teacherId}__${date}`;
+    if (!validIdRe.test(tEntryId)) continue;
+
+    const topic = String(raw.topic || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX);
+    const notes = String(raw.notes || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX);
+    const dayTag = String(raw.dayTag || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+    const standardIds = sanitizeStdIdListForDock(raw.standardIds) ?? [];
+    const cleanLinks = sanitizeLessonLinks(
+      Array.isArray(raw.links) ? (raw.links as LessonLink[]) : undefined
+    );
+    const labRoom: LabRoomId | undefined =
+      raw.labRoom === '6th-lab' || raw.labRoom === '7-8-lab' ? raw.labRoom : undefined;
+    const labEquipmentIds = sanitizeStdIdListForDock(raw.labEquipmentIds);
+    const dateLocked =
+      raw.dateLocked === true && hasLockableAssessmentTag(dayTag);
+
+    const teLabFields = buildLabFieldsPayload({ labRoom, labEquipmentIds });
+    if (!existingTeIds.has(tEntryId)) {
+      teCreates.push({
+        id: tEntryId,
+        data: {
+          calendarId,
+          teacherId,
+          date,
+          topic,
+          notes,
+          dayTag,
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+          standardIds,
+          ...teLabFields,
+          ...(dateLocked ? { dateLocked: true } : {}),
+          schoolYear: sy,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+      existingTeIds.add(tEntryId);
+    } else if (mode === 'merge-overwrite') {
+      teUpdates.push({
+        id: tEntryId,
+        data: {
+          topic,
+          notes,
+          dayTag,
+          links: cleanLinks,
+          standardIds,
+          labRoom: teLabFields.labRoom ?? deleteField(),
+          labEquipmentIds: teLabFields.labEquipmentIds ?? deleteField(),
+          dateLocked,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  try {
+    for (let i = 0; i < teCreates.length; i += 15) {
+      const batch = writeBatch(db);
+      for (const item of teCreates.slice(i, i + 15)) {
+        batch.set(doc(db, 'teacherEntries', item.id), item.data);
+      }
+      await batch.commit();
+      teacherEntriesRestored += Math.min(15, teCreates.length - i);
+    }
+    for (let i = 0; i < teUpdates.length; i += 100) {
+      const batch = writeBatch(db);
+      for (const item of teUpdates.slice(i, i + 100)) {
+        batch.update(doc(db, 'teacherEntries', item.id), item.data);
+      }
+      await batch.commit();
+      teacherEntriesRestored += Math.min(100, teUpdates.length - i);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'teacherEntries');
+  }
+
+  // 9. Restore courseUnits (if present in backup)
+  const unitCreates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const unitUpdates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  for (const raw of payload.courseUnits || []) {
+    const id = String(raw.id || '').trim();
+    const calendarId = String(raw.calendarId || '').trim();
+    const sy = String(raw.schoolYear || '').trim();
+    const startDate = String(raw.startDate || '').trim();
+    const endDate = String(raw.endDate || '').trim();
+    const title = String(raw.title || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.UNIT_TITLE_MAX);
+    if (
+      !validIdRe.test(id) ||
+      !existingCalIds.has(calendarId) ||
+      !validYearRe.test(sy) ||
+      !validDateRe.test(startDate) ||
+      !validDateRe.test(endDate) ||
+      endDate < startDate ||
+      !title
+    ) {
+      continue;
+    }
+    const unitTeacherId =
+      typeof raw.teacherId === 'string' &&
+      validIdRe.test(raw.teacherId.trim()) &&
+      existingCtIds.has(raw.teacherId.trim())
+        ? raw.teacherId.trim()
+        : undefined;
+    const colorKey: TeacherColorKey = TEACHER_COLOR_KEYS.includes(raw.colorKey as TeacherColorKey)
+      ? (raw.colorKey as TeacherColorKey)
+      : 'indigo';
+    const notes = String(raw.notes || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
+
+    if (!existingUnitIds.has(id)) {
+      unitCreates.push({
+        id,
+        data: {
+          id,
+          calendarId,
+          ...(unitTeacherId ? { teacherId: unitTeacherId } : {}),
+          schoolYear: sy,
+          title,
+          colorKey,
+          startDate,
+          endDate,
+          ...(notes ? { notes } : {}),
+          createdByUid: user.uid,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+      existingUnitIds.add(id);
+    } else if (mode === 'merge-overwrite') {
+      unitUpdates.push({
+        id,
+        data: {
+          ...(unitTeacherId ? { teacherId: unitTeacherId } : { teacherId: deleteField() }),
+          title,
+          colorKey,
+          startDate,
+          endDate,
+          notes,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  try {
+    for (let i = 0; i < unitCreates.length; i += 15) {
+      const batch = writeBatch(db);
+      for (const item of unitCreates.slice(i, i + 15)) {
+        batch.set(doc(db, 'courseUnits', item.id), item.data);
+      }
+      await batch.commit();
+      courseUnitsRestored += Math.min(15, unitCreates.length - i);
+    }
+    for (let i = 0; i < unitUpdates.length; i += 100) {
+      const batch = writeBatch(db);
+      for (const item of unitUpdates.slice(i, i + 100)) {
+        batch.update(doc(db, 'courseUnits', item.id), item.data);
+      }
+      await batch.commit();
+      courseUnitsRestored += Math.min(100, unitUpdates.length - i);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'courseUnits');
+  }
+
   return {
     schoolYearsRestored,
     calendarsRestored,
     standardsRestored,
     entriesRestored,
+    labEquipmentRestored,
+    lessonDockItemsRestored,
+    courseTeachersRestored,
+    teacherEntriesRestored,
+    courseUnitsRestored,
   };
 }
 
@@ -1176,6 +2343,7 @@ export interface PacingAdjustmentDecision {
 
 export interface CalendarEntryMutationContext {
   calendarEntries: EntryDoc[];
+  calendarTeacherEntries?: TeacherEntryDoc[];
   calendarStandards: StandardDoc[];
   pacingDecisions?: Record<string, PacingAdjustmentDecision>;
 }
@@ -1183,22 +2351,68 @@ export interface CalendarEntryMutationContext {
 async function syncAutoPlannedBaselines(
   user: User,
   calendarId: string,
-  simulatedStandardIdsByDate: Map<string, string[]>,
+  simulatedSharedByDate: Map<string, string[]> | null,
+  simulatedTeacherByKey: Map<string, { date: string; standardIds: string[] }> | null,
   touchedStandardIds: Set<string>,
   context: CalendarEntryMutationContext
 ): Promise<void> {
-  const oldCounts = new Map<string, number>();
+  const oldDatesByStd = new Map<string, Set<string>>();
+  const addOldDate = (stdId: string, date: string) => {
+    let set = oldDatesByStd.get(stdId);
+    if (!set) {
+      set = new Set<string>();
+      oldDatesByStd.set(stdId, set);
+    }
+    set.add(date);
+  };
   for (const e of context.calendarEntries) {
     if (e.calendarId !== calendarId) continue;
     for (const stdId of e.standardIds) {
-      oldCounts.set(stdId, (oldCounts.get(stdId) || 0) + 1);
+      addOldDate(stdId, e.date);
+    }
+  }
+  for (const te of context.calendarTeacherEntries || []) {
+    if (te.calendarId !== calendarId) continue;
+    for (const stdId of te.standardIds) {
+      addOldDate(stdId, te.date);
     }
   }
 
-  const newCounts = new Map<string, number>();
-  for (const stdIds of simulatedStandardIdsByDate.values()) {
-    for (const stdId of stdIds) {
-      newCounts.set(stdId, (newCounts.get(stdId) || 0) + 1);
+  const newDatesByStd = new Map<string, Set<string>>();
+  const addNewDate = (stdId: string, date: string) => {
+    let set = newDatesByStd.get(stdId);
+    if (!set) {
+      set = new Set<string>();
+      newDatesByStd.set(stdId, set);
+    }
+    set.add(date);
+  };
+  if (simulatedSharedByDate !== null) {
+    for (const [date, stdIds] of simulatedSharedByDate.entries()) {
+      for (const stdId of stdIds) {
+        addNewDate(stdId, date);
+      }
+    }
+  } else {
+    for (const e of context.calendarEntries) {
+      if (e.calendarId !== calendarId) continue;
+      for (const stdId of e.standardIds) {
+        addNewDate(stdId, e.date);
+      }
+    }
+  }
+  if (simulatedTeacherByKey !== null) {
+    for (const item of simulatedTeacherByKey.values()) {
+      for (const stdId of item.standardIds) {
+        addNewDate(stdId, item.date);
+      }
+    }
+  } else {
+    for (const te of context.calendarTeacherEntries || []) {
+      if (te.calendarId !== calendarId) continue;
+      for (const stdId of te.standardIds) {
+        addNewDate(stdId, te.date);
+      }
     }
   }
 
@@ -1210,8 +2424,8 @@ async function syncAutoPlannedBaselines(
 
   for (const std of context.calendarStandards) {
     if (std.calendarId !== calendarId) continue;
-    const oldC = oldCounts.get(std.id) || 0;
-    const newC = newCounts.get(std.id) || 0;
+    const oldC = oldDatesByStd.get(std.id)?.size || 0;
+    const newC = newDatesByStd.get(std.id)?.size || 0;
     const decision = context.pacingDecisions?.[std.id];
 
     if (decision) {
@@ -1261,6 +2475,38 @@ async function syncAutoPlannedBaselines(
   }
 }
 
+export interface EntryLabSelection {
+  labRoom?: LabRoomId;
+  labEquipmentIds?: string[];
+}
+
+function buildLabFieldsPayload(lab?: EntryLabSelection): {
+  labRoom?: LabRoomId;
+  labEquipmentIds?: string[];
+} {
+  if (!lab) return {};
+  const validRoom: LabRoomId | undefined =
+    lab.labRoom === '6th-lab' || lab.labRoom === '7-8-lab'
+      ? lab.labRoom
+      : undefined;
+  const cleanEqIds = Array.isArray(lab.labEquipmentIds)
+    ? Array.from(
+        new Set(
+          lab.labEquipmentIds.filter(
+            (id) =>
+              typeof id === 'string' &&
+              id.length >= 1 &&
+              id.length <= VALIDATION_LIMITS.ID_MAX
+          )
+        )
+      ).slice(0, VALIDATION_LIMITS.ENTRY_LAB_EQUIPMENT_IDS_MAX)
+    : [];
+  return {
+    ...(validRoom ? { labRoom: validRoom } : {}),
+    ...(cleanEqIds.length > 0 ? { labEquipmentIds: cleanEqIds } : {}),
+  };
+}
+
 export async function saveEntry(
   user: User,
   calendarId: string,
@@ -1270,7 +2516,10 @@ export async function saveEntry(
   dayTag: string,
   standardIds: string[],
   schoolYear: string = SCHOOL_YEAR,
-  context?: CalendarEntryMutationContext
+  context?: CalendarEntryMutationContext,
+  lab?: EntryLabSelection,
+  dateLocked?: boolean,
+  links?: LessonLink[]
 ): Promise<void> {
   const entryId = `${calendarId}__${date}`;
   const path = `entries/${entryId}`;
@@ -1279,13 +2528,19 @@ export async function saveEntry(
       0,
       VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
     );
+    const cleanDayTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+    const cleanDateLocked = Boolean(dateLocked && hasLockableAssessmentTag(cleanDayTag));
+    const cleanLinks = sanitizeLessonLinks(links);
     await setDoc(doc(db, 'entries', entryId), {
       calendarId,
       date,
       topic: topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
       notes: notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
-      dayTag: dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
+      dayTag: cleanDayTag,
+      ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
       standardIds: cleanIds,
+      ...buildLabFieldsPayload(lab),
+      dateLocked: cleanDateLocked,
       schoolYear,
       updatedBy: getStaffAttribution(user),
       updatedByUid: user.uid,
@@ -1302,7 +2557,7 @@ export async function saveEntry(
       }
       simulated.set(date, cleanIds);
       const touched = new Set<string>([...prevIdsForDate, ...cleanIds]);
-      await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
+      await syncAutoPlannedBaselines(user, calendarId, simulated, null, touched, context);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1319,7 +2574,10 @@ export async function applyEntryToDateRange(
   standardIds: string[],
   schoolYear: string = SCHOOL_YEAR,
   context?: CalendarEntryMutationContext,
-  clearDates: string[] = []
+  clearDates: string[] = [],
+  lab?: EntryLabSelection,
+  dateLocked?: boolean,
+  links?: LessonLink[]
 ): Promise<void> {
   const path = 'entries';
   try {
@@ -1331,6 +2589,9 @@ export async function applyEntryToDateRange(
     const cleanTopic = topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX);
     const cleanNotes = notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX);
     const cleanDayTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+    const cleanDateLocked = Boolean(dateLocked && hasLockableAssessmentTag(cleanDayTag));
+    const cleanLinks = sanitizeLessonLinks(links);
+    const labFields = buildLabFieldsPayload(lab);
 
     const dateSet = new Set(dates);
     const datesToDelete = Array.from(new Set(clearDates)).filter(
@@ -1356,7 +2617,10 @@ export async function applyEntryToDateRange(
             topic: cleanTopic,
             notes: cleanNotes,
             dayTag: cleanDayTag,
+            ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
             standardIds: cleanIds,
+            ...labFields,
+            dateLocked: cleanDateLocked,
             schoolYear,
             updatedBy,
             updatedByUid: user.uid,
@@ -1386,7 +2650,7 @@ export async function applyEntryToDateRange(
       for (const d of dates) {
         simulated.set(d, cleanIds);
       }
-      await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
+      await syncAutoPlannedBaselines(user, calendarId, simulated, null, touched, context);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1400,9 +2664,13 @@ export type BatchEntryOperation =
       topic: string;
       notes: string;
       dayTag: string;
+      links?: LessonLink[];
       standardIds: string[];
       johnsonStandardIds?: string[];
       sancenStandardIds?: string[];
+      labRoom?: LabRoomId;
+      labEquipmentIds?: string[];
+      dateLocked?: boolean;
     }
   | {
       kind: 'delete';
@@ -1449,15 +2717,26 @@ export async function applyBatchEntryOperations(
                 VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
               )
             : undefined;
+          const cleanDayTag = op.dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+          const cleanDateLocked = Boolean(
+            op.dateLocked && hasLockableAssessmentTag(cleanDayTag)
+          );
+          const cleanLinks = sanitizeLessonLinks(op.links);
           batch.set(entryRef, {
             calendarId,
             date: op.date,
             topic: op.topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
             notes: op.notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
-            dayTag: op.dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
+            dayTag: cleanDayTag,
+            ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
             standardIds: cleanIds,
             ...(cleanJIds !== undefined ? { johnsonStandardIds: cleanJIds } : {}),
             ...(cleanSIds !== undefined ? { sancenStandardIds: cleanSIds } : {}),
+            ...buildLabFieldsPayload({
+              labRoom: op.labRoom,
+              labEquipmentIds: op.labEquipmentIds,
+            }),
+            dateLocked: cleanDateLocked,
             schoolYear,
             updatedBy,
             updatedByUid: user.uid,
@@ -1491,7 +2770,7 @@ export async function applyBatchEntryOperations(
           simulated.set(op.date, cleanIds);
         }
       }
-      await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
+      await syncAutoPlannedBaselines(user, calendarId, simulated, null, touched, context);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1518,7 +2797,7 @@ export async function deleteEntry(
         }
         simulated.set(e.date, e.standardIds);
       }
-      await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
+      await syncAutoPlannedBaselines(user, calendarId, simulated, null, touched, context);
     }
     await deleteDoc(doc(db, 'entries', entryId));
   } catch (error) {
@@ -1548,7 +2827,7 @@ export async function deleteEntriesRange(
         }
         simulated.set(e.date, e.standardIds);
       }
-      await syncAutoPlannedBaselines(user, calendarId, simulated, touched, context);
+      await syncAutoPlannedBaselines(user, calendarId, simulated, null, touched, context);
     }
 
     for (let i = 0; i < uniqueDates.length; i += 100) {
@@ -1699,6 +2978,86 @@ export async function updateStandardPacingPlan(
   }
 }
 
+export async function verifyStandardActualDays(
+  user: User,
+  standardId: string,
+  verifiedDays: number | null,
+  options?: {
+    plannedDays?: number | null;
+    pacingNote?: string;
+  }
+): Promise<void> {
+  const path = `standards/${standardId}`;
+  const cleanVerified = sanitizePlannedDays(verifiedDays);
+  const attribution = getStaffAttribution(user);
+  const payload: Record<string, unknown> =
+    cleanVerified !== null
+      ? {
+          verifiedDays: cleanVerified,
+          verifiedBy: attribution,
+          verifiedByUid: user.uid,
+          verifiedAt: serverTimestamp(),
+          updatedBy: attribution,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        }
+      : {
+          verifiedDays: null,
+          verifiedBy: null,
+          verifiedByUid: null,
+          verifiedAt: null,
+          updatedBy: attribution,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        };
+
+  if (options && options.plannedDays !== undefined) {
+    payload.plannedDays = sanitizePlannedDays(options.plannedDays);
+  }
+  if (options && options.pacingNote !== undefined) {
+    payload.pacingNote = options.pacingNote
+      .trim()
+      .slice(0, VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX);
+  }
+
+  try {
+    await updateDoc(doc(db, 'standards', standardId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function batchVerifyStandards(
+  user: User,
+  items: Array<{ standardId: string; verifiedDays: number }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const path = 'standards';
+  const attribution = getStaffAttribution(user);
+  try {
+    for (let i = 0; i < items.length; i += 100) {
+      const chunk = items.slice(i, i + 100);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const cleanVerified = sanitizePlannedDays(item.verifiedDays) ?? 0;
+        batch.update(doc(db, 'standards', item.standardId), {
+          verifiedDays: cleanVerified,
+          verifiedBy: attribution,
+          verifiedByUid: user.uid,
+          verifiedAt: serverTimestamp(),
+          updatedBy: attribution,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return items.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function setBaselinePlannedDays(
   user: User,
   updates: Array<{
@@ -1745,18 +3104,32 @@ export async function resetStandardPacingAndEntries(
   options: {
     removeCalendarEntries: boolean;
     deleteSoloDayEntries: boolean;
-  }
+  },
+  calendarTeacherEntries: TeacherEntryDoc[] = [],
+  teacherScope: string | null = null
 ): Promise<void> {
   const path = `standards/${standardId}`;
   const updatedBy = getStaffAttribution(user);
   try {
-    const matchingEntries = calendarEntries.filter(
+    const allMatchingShared = calendarEntries.filter(
       (e) => e.calendarId === calendarId && e.standardIds.includes(standardId)
     );
+    const allMatchingTeacher = calendarTeacherEntries.filter(
+      (te) => te.calendarId === calendarId && te.standardIds.includes(standardId)
+    );
 
-    if (options.removeCalendarEntries && matchingEntries.length > 0) {
-      for (let i = 0; i < matchingEntries.length; i += 150) {
-        const chunk = matchingEntries.slice(i, i + 150);
+    const matchingSharedToEdit =
+      teacherScope && teacherScope !== '__shared__' ? [] : allMatchingShared;
+    const matchingTeacherToEdit =
+      teacherScope === '__shared__'
+        ? []
+        : teacherScope
+        ? allMatchingTeacher.filter((te) => te.teacherId === teacherScope)
+        : allMatchingTeacher;
+
+    if (options.removeCalendarEntries) {
+      for (let i = 0; i < matchingSharedToEdit.length; i += 150) {
+        const chunk = matchingSharedToEdit.slice(i, i + 150);
         const batch = writeBatch(db);
         for (const entry of chunk) {
           const entryId = entry.id || `${calendarId}__${entry.date}`;
@@ -1786,14 +3159,65 @@ export async function resetStandardPacingAndEntries(
         }
         await batch.commit();
       }
+
+      for (let i = 0; i < matchingTeacherToEdit.length; i += 150) {
+        const chunk = matchingTeacherToEdit.slice(i, i + 150);
+        const batch = writeBatch(db);
+        for (const tEntry of chunk) {
+          const tEntryId = tEntry.id || `${calendarId}__${tEntry.teacherId}__${tEntry.date}`;
+          const tEntryRef = doc(db, 'teacherEntries', tEntryId);
+          const remainingIds = tEntry.standardIds.filter((id) => id !== standardId);
+          if (options.deleteSoloDayEntries && remainingIds.length === 0) {
+            batch.delete(tEntryRef);
+          } else {
+            batch.update(tEntryRef, {
+              standardIds: remainingIds,
+              updatedBy,
+              updatedByUid: user.uid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+      }
     }
 
+    const editedSharedIds = new Set(matchingSharedToEdit.map((e) => e.id));
+    const editedTeacherIds = new Set(matchingTeacherToEdit.map((te) => te.id));
+
+    const computeRemainingUniqueDateCount = () => {
+      const dates = new Set<string>();
+      for (const e of allMatchingShared) {
+        if (!options.removeCalendarEntries || !editedSharedIds.has(e.id)) {
+          dates.add(e.date);
+        }
+      }
+      for (const te of allMatchingTeacher) {
+        if (!options.removeCalendarEntries || !editedTeacherIds.has(te.id)) {
+          dates.add(te.date);
+        }
+      }
+      return dates.size;
+    };
+
+    const remainingUniqueDays = computeRemainingUniqueDateCount();
+    const scopedUniqueDays = new Set<string>([
+      ...matchingSharedToEdit.map((e) => e.date),
+      ...matchingTeacherToEdit.map((te) => te.date),
+    ]).size;
+
     const nextPlanned = options.removeCalendarEntries
-      ? null
-      : Math.min(matchingEntries.length, VALIDATION_LIMITS.STANDARD_PLANNED_DAYS_MAX);
+      ? remainingUniqueDays > 0
+        ? Math.min(remainingUniqueDays, VALIDATION_LIMITS.STANDARD_PLANNED_DAYS_MAX)
+        : null
+      : Math.min(scopedUniqueDays, VALIDATION_LIMITS.STANDARD_PLANNED_DAYS_MAX);
 
     await updateDoc(doc(db, 'standards', standardId), {
       plannedDays: nextPlanned,
+      verifiedDays: null,
+      verifiedBy: null,
+      verifiedByUid: null,
+      verifiedAt: null,
       pacingNote: '',
       updatedBy,
       updatedByUid: user.uid,
@@ -2032,15 +3456,23 @@ export async function deleteCalendar(
 ): Promise<void> {
   const path = `calendars/${calendarId}`;
   try {
-    // Clean up associated standards and entries in this school year (single-field query avoids composite index)
-    const [stdSnap, entrySnap] = await Promise.all([
+    // Clean up associated standards, entries, lesson dock items, courseTeachers, teacherEntries, and courseUnits
+    const [stdSnap, entrySnap, dockSnap, ctSnap, teSnap, unitSnap] = await Promise.all([
       getDocs(query(collection(db, 'standards'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'entries'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear))),
     ]);
 
     const refsToDelete = [
       ...stdSnap.docs.filter((d) => d.data().calendarId === calendarId).map((d) => d.ref),
       ...entrySnap.docs.filter((d) => d.data().calendarId === calendarId).map((d) => d.ref),
+      ...dockSnap.docs.filter((d) => d.data().calendarId === calendarId).map((d) => d.ref),
+      ...ctSnap.docs.filter((d) => d.data().calendarId === calendarId).map((d) => d.ref),
+      ...teSnap.docs.filter((d) => d.data().calendarId === calendarId).map((d) => d.ref),
+      ...unitSnap.docs.filter((d) => d.data().calendarId === calendarId).map((d) => d.ref),
     ];
 
     for (let i = 0; i < refsToDelete.length; i += 150) {
@@ -2399,16 +3831,24 @@ export async function deleteSchoolYear(schoolYear: string): Promise<void> {
   }
   const path = `schoolYears/${schoolYear}`;
   try {
-    const [entrySnap, stdSnap, calSnap] = await Promise.all([
+    const [entrySnap, stdSnap, calSnap, dockSnap, ctSnap, teSnap, unitSnap] = await Promise.all([
       getDocs(query(collection(db, 'entries'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'standards'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'calendars'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear))),
     ]);
 
     const refsToDelete = [
+      ...teSnap.docs.map((d) => d.ref),
+      ...unitSnap.docs.map((d) => d.ref),
+      ...ctSnap.docs.map((d) => d.ref),
       ...entrySnap.docs.map((d) => d.ref),
       ...stdSnap.docs.map((d) => d.ref),
       ...calSnap.docs.map((d) => d.ref),
+      ...dockSnap.docs.map((d) => d.ref),
     ];
 
     for (let i = 0; i < refsToDelete.length; i += 150) {
@@ -2481,4 +3921,1226 @@ export async function revokeAdminByEmail(targetEmail: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function grantScienceTeacherAccess(
+  currentUser: User,
+  targetEmail: string
+): Promise<void> {
+  const cleanEmail = targetEmail.trim().toLowerCase().slice(0, 120);
+  const domainSuffix = ALLOWED_DOMAIN ? `@${ALLOWED_DOMAIN.toLowerCase()}` : '';
+  if (domainSuffix && !cleanEmail.endsWith(domainSuffix)) {
+    throw new Error(`Science teacher email must end with ${domainSuffix}.`);
+  }
+  const emailPath = `scienceTeacherEmails/${cleanEmail}`;
+  try {
+    await setDoc(doc(db, 'scienceTeacherEmails', cleanEmail), {
+      email: cleanEmail,
+      grantedBy: getStaffAttribution(currentUser),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, emailPath);
+  }
+}
+
+export async function revokeScienceTeacherByEmail(targetEmail: string): Promise<void> {
+  const cleanEmail = targetEmail.trim().toLowerCase();
+  const path = `scienceTeacherEmails/${cleanEmail}`;
+  try {
+    await deleteDoc(doc(db, 'scienceTeacherEmails', cleanEmail));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Shared Science Lab Equipment CRUD (6th Grade Lab & 7th/8th Grade Lab)
+// -----------------------------------------------------------------------------
+
+function makeLabEquipmentId(labRoom: LabRoomId): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `eq_${labRoom}_${Date.now()}_${rand}`.slice(0, VALIDATION_LIMITS.ID_MAX);
+}
+
+function sanitizeLabEquipmentQuantity(
+  quantity: number | null | undefined
+): number | null {
+  if (typeof quantity === 'number' && Number.isFinite(quantity) && quantity >= 1) {
+    return Math.min(Math.round(quantity), VALIDATION_LIMITS.LAB_EQUIPMENT_QTY_MAX);
+  }
+  return null;
+}
+
+const STARTER_LAB_EQUIPMENT: Record<
+  LabRoomId,
+  Array<{ name: string; quantity?: number; notes: string }>
+> = {
+  '6th-lab': [
+    { name: 'Compound Microscopes', quantity: 16, notes: '10x/40x shared classroom set' },
+    { name: 'Digital Thermometers', quantity: 18, notes: 'Thermal energy & weather labs' },
+    { name: 'Triple Beam Balances', quantity: 10, notes: 'Mass & density investigations' },
+    { name: 'Graduated Cylinders (100 mL)', quantity: 24, notes: 'Volume displacement' },
+    { name: 'Hot Plates', quantity: 8, notes: 'Heating & phase-change stations' },
+    { name: 'Safety Goggles', quantity: 36, notes: 'Shared sanitization cabinet' },
+  ],
+  '7-8-lab': [
+    { name: 'Compound Microscopes', quantity: 18, notes: 'Cell & mitosis investigations' },
+    { name: 'Electronic Scales (0.1 g)', quantity: 14, notes: 'Chemical reaction conservation' },
+    { name: 'Hot Plates', quantity: 10, notes: 'Chemistry & physical science stations' },
+    { name: 'Spring Scales & Force Meters', quantity: 20, notes: 'Newton laws & motion labs' },
+    { name: 'pH Meters / Conductivity Probes', quantity: 12, notes: 'Acids, bases & solutions' },
+    { name: 'Safety Goggles', quantity: 36, notes: 'UV sanitization cabinet' },
+  ],
+};
+
+export async function createLabEquipmentItem(
+  user: User,
+  data: {
+    labRoom: LabRoomId;
+    name: string;
+    quantity?: number | null;
+    notes?: string;
+  }
+): Promise<string> {
+  const cleanName = data.name
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, VALIDATION_LIMITS.LAB_EQUIPMENT_NAME_MAX);
+  if (!cleanName) {
+    throw new Error('Equipment name cannot be empty.');
+  }
+  const itemId = makeLabEquipmentId(data.labRoom);
+  const path = `labEquipment/${itemId}`;
+  const cleanQty = sanitizeLabEquipmentQuantity(data.quantity);
+  const cleanNotes = (data.notes || '')
+    .trim()
+    .slice(0, VALIDATION_LIMITS.LAB_EQUIPMENT_NOTES_MAX);
+  try {
+    await setDoc(doc(db, 'labEquipment', itemId), {
+      id: itemId,
+      labRoom: data.labRoom,
+      name: cleanName,
+      quantity: cleanQty,
+      notes: cleanNotes,
+      createdByUid: user.uid,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return itemId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateLabEquipmentItem(
+  user: User,
+  itemId: string,
+  data: {
+    labRoom: LabRoomId;
+    name: string;
+    quantity?: number | null;
+    notes?: string;
+  }
+): Promise<void> {
+  const cleanName = data.name
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, VALIDATION_LIMITS.LAB_EQUIPMENT_NAME_MAX);
+  if (!cleanName) {
+    throw new Error('Equipment name cannot be empty.');
+  }
+  const path = `labEquipment/${itemId}`;
+  const cleanQty = sanitizeLabEquipmentQuantity(data.quantity);
+  const cleanNotes = (data.notes || '')
+    .trim()
+    .slice(0, VALIDATION_LIMITS.LAB_EQUIPMENT_NOTES_MAX);
+  try {
+    await updateDoc(doc(db, 'labEquipment', itemId), {
+      labRoom: data.labRoom,
+      name: cleanName,
+      quantity: cleanQty,
+      notes: cleanNotes,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteLabEquipmentItem(itemId: string): Promise<void> {
+  const path = `labEquipment/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'labEquipment', itemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function seedStarterLabEquipmentItems(
+  user: User,
+  labRoom: LabRoomId,
+  existingItems: LabEquipmentDoc[]
+): Promise<number> {
+  const existingNames = new Set(
+    existingItems
+      .filter((i) => i.labRoom === labRoom)
+      .map((i) => i.name.trim().toLowerCase())
+  );
+  const candidates = STARTER_LAB_EQUIPMENT[labRoom].filter(
+    (item) => !existingNames.has(item.name.trim().toLowerCase())
+  );
+  if (candidates.length === 0) return 0;
+
+  const updatedBy = getStaffAttribution(user);
+  const batch = writeBatch(db);
+  candidates.forEach((item, idx) => {
+    const itemId = makeLabEquipmentId(labRoom).replace(
+      /_[a-z0-9]+$/,
+      `_${idx}_${Math.random().toString(36).slice(2, 5)}`
+    ).slice(0, VALIDATION_LIMITS.ID_MAX);
+    batch.set(doc(db, 'labEquipment', itemId), {
+      id: itemId,
+      labRoom,
+      name: item.name.slice(0, VALIDATION_LIMITS.LAB_EQUIPMENT_NAME_MAX),
+      quantity: sanitizeLabEquipmentQuantity(item.quantity),
+      notes: item.notes.slice(0, VALIDATION_LIMITS.LAB_EQUIPMENT_NOTES_MAX),
+      createdByUid: user.uid,
+      updatedBy,
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  try {
+    await batch.commit();
+    return candidates.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'labEquipment');
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Arrange Mode & Lesson Dock Persistence
+// -----------------------------------------------------------------------------
+
+function sanitizeLessonDockDayPayload(day: LessonDockDayPayload): LessonDockDayPayload {
+  const cleanIds = Array.from(new Set(day.standardIds || [])).slice(
+    0,
+    VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+  );
+  const cleanJIds = Array.isArray(day.johnsonStandardIds)
+    ? Array.from(new Set(day.johnsonStandardIds)).slice(
+        0,
+        VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+      )
+    : undefined;
+  const cleanSIds = Array.isArray(day.sancenStandardIds)
+    ? Array.from(new Set(day.sancenStandardIds)).slice(
+        0,
+        VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+      )
+    : undefined;
+  const cleanDayTag = (day.dayTag || '')
+    .trim()
+    .slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+  const cleanLinks = sanitizeLessonLinks(day.links);
+  const labFields = buildLabFieldsPayload({
+    labRoom: day.labRoom,
+    labEquipmentIds: day.labEquipmentIds,
+  });
+
+  return {
+    topic: (day.topic || '').trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+    notes: (day.notes || '').trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+    dayTag: cleanDayTag,
+    ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+    standardIds: cleanIds,
+    ...(cleanJIds !== undefined ? { johnsonStandardIds: cleanJIds } : {}),
+    ...(cleanSIds !== undefined ? { sancenStandardIds: cleanSIds } : {}),
+    ...(labFields.labRoom ? { labRoom: labFields.labRoom } : {}),
+    ...(labFields.labEquipmentIds ? { labEquipmentIds: labFields.labEquipmentIds } : {}),
+    ...(day.dateLocked && hasLockableAssessmentTag(cleanDayTag) ? { dateLocked: true } : {}),
+  };
+}
+
+export interface LessonDockCreateInput {
+  id: string;
+  calendarId: string;
+  schoolYear: string;
+  title: string;
+  teacherScope: TeacherScope;
+  teacherId?: string;
+  sourceStartDate?: string;
+  days: LessonDockDayPayload[];
+}
+
+export async function createLessonDockItem(
+  user: User,
+  input: LessonDockCreateInput
+): Promise<void> {
+  const path = `lessonDockItems/${input.id}`;
+  const cleanTitle =
+    input.title.trim().slice(0, VALIDATION_LIMITS.LESSON_DOCK_TITLE_MAX) || 'Docked Lesson';
+  const cleanDays = input.days
+    .slice(0, VALIDATION_LIMITS.LESSON_DOCK_DAYS_MAX)
+    .map(sanitizeLessonDockDayPayload);
+  if (cleanDays.length === 0) return;
+
+  try {
+    await setDoc(doc(db, 'lessonDockItems', input.id), {
+      id: input.id,
+      calendarId: input.calendarId,
+      schoolYear: input.schoolYear,
+      title: cleanTitle,
+      teacherScope: input.teacherScope,
+      ...(input.teacherId ? { teacherId: input.teacherId } : {}),
+      ...(input.sourceStartDate ? { sourceStartDate: input.sourceStartDate } : {}),
+      days: cleanDays,
+      createdByUid: user.uid,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteLessonDockItem(itemId: string): Promise<void> {
+  const path = `lessonDockItems/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'lessonDockItems', itemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Executes a complete Arrange Mode plan (entry moves + Lesson Dock creations/removals)
+ * without triggering standards pacing-variance confirmation prompts.
+ */
+export async function executeArrangeOperations(params: {
+  user: User;
+  calendarId: string;
+  schoolYear: string;
+  teacherId?: string;
+  entryOps: BatchEntryOperation[];
+  dockCreates: LessonDockCreateInput[];
+  dockDeletes: string[];
+}): Promise<void> {
+  const { user, calendarId, schoolYear, teacherId, entryOps, dockCreates, dockDeletes } = params;
+  const updatedBy = getStaffAttribution(user);
+
+  if (entryOps.length > 0) {
+    if (teacherId) {
+      await applyBatchTeacherEntryOperations(user, calendarId, teacherId, entryOps, schoolYear);
+    } else {
+      await applyBatchEntryOperations(user, calendarId, entryOps, schoolYear);
+    }
+  }
+
+  for (let i = 0; i < dockCreates.length; i += 15) {
+    const chunk = dockCreates.slice(i, i + 15);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const cleanDays = item.days
+        .slice(0, VALIDATION_LIMITS.LESSON_DOCK_DAYS_MAX)
+        .map(sanitizeLessonDockDayPayload);
+      if (cleanDays.length === 0) continue;
+      batch.set(doc(db, 'lessonDockItems', item.id), {
+        id: item.id,
+        calendarId: item.calendarId,
+        schoolYear: item.schoolYear,
+        title:
+          item.title.trim().slice(0, VALIDATION_LIMITS.LESSON_DOCK_TITLE_MAX) ||
+          'Docked Lesson',
+        teacherScope: item.teacherScope,
+        ...(item.teacherId ? { teacherId: item.teacherId } : {}),
+        ...(item.sourceStartDate ? { sourceStartDate: item.sourceStartDate } : {}),
+        days: cleanDays,
+        createdByUid: user.uid,
+        updatedBy,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'lessonDockItems');
+    }
+  }
+
+  for (let i = 0; i < dockDeletes.length; i += 100) {
+    const chunk = dockDeletes.slice(i, i + 100);
+    const batch = writeBatch(db);
+    for (const id of chunk) {
+      batch.delete(doc(db, 'lessonDockItems', id));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'lessonDockItems');
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Course Teacher Sub-Calendars & Teacher Entries CRUD
+// -----------------------------------------------------------------------------
+
+function makeCourseTeacherId(): string {
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `t_${Date.now().toString(36)}_${rand}`.slice(0, 32);
+}
+
+export async function toggleCourseTeacherSubCalendars(
+  user: User,
+  calendarId: string,
+  enabled: boolean
+): Promise<void> {
+  const path = `calendars/${calendarId}`;
+  try {
+    await updateDoc(doc(db, 'calendars', calendarId), {
+      useTeacherSubCalendars: enabled,
+      updatedBy: getStaffAttribution(user),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function createCourseTeacher(
+  user: User,
+  data: {
+    calendarId: string;
+    schoolYear: string;
+    displayName: string;
+    shortLabel?: string;
+    teacherKey?: string;
+    colorKey: TeacherColorKey;
+    order: number;
+  }
+): Promise<string> {
+  const cleanName = data.displayName
+    .replace(/:/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, VALIDATION_LIMITS.TEACHER_DISPLAY_NAME_MAX);
+  if (!cleanName) {
+    throw new Error('Teacher name cannot be empty.');
+  }
+  const cleanKey =
+    data.teacherKey && VALIDATION_LIMITS.TEACHER_KEY_PATTERN.test(data.teacherKey.trim())
+      ? data.teacherKey.trim().slice(0, VALIDATION_LIMITS.TEACHER_KEY_MAX)
+      : normalizeTeacherKey(cleanName);
+  const cleanShort = resolveTeacherShortLabel(cleanName, data.shortLabel).slice(
+    0,
+    VALIDATION_LIMITS.TEACHER_SHORT_LABEL_MAX
+  );
+  const teacherId = makeCourseTeacherId();
+  const path = `courseTeachers/${teacherId}`;
+  try {
+    await setDoc(doc(db, 'courseTeachers', teacherId), {
+      id: teacherId,
+      calendarId: data.calendarId,
+      teacherKey: cleanKey,
+      displayName: cleanName,
+      shortLabel: cleanShort,
+      colorKey: TEACHER_COLOR_KEYS.includes(data.colorKey) ? data.colorKey : 'sky',
+      order: Math.min(Math.max(0, Math.round(data.order)), 100),
+      schoolYear: data.schoolYear,
+      createdByUid: user.uid,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return teacherId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCourseTeacher(
+  user: User,
+  teacherDocId: string,
+  data: {
+    displayName: string;
+    shortLabel?: string;
+    teacherKey?: string;
+    colorKey: TeacherColorKey;
+    order: number;
+  }
+): Promise<void> {
+  const cleanName = data.displayName
+    .replace(/:/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, VALIDATION_LIMITS.TEACHER_DISPLAY_NAME_MAX);
+  if (!cleanName) {
+    throw new Error('Teacher name cannot be empty.');
+  }
+  const cleanKey =
+    data.teacherKey && VALIDATION_LIMITS.TEACHER_KEY_PATTERN.test(data.teacherKey.trim())
+      ? data.teacherKey.trim().slice(0, VALIDATION_LIMITS.TEACHER_KEY_MAX)
+      : normalizeTeacherKey(cleanName);
+  const cleanShort = resolveTeacherShortLabel(cleanName, data.shortLabel).slice(
+    0,
+    VALIDATION_LIMITS.TEACHER_SHORT_LABEL_MAX
+  );
+  const path = `courseTeachers/${teacherDocId}`;
+  try {
+    await updateDoc(doc(db, 'courseTeachers', teacherDocId), {
+      teacherKey: cleanKey,
+      displayName: cleanName,
+      shortLabel: cleanShort,
+      colorKey: TEACHER_COLOR_KEYS.includes(data.colorKey) ? data.colorKey : 'sky',
+      order: Math.min(Math.max(0, Math.round(data.order)), 100),
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCourseTeacher(
+  teacherDocId: string,
+  schoolYear: string = SCHOOL_YEAR
+): Promise<void> {
+  const path = `courseTeachers/${teacherDocId}`;
+  try {
+    const [teSnap, dockSnap, unitSnap] = await Promise.all([
+      getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear))),
+    ]);
+
+    const refsToDelete = [
+      ...teSnap.docs.filter((d) => d.data().teacherId === teacherDocId).map((d) => d.ref),
+      ...dockSnap.docs.filter((d) => d.data().teacherId === teacherDocId).map((d) => d.ref),
+      ...unitSnap.docs.filter((d) => d.data().teacherId === teacherDocId).map((d) => d.ref),
+    ];
+
+    for (let i = 0; i < refsToDelete.length; i += 150) {
+      const chunk = refsToDelete.slice(i, i + 150);
+      const batch = writeBatch(db);
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    await deleteDoc(doc(db, 'courseTeachers', teacherDocId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveTeacherEntry(
+  user: User,
+  calendarId: string,
+  teacherId: string,
+  date: string,
+  topic: string,
+  notes: string,
+  dayTag: string,
+  standardIds: string[],
+  schoolYear: string = SCHOOL_YEAR,
+  lab?: EntryLabSelection,
+  dateLocked?: boolean,
+  links?: LessonLink[],
+  context?: CalendarEntryMutationContext
+): Promise<void> {
+  const entryId = `${calendarId}__${teacherId}__${date}`;
+  const path = `teacherEntries/${entryId}`;
+  try {
+    const cleanIds = Array.from(new Set(standardIds)).slice(
+      0,
+      VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+    );
+    const cleanDayTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+    const cleanDateLocked = Boolean(dateLocked && hasLockableAssessmentTag(cleanDayTag));
+    const cleanLinks = sanitizeLessonLinks(links);
+    await setDoc(doc(db, 'teacherEntries', entryId), {
+      calendarId,
+      teacherId,
+      date,
+      topic: topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+      notes: notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+      dayTag: cleanDayTag,
+      ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+      standardIds: cleanIds,
+      ...buildLabFieldsPayload(lab),
+      dateLocked: cleanDateLocked,
+      schoolYear,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (context) {
+      const simulated = new Map<string, { date: string; standardIds: string[] }>();
+      let prevIdsForDate: string[] = [];
+      for (const te of context.calendarTeacherEntries || []) {
+        if (te.calendarId !== calendarId) continue;
+        const k = `${te.teacherId}__${te.date}`;
+        simulated.set(k, { date: te.date, standardIds: te.standardIds });
+        if (te.teacherId === teacherId && te.date === date) {
+          prevIdsForDate = te.standardIds;
+        }
+      }
+      simulated.set(`${teacherId}__${date}`, { date, standardIds: cleanIds });
+      const touched = new Set<string>([...prevIdsForDate, ...cleanIds]);
+      await syncAutoPlannedBaselines(user, calendarId, null, simulated, touched, context);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function applyTeacherEntryToDateRange(
+  user: User,
+  calendarId: string,
+  teacherId: string,
+  dates: string[],
+  topic: string,
+  notes: string,
+  dayTag: string,
+  standardIds: string[],
+  schoolYear: string = SCHOOL_YEAR,
+  clearDates: string[] = [],
+  lab?: EntryLabSelection,
+  dateLocked?: boolean,
+  links?: LessonLink[],
+  context?: CalendarEntryMutationContext
+): Promise<void> {
+  const path = 'teacherEntries';
+  try {
+    const cleanIds = Array.from(new Set(standardIds)).slice(
+      0,
+      VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+    );
+    const updatedBy = getStaffAttribution(user);
+    const cleanTopic = topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX);
+    const cleanNotes = notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX);
+    const cleanDayTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+    const cleanDateLocked = Boolean(dateLocked && hasLockableAssessmentTag(cleanDayTag));
+    const cleanLinks = sanitizeLessonLinks(links);
+    const labFields = buildLabFieldsPayload(lab);
+
+    const dateSet = new Set(dates);
+    const datesToDelete = Array.from(new Set(clearDates)).filter((d) => !dateSet.has(d));
+    const deleteSet = new Set(datesToDelete);
+
+    const ops: Array<{ kind: 'set' | 'delete'; date: string }> = [
+      ...dates.map((date) => ({ kind: 'set' as const, date })),
+      ...datesToDelete.map((date) => ({ kind: 'delete' as const, date })),
+    ];
+
+    for (let i = 0; i < ops.length; i += 15) {
+      const chunk = ops.slice(i, i + 15);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const entryId = `${calendarId}__${teacherId}__${op.date}`;
+        const entryRef = doc(db, 'teacherEntries', entryId);
+        if (op.kind === 'set') {
+          batch.set(entryRef, {
+            calendarId,
+            teacherId,
+            date: op.date,
+            topic: cleanTopic,
+            notes: cleanNotes,
+            dayTag: cleanDayTag,
+            ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+            standardIds: cleanIds,
+            ...labFields,
+            dateLocked: cleanDateLocked,
+            schoolYear,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.delete(entryRef);
+        }
+      }
+      await batch.commit();
+    }
+
+    if (context) {
+      const simulated = new Map<string, { date: string; standardIds: string[] }>();
+      const touched = new Set<string>(cleanIds);
+      for (const te of context.calendarTeacherEntries || []) {
+        if (te.calendarId !== calendarId) continue;
+        if (te.teacherId === teacherId && deleteSet.has(te.date)) {
+          te.standardIds.forEach((id) => touched.add(id));
+          continue;
+        }
+        simulated.set(`${te.teacherId}__${te.date}`, {
+          date: te.date,
+          standardIds: te.standardIds,
+        });
+        if (te.teacherId === teacherId && dateSet.has(te.date)) {
+          te.standardIds.forEach((id) => touched.add(id));
+        }
+      }
+      for (const d of dates) {
+        simulated.set(`${teacherId}__${d}`, { date: d, standardIds: cleanIds });
+      }
+      await syncAutoPlannedBaselines(user, calendarId, null, simulated, touched, context);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function applyBatchTeacherEntryOperations(
+  user: User,
+  calendarId: string,
+  teacherId: string,
+  operations: BatchEntryOperation[],
+  schoolYear: string = SCHOOL_YEAR,
+  context?: CalendarEntryMutationContext
+): Promise<void> {
+  if (operations.length === 0) return;
+  const path = 'teacherEntries';
+  try {
+    const updatedBy = getStaffAttribution(user);
+    const dedupedByDate = new Map<string, BatchEntryOperation>();
+    for (const op of operations) {
+      dedupedByDate.set(op.date, op);
+    }
+    const finalOps = Array.from(dedupedByDate.values());
+
+    for (let i = 0; i < finalOps.length; i += 15) {
+      const chunk = finalOps.slice(i, i + 15);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const entryId = `${calendarId}__${teacherId}__${op.date}`;
+        const entryRef = doc(db, 'teacherEntries', entryId);
+        if (op.kind === 'set') {
+          const cleanIds = Array.from(new Set(op.standardIds)).slice(
+            0,
+            VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+          );
+          const cleanDayTag = op.dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+          const cleanDateLocked = Boolean(
+            op.dateLocked && hasLockableAssessmentTag(cleanDayTag)
+          );
+          const cleanLinks = sanitizeLessonLinks(op.links);
+          batch.set(entryRef, {
+            calendarId,
+            teacherId,
+            date: op.date,
+            topic: op.topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+            notes: op.notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+            dayTag: cleanDayTag,
+            ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+            standardIds: cleanIds,
+            ...buildLabFieldsPayload({
+              labRoom: op.labRoom,
+              labEquipmentIds: op.labEquipmentIds,
+            }),
+            dateLocked: cleanDateLocked,
+            schoolYear,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.delete(entryRef);
+        }
+      }
+      await batch.commit();
+    }
+
+    if (context) {
+      const simulated = new Map<string, { date: string; standardIds: string[] }>();
+      const touched = new Set<string>();
+      for (const te of context.calendarTeacherEntries || []) {
+        if (te.calendarId !== calendarId) continue;
+        simulated.set(`${te.teacherId}__${te.date}`, {
+          date: te.date,
+          standardIds: te.standardIds,
+        });
+      }
+      for (const op of finalOps) {
+        const key = `${teacherId}__${op.date}`;
+        const prevIds = simulated.get(key)?.standardIds || [];
+        prevIds.forEach((id) => touched.add(id));
+        if (op.kind === 'delete') {
+          simulated.delete(key);
+        } else {
+          const cleanIds = Array.from(new Set(op.standardIds)).slice(
+            0,
+            VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+          );
+          cleanIds.forEach((id) => touched.add(id));
+          simulated.set(key, { date: op.date, standardIds: cleanIds });
+        }
+      }
+      await syncAutoPlannedBaselines(user, calendarId, null, simulated, touched, context);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteTeacherEntry(
+  calendarId: string,
+  teacherId: string,
+  date: string,
+  user?: User,
+  context?: CalendarEntryMutationContext
+): Promise<void> {
+  const entryId = `${calendarId}__${teacherId}__${date}`;
+  const path = `teacherEntries/${entryId}`;
+  try {
+    if (user && context) {
+      const simulated = new Map<string, { date: string; standardIds: string[] }>();
+      const touched = new Set<string>();
+      for (const te of context.calendarTeacherEntries || []) {
+        if (te.calendarId !== calendarId) continue;
+        if (te.teacherId === teacherId && te.date === date) {
+          te.standardIds.forEach((id) => touched.add(id));
+          continue;
+        }
+        simulated.set(`${te.teacherId}__${te.date}`, {
+          date: te.date,
+          standardIds: te.standardIds,
+        });
+      }
+      await syncAutoPlannedBaselines(user, calendarId, null, simulated, touched, context);
+    }
+    await deleteDoc(doc(db, 'teacherEntries', entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteTeacherEntriesRange(
+  calendarId: string,
+  teacherId: string,
+  dates: string[],
+  user?: User,
+  context?: CalendarEntryMutationContext
+): Promise<void> {
+  const uniqueDates = Array.from(new Set(dates));
+  if (uniqueDates.length === 0) return;
+  const path = 'teacherEntries';
+  try {
+    const deleteSet = new Set(uniqueDates);
+    if (user && context) {
+      const simulated = new Map<string, { date: string; standardIds: string[] }>();
+      const touched = new Set<string>();
+      for (const te of context.calendarTeacherEntries || []) {
+        if (te.calendarId !== calendarId) continue;
+        if (te.teacherId === teacherId && deleteSet.has(te.date)) {
+          te.standardIds.forEach((id) => touched.add(id));
+          continue;
+        }
+        simulated.set(`${te.teacherId}__${te.date}`, {
+          date: te.date,
+          standardIds: te.standardIds,
+        });
+      }
+      await syncAutoPlannedBaselines(user, calendarId, null, simulated, touched, context);
+    }
+
+    for (let i = 0; i < uniqueDates.length; i += 100) {
+      const chunk = uniqueDates.slice(i, i + 100);
+      const batch = writeBatch(db);
+      for (const date of chunk) {
+        const entryId = `${calendarId}__${teacherId}__${date}`;
+        batch.delete(doc(db, 'teacherEntries', entryId));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Course Unit Containers CRUD
+// -----------------------------------------------------------------------------
+
+function makeCourseUnitId(): string {
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `unit_${Date.now().toString(36)}_${rand}`.slice(0, VALIDATION_LIMITS.ID_MAX);
+}
+
+export async function createCourseUnit(
+  user: User,
+  data: {
+    calendarId: string;
+    teacherId?: string;
+    schoolYear: string;
+    title: string;
+    colorKey: TeacherColorKey;
+    startDate: string;
+    endDate: string;
+    notes?: string;
+  }
+): Promise<string> {
+  const cleanTitle = data.title
+    .trim()
+    .slice(0, VALIDATION_LIMITS.UNIT_TITLE_MAX);
+  if (!cleanTitle) {
+    throw new Error('Unit title cannot be empty.');
+  }
+  const cleanEnd = data.endDate >= data.startDate ? data.endDate : data.startDate;
+  const unitId = makeCourseUnitId();
+  const path = `courseUnits/${unitId}`;
+  const cleanNotes = (data.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
+  try {
+    await setDoc(doc(db, 'courseUnits', unitId), {
+      id: unitId,
+      calendarId: data.calendarId,
+      ...(data.teacherId ? { teacherId: data.teacherId } : {}),
+      schoolYear: data.schoolYear,
+      title: cleanTitle,
+      colorKey: TEACHER_COLOR_KEYS.includes(data.colorKey) ? data.colorKey : 'indigo',
+      startDate: data.startDate,
+      endDate: cleanEnd,
+      ...(cleanNotes ? { notes: cleanNotes } : {}),
+      createdByUid: user.uid,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return unitId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCourseUnit(
+  user: User,
+  unitId: string,
+  data: {
+    teacherId?: string;
+    title: string;
+    colorKey: TeacherColorKey;
+    startDate: string;
+    endDate: string;
+    notes?: string;
+  }
+): Promise<void> {
+  const cleanTitle = data.title
+    .trim()
+    .slice(0, VALIDATION_LIMITS.UNIT_TITLE_MAX);
+  if (!cleanTitle) {
+    throw new Error('Unit title cannot be empty.');
+  }
+  const cleanEnd = data.endDate >= data.startDate ? data.endDate : data.startDate;
+  const path = `courseUnits/${unitId}`;
+  const cleanNotes = (data.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
+  try {
+    await updateDoc(doc(db, 'courseUnits', unitId), {
+      teacherId: data.teacherId ? data.teacherId : deleteField(),
+      title: cleanTitle,
+      colorKey: TEACHER_COLOR_KEYS.includes(data.colorKey) ? data.colorKey : 'indigo',
+      startDate: data.startDate,
+      endDate: cleanEnd,
+      notes: cleanNotes,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCourseUnit(unitId: string): Promise<void> {
+  const path = `courseUnits/${unitId}`;
+  try {
+    await deleteDoc(doc(db, 'courseUnits', unitId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Copy Colleague Lesson Block (Between Teacher Sub-Calendars)
+// -----------------------------------------------------------------------------
+
+export async function copyColleagueLessonBlock(params: {
+  user: User;
+  calendarId: string;
+  schoolYear: string;
+  sourceDays: Array<{
+    date: string;
+    topic: string;
+    notes: string;
+    dayTag?: string;
+    links?: LessonLink[];
+    standardIds: string[];
+    labRoom?: LabRoomId;
+    labEquipmentIds?: string[];
+    dateLocked?: boolean;
+  }>;
+  targetTeacherId: string;
+  targetStartDate: string;
+  yearConfig: SchoolYearConfigDoc;
+  existingTargetEntries: TeacherEntryDoc[];
+  overwriteExisting?: boolean;
+  context?: CalendarEntryMutationContext;
+}): Promise<{ copiedCount: number; startDate: string; endDate: string }> {
+  const {
+    user,
+    calendarId,
+    schoolYear,
+    sourceDays,
+    targetTeacherId,
+    targetStartDate,
+    yearConfig,
+    existingTargetEntries,
+    overwriteExisting = true,
+    context,
+  } = params;
+
+  if (sourceDays.length === 0) {
+    return { copiedCount: 0, startDate: targetStartDate, endDate: targetStartDate };
+  }
+
+  const bounds = getSchoolYearDateBounds(yearConfig);
+  const nonStudentSet = new Set(yearConfig.nonStudentDays.map((d) => d.date));
+  const instDays = getDatesInRange(
+    targetStartDate,
+    bounds.maxDate,
+    false,
+    bounds.minDate,
+    bounds.maxDate,
+    nonStudentSet
+  );
+
+  const existingByDate = new Map(
+    existingTargetEntries
+      .filter((te) => te.calendarId === calendarId && te.teacherId === targetTeacherId)
+      .map((te) => [te.date, te])
+  );
+
+  const ops: BatchEntryOperation[] = [];
+  let slotCursor = 0;
+
+  for (const srcDay of sourceDays) {
+    while (slotCursor < instDays.length) {
+      const candidate = instDays[slotCursor];
+      const existing = existingByDate.get(candidate);
+      const isLocked = isEntryDateLocked(existing);
+      const hasExistingContent = Boolean(
+        existing && entryHasAnyContent(teacherEntryToEntryDoc(existing))
+      );
+      if (isLocked || (!overwriteExisting && hasExistingContent)) {
+        slotCursor++;
+        continue;
+      }
+      break;
+    }
+
+    if (slotCursor >= instDays.length) break;
+    const destDate = instDays[slotCursor];
+    slotCursor++;
+
+    const cleanLinks = sanitizeLessonLinks(srcDay.links);
+    ops.push({
+      kind: 'set',
+      date: destDate,
+      topic: srcDay.topic || '',
+      notes: srcDay.notes || '',
+      dayTag: srcDay.dayTag || '',
+      ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+      standardIds: [...(srcDay.standardIds || [])],
+      ...(srcDay.labRoom ? { labRoom: srcDay.labRoom } : {}),
+      ...(Array.isArray(srcDay.labEquipmentIds) && srcDay.labEquipmentIds.length > 0
+        ? { labEquipmentIds: [...srcDay.labEquipmentIds] }
+        : {}),
+      ...(srcDay.dateLocked && hasLockableAssessmentTag(srcDay.dayTag)
+        ? { dateLocked: true }
+        : {}),
+    });
+  }
+
+  if (ops.length > 0) {
+    await applyBatchTeacherEntryOperations(
+      user,
+      calendarId,
+      targetTeacherId,
+      ops,
+      schoolYear,
+      context
+    );
+  }
+
+  const datesWritten = ops.map((o) => o.date);
+  return {
+    copiedCount: ops.length,
+    startDate: datesWritten[0] || targetStartDate,
+    endDate: datesWritten[datesWritten.length - 1] || targetStartDate,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Auto-Migrate Legacy 7-8 PE Colon / Dual Entries -> Teacher Sub-Calendars
+// -----------------------------------------------------------------------------
+
+export async function migrateLegacyPeComboEntriesToSubCalendars(
+  user: User,
+  schoolYear: string = SCHOOL_YEAR
+): Promise<boolean> {
+  const calSnap = await getDocs(
+    query(collection(db, 'calendars'), where('schoolYear', '==', schoolYear))
+  );
+  const yearCalendars = calSnap.docs.map((d) => ({
+    ...(d.data() as Omit<CalendarDoc, 'id'>),
+    id: d.id,
+  }));
+
+  const peCal = yearCalendars.find((c) => getCourseKey(c) === '7-8-grade-pe');
+  if (!peCal) return false;
+
+  const [ctSnap, entrySnap] = await Promise.all([
+    getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '==', schoolYear))),
+    getDocs(query(collection(db, 'entries'), where('schoolYear', '==', schoolYear))),
+  ]);
+
+  const existingTeachers = ctSnap.docs
+    .map((d) => ({ ...(d.data() as Omit<CourseTeacherDoc, 'id'>), id: d.id }))
+    .filter((t) => t.calendarId === peCal.id)
+    .sort((a, b) => a.order - b.order);
+
+  const peEntries = entrySnap.docs
+    .map((d) => ({ ...(d.data() as Omit<EntryDoc, 'id'>), id: d.id }))
+    .filter((e) => e.calendarId === peCal.id);
+
+  const peNames = resolvePeSharedTeachers(peCal);
+  const legacyDualEntries = peEntries.filter((e) => {
+    const hasJ = Array.isArray(e.johnsonStandardIds) && e.johnsonStandardIds.length > 0;
+    const hasS = Array.isArray(e.sancenStandardIds) && e.sancenStandardIds.length > 0;
+    const parsed = parsePeTeacherTopics(e.topic, peNames);
+    return hasJ || hasS || parsed.hasTeacherEntries;
+  });
+
+  if (legacyDualEntries.length === 0 && (peCal.useTeacherSubCalendars || existingTeachers.length > 0)) {
+    return false;
+  }
+
+  // Only auto-create / convert if either useTeacherSubCalendars is unset or legacy dual entries exist
+  if (legacyDualEntries.length === 0 && !peCal.teacher1Name && !peCal.teacher2Name) {
+    return false;
+  }
+
+  const updatedBy = getStaffAttribution(user);
+
+  let teacher1Id = existingTeachers[0]?.id;
+  let teacher2Id = existingTeachers[1]?.id;
+
+  if (!teacher1Id) {
+    teacher1Id = await createCourseTeacher(user, {
+      calendarId: peCal.id,
+      schoolYear,
+      displayName: peNames.teacher1Name,
+      shortLabel: peNames.teacher1Short,
+      colorKey: 'sky',
+      order: 0,
+    });
+  }
+  if (!teacher2Id) {
+    teacher2Id = await createCourseTeacher(user, {
+      calendarId: peCal.id,
+      schoolYear,
+      displayName: peNames.teacher2Name,
+      shortLabel: peNames.teacher2Short,
+      colorKey: 'emerald',
+      order: 1,
+    });
+  }
+
+  if (!peCal.useTeacherSubCalendars) {
+    await updateDoc(doc(db, 'calendars', peCal.id), {
+      useTeacherSubCalendars: true,
+      updatedBy,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (legacyDualEntries.length > 0) {
+    const t1Ops: BatchEntryOperation[] = [];
+    const t2Ops: BatchEntryOperation[] = [];
+    const sharedOps: BatchEntryOperation[] = [];
+
+    for (const e of legacyDualEntries) {
+      const parsed = parsePeTeacherTopics(e.topic, peNames);
+      const splitIds = resolvePeTeacherStandardIds(e, peNames);
+      const cleanLinks = sanitizeLessonLinks(e.links);
+
+      if (parsed.johnson.trim() || splitIds.johnsonIds.length > 0) {
+        t1Ops.push({
+          kind: 'set',
+          date: e.date,
+          topic: parsed.johnson.trim(),
+          notes: e.notes || '',
+          dayTag: e.dayTag || '',
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+          standardIds: splitIds.johnsonIds,
+          dateLocked: Boolean(e.dateLocked && hasLockableAssessmentTag(e.dayTag)),
+        });
+      }
+
+      if (parsed.sancen.trim() || splitIds.sancenIds.length > 0) {
+        t2Ops.push({
+          kind: 'set',
+          date: e.date,
+          topic: parsed.sancen.trim(),
+          notes: e.notes || '',
+          dayTag: e.dayTag || '',
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+          standardIds: splitIds.sancenIds,
+          dateLocked: Boolean(e.dateLocked && hasLockableAssessmentTag(e.dayTag)),
+        });
+      }
+
+      const hasRemainingShared = Boolean(
+        parsed.other.trim() || splitIds.unassignedSharedIds.length > 0
+      );
+      if (hasRemainingShared) {
+        sharedOps.push({
+          kind: 'set',
+          date: e.date,
+          topic: parsed.other.trim(),
+          notes: e.notes || '',
+          dayTag: e.dayTag || '',
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+          standardIds: splitIds.unassignedSharedIds,
+          dateLocked: Boolean(e.dateLocked && hasLockableAssessmentTag(e.dayTag)),
+        });
+      } else {
+        sharedOps.push({
+          kind: 'delete',
+          date: e.date,
+        });
+      }
+    }
+
+    if (t1Ops.length > 0) {
+      await applyBatchTeacherEntryOperations(user, peCal.id, teacher1Id, t1Ops, schoolYear);
+    }
+    if (t2Ops.length > 0) {
+      await applyBatchTeacherEntryOperations(user, peCal.id, teacher2Id, t2Ops, schoolYear);
+    }
+    if (sharedOps.length > 0) {
+      await applyBatchEntryOperations(user, peCal.id, sharedOps, schoolYear);
+    }
+  }
+
+  return true;
 }

@@ -1,74 +1,104 @@
 import {
   AlertCircle,
+  AlertTriangle,
   CalendarRange,
   Check,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  Edit3,
+  ExternalLink,
+  FlaskConical,
+  Link2,
+  Lock,
+  Plus,
   Search,
   Trash2,
+  Unlock,
   Users,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  BatchEntryOperation,
-  PacingAdjustmentDecision,
-} from '../services/pacingService';
+import type { EntryLabSelection } from '../services/pacingService';
 import {
   VALIDATION_LIMITS,
   type CalendarDoc,
+  type CourseTeacherDoc,
   type EntryDoc,
+  type LabEquipmentDoc,
+  type LabRoomId,
+  type LessonLink,
   type NgssFilter,
   type SchoolYearConfigDoc,
   type StandardDoc,
   type StandardType,
+  type TeacherEntryDoc,
 } from '../types/pacing';
 import {
-  DEFAULT_PE_TEACHER_1,
-  DEFAULT_PE_TEACHER_2,
-  detectScheduledStandardDayChanges,
+  entryHasAnyContent,
   findContiguousEntrySeries,
-  findContiguousPeTeacherSeries,
+  findLabBookingConflicts,
   formatLongDate,
-  formatPeTeacherTopics,
   formatShortDate,
+  getAllowedDayTagOptionsForCalendar,
+  getAllowedLabRoomsForCalendar,
   getDatesInRange,
   getSchoolYearDateBounds,
-  isPeSharedTeachersCourse,
+  hasLabDayTag,
+  hasLockableAssessmentTag,
+  isCourseUsingTeacherSubCalendars,
+  isValidHttpUrl,
+  LAB_ROOM_LABELS,
   matchesNgssFilter,
-  parsePeTeacherTopics,
-  resolvePeSharedTeachers,
-  resolvePeTeacherStandardIds,
-  type ScheduledStandardDayChange,
+  resolveEntryLabRoom,
+  sanitizeLessonLinks,
+  TEACHER_COLOR_THEMES,
+  teacherEntryToEntryDoc,
+  type LabBookingConflict,
 } from '../utils/calendarUtils';
 import { CourseComboBadge } from './CourseComboBadge';
 import { DayTagBadge, formatDayTags, parseDayTags } from './DayTagBadge';
+import { LabEquipmentManagerModal } from './LabEquipmentManagerModal';
 import { RangeDateCalendarPicker } from './RangeDateCalendarPicker';
 import { StandardCodePill } from './StandardBadge';
-import { StandardsPickerList } from './StandardsPickerList';
 
 interface DayEditorDrawerProps {
   dateStr: string | null;
   calendar: CalendarDoc | undefined;
+  calendars?: CalendarDoc[];
   yearConfig: SchoolYearConfigDoc;
   entry: EntryDoc | undefined;
   entries: EntryDoc[];
+  courseTeachers?: CourseTeacherDoc[];
+  teacherEntries?: TeacherEntryDoc[];
+  initialTargetTeacherId?: string | 'shared';
   standards: StandardDoc[];
+  labEquipment?: LabEquipmentDoc[];
+  canEditLabEquipment?: boolean;
   ngssFilter: NgssFilter;
   onClose: () => void;
-  onUpdateCalendarTeachers?: (data: {
-    teacher1Name: string;
-    teacher2Name: string;
-  }) => Promise<void>;
+  onCreateLabEquipment?: (data: {
+    labRoom: LabRoomId;
+    name: string;
+    quantity?: number | null;
+    notes?: string;
+  }) => Promise<string>;
+  onUpdateLabEquipment?: (
+    itemId: string,
+    data: {
+      labRoom: LabRoomId;
+      name: string;
+      quantity?: number | null;
+      notes?: string;
+    }
+  ) => Promise<void>;
+  onDeleteLabEquipment?: (itemId: string) => Promise<void>;
+  onSeedStarterLabEquipment?: (labRoom: LabRoomId) => Promise<number>;
   onSaveSingleDay: (
     date: string,
     topic: string,
     notes: string,
     dayTag: string,
     standardIds: string[],
-    pacingDecisions?: Record<string, PacingAdjustmentDecision>
+    lab?: EntryLabSelection,
+    dateLocked?: boolean,
+    links?: LessonLink[]
   ) => Promise<void>;
   onApplyRange: (
     dates: string[],
@@ -76,53 +106,39 @@ interface DayEditorDrawerProps {
     notes: string,
     dayTag: string,
     standardIds: string[],
-    pacingDecisions?: Record<string, PacingAdjustmentDecision>,
-    clearDates?: string[]
+    clearDates?: string[],
+    lab?: EntryLabSelection,
+    dateLocked?: boolean,
+    links?: LessonLink[]
   ) => Promise<void>;
-  onApplyBatchOps: (
-    ops: BatchEntryOperation[],
-    pacingDecisions?: Record<string, PacingAdjustmentDecision>
-  ) => Promise<void>;
-  onDeleteDay: (
+  onDeleteDay: (date: string) => Promise<void>;
+  onDeleteSeries: (dates: string[]) => Promise<void>;
+  onSaveTeacherSingleDay?: (
+    teacherId: string,
     date: string,
-    pacingDecisions?: Record<string, PacingAdjustmentDecision>
+    topic: string,
+    notes: string,
+    dayTag: string,
+    standardIds: string[],
+    lab?: EntryLabSelection,
+    dateLocked?: boolean,
+    links?: LessonLink[]
   ) => Promise<void>;
-  onDeleteSeries: (
+  onApplyTeacherRange?: (
+    teacherId: string,
     dates: string[],
-    pacingDecisions?: Record<string, PacingAdjustmentDecision>
+    topic: string,
+    notes: string,
+    dayTag: string,
+    standardIds: string[],
+    clearDates?: string[],
+    lab?: EntryLabSelection,
+    dateLocked?: boolean,
+    links?: LessonLink[]
   ) => Promise<void>;
+  onDeleteTeacherDay?: (teacherId: string, date: string) => Promise<void>;
+  onDeleteTeacherSeries?: (teacherId: string, dates: string[]) => Promise<void>;
 }
-
-type PendingAction =
-  | {
-      kind: 'single';
-      date: string;
-      topic: string;
-      notes: string;
-      dayTag: string;
-      standardIds: string[];
-    }
-  | {
-      kind: 'range';
-      dates: string[];
-      clearDates?: string[];
-      topic: string;
-      notes: string;
-      dayTag: string;
-      standardIds: string[];
-    }
-  | {
-      kind: 'delete';
-      date: string;
-    }
-  | {
-      kind: 'deleteRange';
-      dates: string[];
-    }
-  | {
-      kind: 'batch';
-      ops: BatchEntryOperation[];
-    };
 
 const GROUP_META: { type: StandardType; heading: string }[] = [
   { type: 'essential', heading: 'Essential Standards' },
@@ -131,47 +147,35 @@ const GROUP_META: { type: StandardType; heading: string }[] = [
   { type: 'unassigned', heading: 'Unassigned Standards' },
 ];
 
-type DayTagMode =
-  | 'flex'
-  | 'activity'
-  | 'reteach'
-  | 'review'
-  | 'cfa'
-  | 'pm'
-  | 'bm'
-  | 'ca';
-
-const FIXED_DAY_TYPE_LABELS: Record<DayTagMode, string> = {
-  flex: 'Flex Day',
-  activity: 'Activity',
-  reteach: 'Reteach',
-  review: 'Review',
-  cfa: 'CFA',
-  pm: 'PM',
-  bm: 'BM',
-  ca: 'CA',
-};
-
 export function DayEditorDrawer({
   dateStr,
   calendar,
+  calendars = [],
   yearConfig,
   entry,
   entries,
+  courseTeachers = [],
+  teacherEntries = [],
+  initialTargetTeacherId,
   standards,
+  labEquipment = [],
+  canEditLabEquipment = false,
   ngssFilter,
   onClose,
-  onUpdateCalendarTeachers,
+  onCreateLabEquipment,
+  onUpdateLabEquipment,
+  onDeleteLabEquipment,
+  onSeedStarterLabEquipment,
   onSaveSingleDay,
   onApplyRange,
-  onApplyBatchOps,
   onDeleteDay,
   onDeleteSeries,
+  onSaveTeacherSingleDay,
+  onApplyTeacherRange,
+  onDeleteTeacherDay,
+  onDeleteTeacherSeries,
 }: DayEditorDrawerProps) {
   const [topic, setTopic] = useState('');
-  const [johnsonTopic, setJohnsonTopic] = useState('');
-  const [sancenTopic, setSancenTopic] = useState('');
-  const [legacyOtherTopic, setLegacyOtherTopic] = useState('');
   const [notes, setNotes] = useState('');
   const [dayTag, setDayTag] = useState('');
   const [tagLimitWarning, setTagLimitWarning] = useState<string | null>(null);
@@ -180,7 +184,13 @@ export function DayEditorDrawer({
   const [standardGradeFilter, setStandardGradeFilter] = useState('all');
   const [showUnassigned, setShowUnassigned] = useState(false);
 
-  // Shared / standard course date-range state
+  // Lesson Links state (Slides / Lab Sheet / Videos / Resources)
+  const [links, setLinks] = useState<LessonLink[]>([]);
+  const [newLinkLabel, setNewLinkLabel] = useState('');
+  const [newLinkUrl, setNewLinkUrl] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
+
+  // Multi-day range state
   const [applyRangeOpen, setApplyRangeOpen] = useState(false);
   const [rangeStartDate, setRangeStartDate] = useState('');
   const [rangeEndDate, setRangeEndDate] = useState('');
@@ -189,58 +199,153 @@ export function DayEditorDrawer({
   const [includeWeekendsInRange, setIncludeWeekendsInRange] = useState(false);
   const [skipNonStudentDays, setSkipNonStudentDays] = useState(true);
 
-  // Per-teacher PE combo date-range & standards state (Teacher 1 & Teacher 2)
-  const [jCalendarOpen, setJCalendarOpen] = useState(true);
-  const [jStandardsOpen, setJStandardsOpen] = useState(false);
-  const [jStandardIds, setJStandardIds] = useState<string[]>([]);
-  const [jRangeStart, setJRangeStart] = useState('');
-  const [jRangeEnd, setJRangeEnd] = useState('');
-  const [jSelectStep, setJSelectStep] = useState<'start' | 'end'>('end');
-  const [jMonthKey, setJMonthKey] = useState('');
-  const [jIncludeWeekends, setJIncludeWeekends] = useState(false);
-  const [jSkipNonStudent, setJSkipNonStudent] = useState(true);
-
-  const [sCalendarOpen, setSCalendarOpen] = useState(true);
-  const [sStandardsOpen, setSStandardsOpen] = useState(false);
-  const [sStandardIds, setSStandardIds] = useState<string[]>([]);
-  const [sRangeStart, setSRangeStart] = useState('');
-  const [sRangeEnd, setSRangeEnd] = useState('');
-  const [sSelectStep, setSSelectStep] = useState<'start' | 'end'>('end');
-  const [sMonthKey, setSMonthKey] = useState('');
-  const [sIncludeWeekends, setSIncludeWeekends] = useState(false);
-  const [sSkipNonStudent, setSSkipNonStudent] = useState(true);
-  const [legacySharedStandardIds, setLegacySharedStandardIds] = useState<string[]>([]);
-
-  // Inline PE teacher name editor state
-  const [editTeachersOpen, setEditTeachersOpen] = useState(false);
-  const [teacher1Draft, setTeacher1Draft] = useState('');
-  const [teacher2Draft, setTeacher2Draft] = useState('');
-  const [savingTeachers, setSavingTeachers] = useState(false);
-  const [teachersError, setTeachersError] = useState<string | null>(null);
-
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [pendingConfirmation, setPendingConfirmation] = useState<{
-    action: PendingAction;
-    changes: ScheduledStandardDayChange[];
-  } | null>(null);
-  const [decisions, setDecisions] = useState<
-    Record<string, 'keep_plan' | 'adjust_plan'>
-  >({});
-  const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
 
-  const isPeSharedTeachers = isPeSharedTeachersCourse(calendar);
-  const peTeachers = useMemo(
-    () => (isPeSharedTeachers ? resolvePeSharedTeachers(calendar) : undefined),
-    [isPeSharedTeachers, calendar]
+  // Shared Science Lab Equipment state
+  const [labRoom, setLabRoom] = useState<LabRoomId>('7-8-lab');
+  const [labEquipmentIds, setLabEquipmentIds] = useState<string[]>([]);
+  const [quickAddLabName, setQuickAddLabName] = useState('');
+  const [quickAddLabQty, setQuickAddLabQty] = useState('');
+  const [addingQuickLabItem, setAddingQuickLabItem] = useState(false);
+  const [quickLabError, setQuickLabError] = useState<string | null>(null);
+  const [labManagerOpen, setLabManagerOpen] = useState(false);
+  const [dateLocked, setDateLocked] = useState(false);
+
+  const calCourseTeachers = useMemo(() => {
+    if (!calendar) return [];
+    return courseTeachers
+      .filter((t) => t.calendarId === calendar.id)
+      .sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName));
+  }, [courseTeachers, calendar]);
+
+  const usesSubCalendars = Boolean(
+    calendar &&
+      isCourseUsingTeacherSubCalendars(calendar, calCourseTeachers) &&
+      calCourseTeachers.length > 0
   );
-  const previewPeTeachers = useMemo(
+
+  const [targetMode, setTargetMode] = useState<'shared' | string>('shared');
+  const lastTargetOpenKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!dateStr || !calendar) {
+      lastTargetOpenKeyRef.current = '';
+      return;
+    }
+    const openKey = `${calendar.id}::${dateStr}::${initialTargetTeacherId ?? ''}`;
+    if (lastTargetOpenKeyRef.current === openKey) return;
+    lastTargetOpenKeyRef.current = openKey;
+
+    if (!usesSubCalendars) {
+      setTargetMode('shared');
+      return;
+    }
+    if (initialTargetTeacherId === 'shared') {
+      setTargetMode('shared');
+      return;
+    }
+    if (
+      initialTargetTeacherId &&
+      calCourseTeachers.some((t) => t.id === initialTargetTeacherId)
+    ) {
+      setTargetMode(initialTargetTeacherId);
+      return;
+    }
+    const firstTeacherWithContent = calCourseTeachers.find((ct) =>
+      teacherEntries.some(
+        (te) =>
+          te.calendarId === calendar.id &&
+          te.teacherId === ct.id &&
+          te.date === dateStr &&
+          entryHasAnyContent(te)
+      )
+    );
+    if (firstTeacherWithContent) {
+      setTargetMode(firstTeacherWithContent.id);
+      return;
+    }
+    if (entry && entryHasAnyContent(entry)) {
+      setTargetMode('shared');
+      return;
+    }
+    setTargetMode(calCourseTeachers[0]?.id || 'shared');
+  }, [
+    dateStr,
+    calendar,
+    initialTargetTeacherId,
+    usesSubCalendars,
+    calCourseTeachers,
+    entry,
+    teacherEntries,
+  ]);
+
+  const resolvedTargetMode = useMemo(() => {
+    if (!usesSubCalendars) return 'shared' as const;
+    if (targetMode === 'shared') return 'shared' as const;
+    if (calCourseTeachers.some((t) => t.id === targetMode)) return targetMode;
+    return calCourseTeachers[0]?.id || ('shared' as const);
+  }, [usesSubCalendars, targetMode, calCourseTeachers]);
+
+  const isEditingPersonalTeacher = Boolean(
+    usesSubCalendars && resolvedTargetMode !== 'shared'
+  );
+  const activeTargetTeacher = useMemo(
     () =>
-      resolvePeSharedTeachers({
-        teacher1Name: teacher1Draft,
-        teacher2Name: teacher2Draft,
-      }),
-    [teacher1Draft, teacher2Draft]
+      isEditingPersonalTeacher
+        ? calCourseTeachers.find((t) => t.id === resolvedTargetMode)
+        : undefined,
+    [isEditingPersonalTeacher, calCourseTeachers, resolvedTargetMode]
+  );
+
+  const effectiveEntry = useMemo(() => {
+    if (!calendar || !dateStr) return undefined;
+    if (isEditingPersonalTeacher) {
+      const match = teacherEntries.find(
+        (te) =>
+          te.calendarId === calendar.id &&
+          te.teacherId === resolvedTargetMode &&
+          te.date === dateStr
+      );
+      return match ? teacherEntryToEntryDoc(match) : undefined;
+    }
+    return entry;
+  }, [
+    calendar,
+    dateStr,
+    isEditingPersonalTeacher,
+    teacherEntries,
+    resolvedTargetMode,
+    entry,
+  ]);
+
+  const effectiveEntries = useMemo(() => {
+    if (!calendar) return entries;
+    if (isEditingPersonalTeacher) {
+      return teacherEntries
+        .filter(
+          (te) =>
+            te.calendarId === calendar.id && te.teacherId === resolvedTargetMode
+        )
+        .map(teacherEntryToEntryDoc);
+    }
+    return entries;
+  }, [
+    calendar,
+    entries,
+    isEditingPersonalTeacher,
+    teacherEntries,
+    resolvedTargetMode,
+  ]);
+
+  const allowedLabRooms = useMemo(
+    () => getAllowedLabRoomsForCalendar(calendar),
+    [calendar]
+  );
+
+  const allowedDayTagOptions = useMemo(
+    () => getAllowedDayTagOptionsForCalendar(calendar),
+    [calendar]
   );
 
   const nonStudentDateSet = useMemo(
@@ -253,44 +358,10 @@ export function DayEditorDrawer({
     return findContiguousEntrySeries(
       calendar.id,
       dateStr,
-      entries,
+      effectiveEntries,
       yearConfig.nonStudentDays
     );
-  }, [calendar, dateStr, entries, yearConfig.nonStudentDays]);
-
-  const detectedPeSeriesJ = useMemo(() => {
-    if (!dateStr || !calendar || !isPeSharedTeachers) return null;
-    return findContiguousPeTeacherSeries(
-      calendar.id,
-      dateStr,
-      'johnson',
-      entries,
-      yearConfig.nonStudentDays,
-      peTeachers
-    );
-  }, [calendar, dateStr, entries, isPeSharedTeachers, yearConfig.nonStudentDays, peTeachers]);
-
-  const detectedPeSeriesS = useMemo(() => {
-    if (!dateStr || !calendar || !isPeSharedTeachers) return null;
-    return findContiguousPeTeacherSeries(
-      calendar.id,
-      dateStr,
-      'sancen',
-      entries,
-      yearConfig.nonStudentDays,
-      peTeachers
-    );
-  }, [calendar, dateStr, entries, isPeSharedTeachers, yearConfig.nonStudentDays, peTeachers]);
-
-  const anchorParsedPe = useMemo(
-    () => parsePeTeacherTopics(entry?.topic, peTeachers),
-    [entry?.topic, peTeachers]
-  );
-
-  const anchorResolvedPeStds = useMemo(
-    () => resolvePeTeacherStandardIds(entry, peTeachers),
-    [entry, peTeachers]
-  );
+  }, [calendar, dateStr, effectiveEntries, yearConfig.nonStudentDays]);
 
   const isMultiDaySeries = Boolean(detectedSeries && detectedSeries.dates.length > 1);
   const lastInitKeyRef = useRef<string>('');
@@ -301,49 +372,36 @@ export function DayEditorDrawer({
       return;
     }
     const seriesDatesKey = detectedSeries?.dates.join(',') ?? '';
-    const peJKey = detectedPeSeriesJ?.dates.join(',') ?? '';
-    const peSKey = detectedPeSeriesS?.dates.join(',') ?? '';
-    const initKey = `${calendar?.id ?? ''}::${dateStr}::${entry?.topic ?? ''}::${entry?.notes ?? ''}::${entry?.dayTag ?? ''}::${entry?.standardIds.join(',') ?? ''}::${entry?.johnsonStandardIds?.join(',') ?? ''}::${entry?.sancenStandardIds?.join(',') ?? ''}::${seriesDatesKey}::${peJKey}::${peSKey}`;
+    const linksKey = (effectiveEntry?.links || [])
+      .map((l) => `${l.label}:${l.url}`)
+      .join('|');
+    const initKey = `${calendar?.id ?? ''}::${resolvedTargetMode}::${dateStr}::${effectiveEntry?.topic ?? ''}::${effectiveEntry?.notes ?? ''}::${effectiveEntry?.dayTag ?? ''}::${effectiveEntry?.dateLocked ? '1' : '0'}::${linksKey}::${effectiveEntry?.standardIds.join(',') ?? ''}::${effectiveEntry?.labRoom ?? ''}::${effectiveEntry?.labEquipmentIds?.join(',') ?? ''}::${seriesDatesKey}`;
     if (lastInitKeyRef.current === initKey) {
       return;
     }
     lastInitKeyRef.current = initKey;
 
-    const initialTag = entry?.dayTag ?? '';
-    const initialTopic = entry?.topic ?? '';
-    setTopic(initialTopic);
-    setEditTeachersOpen(false);
-    setTeachersError(null);
-    if (isPeSharedTeachersCourse(calendar)) {
-      const resolvedTeachers = resolvePeSharedTeachers(calendar);
-      const parsedPe = parsePeTeacherTopics(initialTopic, resolvedTeachers);
-      const resolvedPeStds = resolvePeTeacherStandardIds(entry, resolvedTeachers);
-      setJohnsonTopic(parsedPe.johnson);
-      setSancenTopic(parsedPe.sancen);
-      setLegacyOtherTopic(parsedPe.other);
-      setJStandardIds(resolvedPeStds.johnsonIds);
-      setSStandardIds(resolvedPeStds.sancenIds);
-      setLegacySharedStandardIds(resolvedPeStds.unassignedSharedIds);
-      setTeacher1Draft(resolvedTeachers.teacher1Name);
-      setTeacher2Draft(resolvedTeachers.teacher2Name);
-      setJStandardsOpen(false);
-      setSStandardsOpen(false);
-    } else {
-      setJohnsonTopic('');
-      setSancenTopic('');
-      setLegacyOtherTopic('');
-      setJStandardIds([]);
-      setSStandardIds([]);
-      setLegacySharedStandardIds([]);
-      setJStandardsOpen(false);
-      setSStandardsOpen(false);
-    }
-    setNotes(entry?.notes ?? '');
+    const initialTag = effectiveEntry?.dayTag ?? '';
+    setTopic(effectiveEntry?.topic ?? '');
+    setNotes(effectiveEntry?.notes ?? '');
     setDayTag(initialTag);
     setTagLimitWarning(null);
-    setSelectedIds(entry?.standardIds ?? []);
+    setLinks(sanitizeLessonLinks(effectiveEntry?.links));
+    setNewLinkLabel('');
+    setNewLinkUrl('');
+    setLinkError(null);
+    setSelectedIds(effectiveEntry?.standardIds ?? []);
     setSearchQuery('');
     setStandardGradeFilter('all');
+    setLabRoom(resolveEntryLabRoom(effectiveEntry, calendar));
+    setLabEquipmentIds(effectiveEntry?.labEquipmentIds ?? []);
+    setDateLocked(
+      Boolean(effectiveEntry?.dateLocked && hasLockableAssessmentTag(initialTag))
+    );
+    setQuickAddLabName('');
+    setQuickAddLabQty('');
+    setQuickLabError(null);
+    setLabManagerOpen(false);
 
     const [anchorY, anchorM, anchorD] = dateStr.split('-').map(Number);
     const anchorDow = new Date(anchorY, anchorM - 1, anchorD).getDay();
@@ -376,80 +434,25 @@ export function DayEditorDrawer({
       setSkipNonStudentDays(!anchorIsNonStudent);
     }
 
-    // Per-teacher PE pickers
-    setJCalendarOpen(true);
-    if (detectedPeSeriesJ && detectedPeSeriesJ.dates.length > 1) {
-      const hasWknd = detectedPeSeriesJ.dates.some((d) => {
-        const [y, m, day] = d.split('-').map(Number);
-        const dow = new Date(y, m - 1, day).getDay();
-        return dow === 0 || dow === 6;
-      });
-      const hasNs = detectedPeSeriesJ.dates.some((d) => nonStudentDateSet.has(d));
-      setJRangeStart(detectedPeSeriesJ.startDate);
-      setJRangeEnd(detectedPeSeriesJ.endDate);
-      setJSelectStep('end');
-      setJMonthKey(detectedPeSeriesJ.startDate.slice(0, 7));
-      setJIncludeWeekends(hasWknd);
-      setJSkipNonStudent(!hasNs);
-    } else {
-      setJRangeStart(dateStr);
-      setJRangeEnd(dateStr);
-      setJSelectStep('end');
-      setJMonthKey(dateStr.slice(0, 7));
-      setJIncludeWeekends(anchorIsWeekend);
-      setJSkipNonStudent(!anchorIsNonStudent);
-    }
-
-    setSCalendarOpen(true);
-    if (detectedPeSeriesS && detectedPeSeriesS.dates.length > 1) {
-      const hasWknd = detectedPeSeriesS.dates.some((d) => {
-        const [y, m, day] = d.split('-').map(Number);
-        const dow = new Date(y, m - 1, day).getDay();
-        return dow === 0 || dow === 6;
-      });
-      const hasNs = detectedPeSeriesS.dates.some((d) => nonStudentDateSet.has(d));
-      setSRangeStart(detectedPeSeriesS.startDate);
-      setSRangeEnd(detectedPeSeriesS.endDate);
-      setSSelectStep('end');
-      setSMonthKey(detectedPeSeriesS.startDate.slice(0, 7));
-      setSIncludeWeekends(hasWknd);
-      setSSkipNonStudent(!hasNs);
-    } else {
-      setSRangeStart(dateStr);
-      setSRangeEnd(dateStr);
-      setSSelectStep('end');
-      setSMonthKey(dateStr.slice(0, 7));
-      setSIncludeWeekends(anchorIsWeekend);
-      setSSkipNonStudent(!anchorIsNonStudent);
-    }
-
     setConfirmDelete(false);
-    setPendingConfirmation(null);
-    setDecisions({});
-    setDecisionNotes({});
   }, [
     calendar,
     dateStr,
-    entry,
+    resolvedTargetMode,
+    effectiveEntry,
     detectedSeries,
-    detectedPeSeriesJ,
-    detectedPeSeriesS,
     nonStudentDateSet,
   ]);
 
   useEffect(() => {
     function handleEsc(e: KeyboardEvent) {
       if (e.key === 'Escape' && dateStr) {
-        if (pendingConfirmation) {
-          setPendingConfirmation(null);
-        } else {
-          onClose();
-        }
+        onClose();
       }
     }
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [dateStr, onClose, pendingConfirmation]);
+  }, [dateStr, onClose]);
 
   const calendarStandards = useMemo(() => {
     if (!calendar) return [];
@@ -517,46 +520,6 @@ export function DayEditorDrawer({
     nonStudentDateSet,
   ]);
 
-  const jRangeDates = useMemo(() => {
-    if (!jRangeStart || !jRangeEnd || jRangeEnd < jRangeStart) return [];
-    return getDatesInRange(
-      jRangeStart,
-      jRangeEnd,
-      jIncludeWeekends,
-      bounds.minDate,
-      bounds.maxDate,
-      jSkipNonStudent ? nonStudentDateSet : undefined
-    );
-  }, [
-    jRangeStart,
-    jRangeEnd,
-    jIncludeWeekends,
-    bounds.minDate,
-    bounds.maxDate,
-    jSkipNonStudent,
-    nonStudentDateSet,
-  ]);
-
-  const sRangeDates = useMemo(() => {
-    if (!sRangeStart || !sRangeEnd || sRangeEnd < sRangeStart) return [];
-    return getDatesInRange(
-      sRangeStart,
-      sRangeEnd,
-      sIncludeWeekends,
-      bounds.minDate,
-      bounds.maxDate,
-      sSkipNonStudent ? nonStudentDateSet : undefined
-    );
-  }, [
-    sRangeStart,
-    sRangeEnd,
-    sIncludeWeekends,
-    bounds.minDate,
-    bounds.maxDate,
-    sSkipNonStudent,
-    nonStudentDateSet,
-  ]);
-
   const removedSeriesDates = useMemo(() => {
     if (!isMultiDaySeries || !detectedSeries) return [];
     const nextSet = new Set(rangeDates);
@@ -573,51 +536,83 @@ export function DayEditorDrawer({
     [selectedIds, existingStandardIdSet]
   );
 
-  const activeJStandardIds = useMemo(
-    () => jStandardIds.filter((id) => existingStandardIdSet.has(id)),
-    [jStandardIds, existingStandardIdSet]
-  );
-
-  const activeSStandardIds = useMemo(
-    () => sStandardIds.filter((id) => existingStandardIdSet.has(id)),
-    [sStandardIds, existingStandardIdSet]
-  );
-
-  const activeLegacySharedStdIds = useMemo(
-    () => legacySharedStandardIds.filter((id) => existingStandardIdSet.has(id)),
-    [legacySharedStandardIds, existingStandardIdSet]
-  );
-
-  const standardById = useMemo(() => {
-    const map = new Map<string, StandardDoc>();
-    for (const s of standards) {
-      map.set(s.id, s);
-    }
-    return map;
-  }, [standards]);
-
   const selectedDayTags = useMemo(() => parseDayTags(dayTag), [dayTag]);
-  const peCombinedTopic = useMemo(
-    () => formatPeTeacherTopics(johnsonTopic, sancenTopic, legacyOtherTopic, peTeachers),
-    [johnsonTopic, sancenTopic, legacyOtherTopic, peTeachers]
+  const isScienceLabDay = Boolean(calendar?.isScience && hasLabDayTag(dayTag));
+
+  const roomLabItems = useMemo(
+    () =>
+      labEquipment
+        .filter((item) => item.labRoom === labRoom)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [labEquipment, labRoom]
   );
-  const anchorHasJ = Boolean(
-    anchorParsedPe.johnson.trim() || anchorResolvedPeStds.johnsonIds.length > 0
+  const roomLabItemIdSet = useMemo(
+    () => new Set(roomLabItems.map((i) => i.id)),
+    [roomLabItems]
   );
-  const anchorHasS = Boolean(
-    anchorParsedPe.sancen.trim() || anchorResolvedPeStds.sancenIds.length > 0
+  const activeLabEquipmentIds = useMemo(
+    () => labEquipmentIds.filter((id) => roomLabItemIdSet.has(id)),
+    [labEquipmentIds, roomLabItemIdSet]
   );
-  const hasPeMultiTeacherOrSeriesDeleteOptions =
-    isPeSharedTeachers &&
-    Boolean(
-      (anchorHasJ && detectedPeSeriesJ && detectedPeSeriesJ.dates.length > 1) ||
-        (anchorHasS && detectedPeSeriesS && detectedPeSeriesS.dates.length > 1) ||
-        (anchorHasJ && anchorHasS)
-    );
+
+  const targetLabDates = useMemo(() => {
+    if (!dateStr) return [] as string[];
+    if (applyRangeOpen && rangeDates.length > 0) {
+      return rangeDates;
+    }
+    return [dateStr];
+  }, [dateStr, applyRangeOpen, rangeDates]);
+
+  const labConflictsAnalysis = useMemo(() => {
+    const byEquipmentId = new Map<string, Array<{ courseName: string; date: string }>>();
+    const detailedConflicts: Array<{ date: string; conflict: LabBookingConflict }> = [];
+    if (!calendar?.isScience || !isScienceLabDay) {
+      return { byEquipmentId, detailedConflicts };
+    }
+
+    for (const d of targetLabDates) {
+      const conflicts = findLabBookingConflicts({
+        dateStr: d,
+        labRoom,
+        labEquipmentIds: activeLabEquipmentIds,
+        currentCalendarId: calendar.id,
+        currentTeacherId: isEditingPersonalTeacher ? resolvedTargetMode : null,
+        calendars,
+        entries,
+        courseTeachers,
+        teacherEntries,
+        labEquipment,
+      });
+      for (const conflict of conflicts) {
+        detailedConflicts.push({ date: d, conflict });
+        for (const eqId of conflict.overlappingEquipmentIds) {
+          const list = byEquipmentId.get(eqId) || [];
+          list.push({ courseName: conflict.sourceLabel, date: d });
+          byEquipmentId.set(eqId, list);
+        }
+      }
+    }
+
+    return { byEquipmentId, detailedConflicts };
+  }, [
+    calendar,
+    isScienceLabDay,
+    targetLabDates,
+    labRoom,
+    activeLabEquipmentIds,
+    isEditingPersonalTeacher,
+    resolvedTargetMode,
+    calendars,
+    entries,
+    courseTeachers,
+    teacherEntries,
+    labEquipment,
+  ]);
 
   if (!dateStr || !calendar) return null;
 
   const nonStudentInfo = yearConfig.nonStudentDays.find((d) => d.date === dateStr);
+  const isLockableTagActive = hasLockableAssessmentTag(dayTag);
 
   const toggleDayTagValue = (tagLabel: string) => {
     const clean = tagLabel.trim();
@@ -626,7 +621,13 @@ export function DayEditorDrawer({
     const upper = clean.toUpperCase();
     const exists = selectedDayTags.some((t) => t.toUpperCase() === upper);
     if (exists) {
-      setDayTag(formatDayTags(selectedDayTags.filter((t) => t.toUpperCase() !== upper)));
+      const nextStr = formatDayTags(
+        selectedDayTags.filter((t) => t.toUpperCase() !== upper)
+      );
+      setDayTag(nextStr);
+      if (!hasLockableAssessmentTag(nextStr)) {
+        setDateLocked(false);
+      }
       return;
     }
     const nextStr = formatDayTags([...selectedDayTags, clean]);
@@ -637,14 +638,6 @@ export function DayEditorDrawer({
       return;
     }
     setDayTag(nextStr);
-  };
-
-  const handleSelectTagMode = (mode: DayTagMode) => {
-    setTagLimitWarning(null);
-    const fixedLabel = FIXED_DAY_TYPE_LABELS[mode];
-    if (fixedLabel) {
-      toggleDayTagValue(fixedLabel);
-    }
   };
 
   const toggleStandard = (id: string) => {
@@ -660,465 +653,258 @@ export function DayEditorDrawer({
     });
   };
 
-  const togglePeTeacherStandard = (teacher: 'johnson' | 'sancen', id: string) => {
-    const otherIds = teacher === 'johnson' ? activeSStandardIds : activeJStandardIds;
-    const setter = teacher === 'johnson' ? setJStandardIds : setSStandardIds;
-    setter((prev) => {
-      const cleaned = prev.filter((item) => existingStandardIdSet.has(item));
+  const handleAddLink = () => {
+    const trimmedUrl = newLinkUrl.trim();
+    if (!trimmedUrl) {
+      setLinkError('Enter an http:// or https:// URL.');
+      return;
+    }
+    if (!isValidHttpUrl(trimmedUrl)) {
+      setLinkError('Link must start with http:// or https:// (e.g., https://docs.google.com/...).');
+      return;
+    }
+    if (links.length >= VALIDATION_LIMITS.ENTRY_LINKS_MAX) {
+      setLinkError(`Max ${VALIDATION_LIMITS.ENTRY_LINKS_MAX} links per lesson day.`);
+      return;
+    }
+    const nextLinks = sanitizeLessonLinks([
+      ...links,
+      {
+        label: newLinkLabel.trim() || 'Lesson Resource',
+        url: trimmedUrl,
+      },
+    ]);
+    setLinks(nextLinks);
+    setNewLinkLabel('');
+    setNewLinkUrl('');
+    setLinkError(null);
+  };
+
+  const handleRemoveLink = (idx: number) => {
+    setLinks((prev) => prev.filter((_, i) => i !== idx));
+    setLinkError(null);
+  };
+
+  const toggleLabEquipment = (id: string) => {
+    setLabEquipmentIds((prev) => {
+      const cleaned = prev.filter((item) => roomLabItemIdSet.has(item));
       if (cleaned.includes(id)) {
         return cleaned.filter((item) => item !== id);
       }
-      const combinedCount = new Set([
-        ...cleaned,
-        id,
-        ...otherIds,
-        ...activeLegacySharedStdIds,
-      ]).size;
-      if (combinedCount > VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX) {
+      if (cleaned.length >= VALIDATION_LIMITS.ENTRY_LAB_EQUIPMENT_IDS_MAX) {
         return cleaned;
       }
       return [...cleaned, id];
     });
   };
 
-  const executePendingAction = async (
-    action: PendingAction,
-    pacingDecisions?: Record<string, PacingAdjustmentDecision>
-  ) => {
+  const handleQuickAddLabEquipment = async () => {
+    if (!canEditLabEquipment) return;
+    const cleanName = quickAddLabName.trim();
+    if (!cleanName || !onCreateLabEquipment) return;
+    setAddingQuickLabItem(true);
+    setQuickLabError(null);
+    try {
+      const parsedQty = quickAddLabQty.trim() ? Number(quickAddLabQty.trim()) : null;
+      const newId = await onCreateLabEquipment({
+        labRoom,
+        name: cleanName,
+        quantity:
+          parsedQty && Number.isFinite(parsedQty) && parsedQty >= 1
+            ? Math.min(Math.round(parsedQty), VALIDATION_LIMITS.LAB_EQUIPMENT_QTY_MAX)
+            : null,
+        notes: '',
+      });
+      setQuickAddLabName('');
+      setQuickAddLabQty('');
+      if (newId) {
+        setLabEquipmentIds((prev) =>
+          prev.includes(newId)
+            ? prev
+            : [...prev, newId].slice(0, VALIDATION_LIMITS.ENTRY_LAB_EQUIPMENT_IDS_MAX)
+        );
+      }
+    } catch (err) {
+      setQuickLabError(
+        err instanceof Error ? err.message : 'Unable to add equipment item.'
+      );
+    } finally {
+      setAddingQuickLabItem(false);
+    }
+  };
+
+  const handleSave = async () => {
+    const finalTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+    const cleanDateLocked = Boolean(dateLocked && hasLockableAssessmentTag(finalTag));
+
+    // Include any pending valid link typed into the form if teacher clicked Save directly
+    const draftPendingUrl = newLinkUrl.trim();
+    const draftPendingLabel = newLinkLabel.trim();
+    if (!draftPendingUrl && draftPendingLabel) {
+      setLinkError(
+        'Enter an http:// or https:// URL for your pending link, or clear the label.'
+      );
+      return;
+    }
+    if (draftPendingUrl && !isValidHttpUrl(draftPendingUrl)) {
+      setLinkError(
+        'Link must start with http:// or https:// (e.g., https://docs.google.com/...).'
+      );
+      return;
+    }
+    if (draftPendingUrl && links.length >= VALIDATION_LIMITS.ENTRY_LINKS_MAX) {
+      setLinkError(`Max ${VALIDATION_LIMITS.ENTRY_LINKS_MAX} links per lesson day.`);
+      return;
+    }
+    const candidateLinks = draftPendingUrl
+      ? [
+          ...links,
+          { label: draftPendingLabel || 'Lesson Resource', url: draftPendingUrl },
+        ]
+      : links;
+    const cleanLinks = sanitizeLessonLinks(candidateLinks);
+    if (draftPendingUrl) {
+      setLinks(cleanLinks);
+      setNewLinkLabel('');
+      setNewLinkUrl('');
+      setLinkError(null);
+    }
+
+    const labSelection: EntryLabSelection | undefined =
+      calendar.isScience && hasLabDayTag(finalTag)
+        ? {
+            labRoom,
+            labEquipmentIds: activeLabEquipmentIds,
+          }
+        : undefined;
+
     setSaving(true);
     try {
-      if (action.kind === 'single') {
-        await onSaveSingleDay(
-          action.date,
-          action.topic,
-          action.notes,
-          action.dayTag,
-          action.standardIds,
-          pacingDecisions
-        );
-      } else if (action.kind === 'range') {
-        await onApplyRange(
-          action.dates,
-          action.topic,
-          action.notes,
-          action.dayTag,
-          action.standardIds,
-          pacingDecisions,
-          action.clearDates
-        );
-      } else if (action.kind === 'batch') {
-        await onApplyBatchOps(action.ops, pacingDecisions);
-      } else if (action.kind === 'delete') {
-        await onDeleteDay(action.date, pacingDecisions);
-      } else {
-        await onDeleteSeries(action.dates, pacingDecisions);
+      if (isEditingPersonalTeacher && activeTargetTeacher) {
+        if (applyRangeOpen) {
+          if (rangeDates.length === 0) return;
+          if (
+            rangeDates.length === 1 &&
+            removedSeriesDates.length === 0 &&
+            onSaveTeacherSingleDay
+          ) {
+            await onSaveTeacherSingleDay(
+              activeTargetTeacher.id,
+              rangeDates[0],
+              topic,
+              notes,
+              finalTag,
+              activeSelectedIds,
+              labSelection,
+              cleanDateLocked,
+              cleanLinks
+            );
+          } else if (onApplyTeacherRange) {
+            await onApplyTeacherRange(
+              activeTargetTeacher.id,
+              rangeDates,
+              topic,
+              notes,
+              finalTag,
+              activeSelectedIds,
+              removedSeriesDates,
+              labSelection,
+              cleanDateLocked,
+              cleanLinks
+            );
+          }
+        } else if (onSaveTeacherSingleDay) {
+          await onSaveTeacherSingleDay(
+            activeTargetTeacher.id,
+            dateStr,
+            topic,
+            notes,
+            finalTag,
+            activeSelectedIds,
+            labSelection,
+            cleanDateLocked,
+            cleanLinks
+          );
+        }
+        onClose();
+        return;
       }
-      setPendingConfirmation(null);
+
+      if (applyRangeOpen) {
+        if (rangeDates.length === 0) return;
+        if (rangeDates.length === 1 && removedSeriesDates.length === 0) {
+          await onSaveSingleDay(
+            rangeDates[0],
+            topic,
+            notes,
+            finalTag,
+            activeSelectedIds,
+            labSelection,
+            cleanDateLocked,
+            cleanLinks
+          );
+        } else {
+          await onApplyRange(
+            rangeDates,
+            topic,
+            notes,
+            finalTag,
+            activeSelectedIds,
+            removedSeriesDates,
+            labSelection,
+            cleanDateLocked,
+            cleanLinks
+          );
+        }
+      } else {
+        await onSaveSingleDay(
+          dateStr,
+          topic,
+          notes,
+          finalTag,
+          activeSelectedIds,
+          labSelection,
+          cleanDateLocked,
+          cleanLinks
+        );
+      }
       onClose();
     } finally {
       setSaving(false);
     }
   };
 
-  const triggerWithDayCheck = async (action: PendingAction) => {
-    const calendarAllStandards = standards.filter(
-      (s) => s.calendarId === calendar.id
-    );
-    const changes = detectScheduledStandardDayChanges(
-      calendar.id,
-      entries,
-      calendarAllStandards,
-      action.kind === 'single'
-        ? { type: 'single', date: action.date, standardIds: action.standardIds }
-        : action.kind === 'range'
-        ? {
-            type: 'range',
-            dates: action.dates,
-            standardIds: action.standardIds,
-            clearDates: action.clearDates,
-          }
-        : action.kind === 'batch'
-        ? {
-            type: 'batch',
-            ops: action.ops.map((op) =>
-              op.kind === 'delete'
-                ? { kind: 'delete', date: op.date }
-                : { kind: 'set', date: op.date, standardIds: op.standardIds }
-            ),
-          }
-        : action.kind === 'delete'
-        ? { type: 'delete', date: action.date }
-        : { type: 'deleteRange', dates: action.dates }
-    );
-
-    if (changes.length === 0) {
-      await executePendingAction(action);
-      return;
-    }
-
-    setDecisions({});
-    setDecisionNotes({});
-    setPendingConfirmation({ action, changes });
-  };
-
-  const handleJohnsonTopicChange = (nextVal: string) => {
-    const otherLen = formatPeTeacherTopics('', sancenTopic, legacyOtherTopic, peTeachers).length;
-    const prefixLen = (peTeachers?.teacher1Short.length ?? 5) + 2;
-    const overhead = prefixLen + (otherLen > 0 ? 3 : 0);
-    const maxLen = Math.max(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX - otherLen - overhead);
-    setJohnsonTopic(nextVal.slice(0, maxLen));
-  };
-
-  const handleSancenTopicChange = (nextVal: string) => {
-    const otherLen = formatPeTeacherTopics(johnsonTopic, '', legacyOtherTopic, peTeachers).length;
-    const prefixLen = (peTeachers?.teacher2Short.length ?? 5) + 2;
-    const overhead = prefixLen + (otherLen > 0 ? 3 : 0);
-    const maxLen = Math.max(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX - otherLen - overhead);
-    setSancenTopic(nextVal.slice(0, maxLen));
-  };
-
-  const handleLegacyOtherTopicChange = (nextVal: string) => {
-    const teachersLen = formatPeTeacherTopics(johnsonTopic, sancenTopic, '', peTeachers).length;
-    const overhead = teachersLen > 0 ? 3 : 0;
-    const maxLen = Math.max(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX - teachersLen - overhead);
-    setLegacyOtherTopic(nextVal.slice(0, maxLen));
-  };
-
-  const handleCopyToNextTeacher = () => {
-    const cleanJ = johnsonTopic.trim();
-    if (cleanJ) {
-      handleSancenTopicChange(cleanJ);
-    }
-    if (
-      !sancenTopic.trim() &&
-      ((sRangeStart === dateStr && sRangeEnd === dateStr) ||
-        (!sRangeStart && !sRangeEnd))
-    ) {
-      setSRangeStart(jRangeStart);
-      setSRangeEnd(jRangeEnd);
-      setSSelectStep(jRangeEnd || jRangeStart ? 'end' : 'start');
-      if (jRangeStart) setSMonthKey(jRangeStart.slice(0, 7));
-      setSIncludeWeekends(jIncludeWeekends);
-      setSSkipNonStudent(jSkipNonStudent);
-    }
-    if (activeSStandardIds.length === 0 && activeJStandardIds.length > 0) {
-      setSStandardIds([...activeJStandardIds]);
-    }
-  };
-
-  const handleSavePeShared = async (finalTag: string) => {
-    const cleanJ = johnsonTopic.trim();
-    const cleanS = sancenTopic.trim();
-    const cleanOther = legacyOtherTopic.trim();
-
-    const hasJInput = Boolean(cleanJ || activeJStandardIds.length > 0);
-    const hasSInput = Boolean(cleanS || activeSStandardIds.length > 0);
-
-    if (hasJInput && jRangeDates.length === 0) return;
-    if (hasSInput && sRangeDates.length === 0) return;
-
-    const existingByDate = new Map<string, EntryDoc>();
-    for (const e of entries) {
-      if (e.calendarId === calendar.id) {
-        existingByDate.set(e.date, e);
-      }
-    }
-
-    const hadInitialJ = Boolean(
-      anchorParsedPe.johnson.trim() || anchorResolvedPeStds.johnsonIds.length > 0
-    );
-    const hadInitialS = Boolean(
-      anchorParsedPe.sancen.trim() || anchorResolvedPeStds.sancenIds.length > 0
-    );
-    const initialNotes = entry?.notes ?? '';
-    const initialDayTag = entry?.dayTag ?? '';
-
-    const jSet = new Set(hasJInput ? jRangeDates : []);
-    const sSet = new Set(hasSInput ? sRangeDates : []);
-
-    const removedJDates = new Set(
-      hadInitialJ && detectedPeSeriesJ
-        ? detectedPeSeriesJ.dates.filter((d) => !jSet.has(d))
-        : []
-    );
-    const removedSDates = new Set(
-      hadInitialS && detectedPeSeriesS
-        ? detectedPeSeriesS.dates.filter((d) => !sSet.has(d))
-        : []
-    );
-
-    const affectedDates = new Set<string>([
-      ...jSet,
-      ...sSet,
-      ...removedJDates,
-      ...removedSDates,
-    ]);
-
-    const hasScheduledTeacherDates = jSet.size > 0 || sSet.size > 0;
-    const shouldIncludeAnchor =
-      Boolean(cleanOther) ||
-      activeLegacySharedStdIds.length > 0 ||
-      Boolean(entry) ||
-      (!hasScheduledTeacherDates && (Boolean(notes.trim()) || Boolean(finalTag)));
-    if (shouldIncludeAnchor) {
-      affectedDates.add(dateStr);
-    }
-
-    const ops: BatchEntryOperation[] = [];
-    for (const d of Array.from(affectedDates).sort()) {
-      const existing = existingByDate.get(d);
-      const existingParsed = parsePeTeacherTopics(existing?.topic, peTeachers);
-      const existingStds = resolvePeTeacherStandardIds(existing, peTeachers);
-
-      const nextJ = jSet.has(d)
-        ? cleanJ
-        : removedJDates.has(d)
-        ? ''
-        : existingParsed.johnson;
-
-      const nextS = sSet.has(d)
-        ? cleanS
-        : removedSDates.has(d)
-        ? ''
-        : existingParsed.sancen;
-
-      const nextOther = d === dateStr ? cleanOther : existingParsed.other;
-      const nextTopic = formatPeTeacherTopics(nextJ, nextS, nextOther, peTeachers).slice(
-        0,
-        VALIDATION_LIMITS.ENTRY_TOPIC_MAX
-      );
-
-      const nextJIds = jSet.has(d)
-        ? activeJStandardIds
-        : removedJDates.has(d)
-        ? []
-        : existingStds.johnsonIds;
-
-      const nextSIds = sSet.has(d)
-        ? activeSStandardIds
-        : removedSDates.has(d)
-        ? []
-        : existingStds.sancenIds;
-
-      const nextLegacyStdIds =
-        d === dateStr ? activeLegacySharedStdIds : existingStds.unassignedSharedIds;
-
-      const nextStandardIds = Array.from(
-        new Set([...nextJIds, ...nextSIds, ...nextLegacyStdIds])
-      ).slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX);
-
-      if (d === dateStr) {
-        const vacatedByReschedule =
-          hasScheduledTeacherDates &&
-          !nextTopic.trim() &&
-          nextStandardIds.length === 0 &&
-          (hadInitialJ || hadInitialS);
-        if (vacatedByReschedule) {
-          if (existing) {
-            ops.push({ kind: 'delete', date: d });
-          }
-          continue;
-        }
-      }
-
-      const isActiveSaveDate = d === dateStr || jSet.has(d) || sSet.has(d);
-      let nextNotes = existing?.notes ?? '';
-      let nextDayTag = existing?.dayTag ?? '';
-
-      if (d === dateStr) {
-        nextNotes = notes;
-        nextDayTag = finalTag;
-      } else if (isActiveSaveDate) {
-        if (!existing) {
-          nextNotes = notes;
-          nextDayTag = finalTag;
-        } else {
-          const existingNotes = existing.notes ?? '';
-          if (existingNotes === initialNotes) {
-            nextNotes = notes;
-          } else if (!existingNotes.trim() && notes.trim()) {
-            nextNotes = notes;
-          } else {
-            nextNotes = existingNotes;
-          }
-
-          const existingDayTag = existing.dayTag ?? '';
-          if (existingDayTag === initialDayTag) {
-            nextDayTag = finalTag;
-          } else if (!existingDayTag.trim() && finalTag) {
-            nextDayTag = finalTag;
-          } else {
-            nextDayTag = existingDayTag;
-          }
-        }
-      }
-
-      const hasContent = Boolean(
-        nextTopic.trim() ||
-          nextNotes.trim() ||
-          nextDayTag.trim() ||
-          nextStandardIds.length > 0
-      );
-
-      if (!hasContent) {
-        if (existing) {
-          ops.push({ kind: 'delete', date: d });
-        }
-      } else {
-        ops.push({
-          kind: 'set',
-          date: d,
-          topic: nextTopic,
-          notes: nextNotes,
-          dayTag: nextDayTag,
-          standardIds: nextStandardIds,
-          johnsonStandardIds: nextJIds,
-          sancenStandardIds: nextSIds,
-        });
-      }
-    }
-
-    if (ops.length === 0) {
-      onClose();
-      return;
-    }
-
-    await triggerWithDayCheck({
-      kind: 'batch',
-      ops,
-    });
-  };
-
-  const handleSave = async () => {
-    const finalTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
-    if (isPeSharedTeachers) {
-      await handleSavePeShared(finalTag);
-      return;
-    }
-
-    if (applyRangeOpen) {
-      if (rangeDates.length === 0) return;
-      if (rangeDates.length === 1 && removedSeriesDates.length === 0) {
-        await triggerWithDayCheck({
-          kind: 'single',
-          date: rangeDates[0],
-          topic,
-          notes,
-          dayTag: finalTag,
-          standardIds: activeSelectedIds,
-        });
-      } else {
-        await triggerWithDayCheck({
-          kind: 'range',
-          dates: rangeDates,
-          clearDates: removedSeriesDates,
-          topic,
-          notes,
-          dayTag: finalTag,
-          standardIds: activeSelectedIds,
-        });
-      }
-    } else {
-      await triggerWithDayCheck({
-        kind: 'single',
-        date: dateStr,
-        topic,
-        notes,
-        dayTag: finalTag,
-        standardIds: activeSelectedIds,
-      });
-    }
-  };
-
   const handleDeleteSingleDay = async () => {
-    await triggerWithDayCheck({
-      kind: 'delete',
-      date: dateStr,
-    });
+    setSaving(true);
+    try {
+      if (isEditingPersonalTeacher && activeTargetTeacher && onDeleteTeacherDay) {
+        await onDeleteTeacherDay(activeTargetTeacher.id, dateStr);
+      } else {
+        await onDeleteDay(dateStr);
+      }
+      onClose();
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleDeleteWholeSeries = async () => {
     if (!detectedSeries) return;
-    await triggerWithDayCheck({
-      kind: 'deleteRange',
-      dates: detectedSeries.dates,
-    });
-  };
-
-  const handleDeletePeTeacherSeries = async (
-    teacher: 'johnson' | 'sancen',
-    datesToClear: string[]
-  ) => {
-    const existingByDate = new Map<string, EntryDoc>();
-    for (const e of entries) {
-      if (e.calendarId === calendar.id) existingByDate.set(e.date, e);
-    }
-    const ops: BatchEntryOperation[] = [];
-    for (const d of datesToClear) {
-      const existing = existingByDate.get(d);
-      if (!existing) continue;
-      const parsed = parsePeTeacherTopics(existing.topic, peTeachers);
-      const resolved = resolvePeTeacherStandardIds(existing, peTeachers);
-      const nextJ = teacher === 'johnson' ? '' : parsed.johnson;
-      const nextS = teacher === 'sancen' ? '' : parsed.sancen;
-      const nextJIds = teacher === 'johnson' ? [] : resolved.johnsonIds;
-      const nextSIds = teacher === 'sancen' ? [] : resolved.sancenIds;
-      const nextStandardIds = Array.from(
-        new Set([...nextJIds, ...nextSIds, ...resolved.unassignedSharedIds])
-      ).slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX);
-      const nextTopic = formatPeTeacherTopics(nextJ, nextS, parsed.other, peTeachers).slice(
-        0,
-        VALIDATION_LIMITS.ENTRY_TOPIC_MAX
-      );
-      if (
-        !nextTopic.trim() &&
-        !existing.notes.trim() &&
-        !(existing.dayTag || '').trim() &&
-        nextStandardIds.length === 0
-      ) {
-        ops.push({ kind: 'delete', date: d });
+    setSaving(true);
+    try {
+      if (isEditingPersonalTeacher && activeTargetTeacher && onDeleteTeacherSeries) {
+        await onDeleteTeacherSeries(activeTargetTeacher.id, detectedSeries.dates);
       } else {
-        ops.push({
-          kind: 'set',
-          date: d,
-          topic: nextTopic,
-          notes: existing.notes,
-          dayTag: existing.dayTag || '',
-          standardIds: nextStandardIds,
-          johnsonStandardIds: nextJIds,
-          sancenStandardIds: nextSIds,
-        });
+        await onDeleteSeries(detectedSeries.dates);
       }
+      onClose();
+    } finally {
+      setSaving(false);
     }
-    if (ops.length === 0) return;
-    await triggerWithDayCheck({
-      kind: 'batch',
-      ops,
-    });
   };
 
-  const allChangesAnswered =
-    pendingConfirmation !== null &&
-    pendingConfirmation.changes.every(
-      (c) => decisions[c.standard.id] === 'keep_plan' || decisions[c.standard.id] === 'adjust_plan'
-    );
-
-  const handleConfirmPacingDecisions = async () => {
-    if (!pendingConfirmation || !allChangesAnswered) return;
-    const pacingDecisions: Record<string, PacingAdjustmentDecision> = {};
-    for (const c of pendingConfirmation.changes) {
-      const mode = decisions[c.standard.id]!;
-      const note = decisionNotes[c.standard.id];
-      pacingDecisions[c.standard.id] = {
-        mode,
-        ...(note && note.trim() ? { note: note.trim() } : {}),
-      };
-    }
-    await executePendingAction(pendingConfirmation.action, pacingDecisions);
-  };
-
-  const formattedUpdatedAt = entry?.updatedAt?.toDate
-    ? entry.updatedAt.toDate().toLocaleString('en-US', {
+  const formattedUpdatedAt = effectiveEntry?.updatedAt?.toDate
+    ? effectiveEntry.updatedAt.toDate().toLocaleString('en-US', {
         month: 'short',
         day: 'numeric',
         year: 'numeric',
@@ -1127,16 +913,18 @@ export function DayEditorDrawer({
       })
     : null;
 
-  const dayTypeButtons: { mode: DayTagMode; label: string; title: string }[] = [
-    { mode: 'flex', label: 'Flex Day', title: 'Toggle Flex Day' },
-    { mode: 'activity', label: 'Activity', title: 'Mark as Activity' },
-    { mode: 'reteach', label: 'Reteach', title: 'Mark as Reteach' },
-    { mode: 'review', label: 'Review', title: 'Mark as Review' },
-    { mode: 'cfa', label: 'CFA', title: 'Common Formative Assessment' },
-    { mode: 'pm', label: 'PM', title: 'Progress Monitoring' },
-    { mode: 'bm', label: 'BM', title: 'Benchmark Assessment' },
-    { mode: 'ca', label: 'CA', title: 'Common Assessment' },
-  ];
+  const uniqueEquipmentConflicts = Array.from(
+    new Set(
+      labConflictsAnalysis.detailedConflicts.flatMap((c) =>
+        c.conflict.overlappingEquipmentNames.map(
+          (eq) => `${eq} (${c.conflict.sourceLabel}, ${formatShortDate(c.date)})`
+        )
+      )
+    )
+  );
+  const uniqueRoomConflictCourses = Array.from(
+    new Set(labConflictsAnalysis.detailedConflicts.map((c) => c.conflict.sourceLabel))
+  );
 
   return (
     <div className="no-print fixed inset-0 z-50 flex justify-end">
@@ -1164,7 +952,12 @@ export function DayEditorDrawer({
               <h2 className="text-lg font-bold text-slate-900">
                 {formatLongDate(dateStr)}
               </h2>
-              {dayTag && <DayTagBadge tag={dayTag} />}
+              {dayTag && (
+                <DayTagBadge
+                  tag={dayTag}
+                  labEquipmentCount={isScienceLabDay ? activeLabEquipmentIds.length : 0}
+                />
+              )}
             </div>
           </div>
           <button
@@ -1178,6 +971,101 @@ export function DayEditorDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+          {usesSubCalendars && (
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                  Editing Calendar Target
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {isEditingPersonalTeacher && activeTargetTeacher
+                    ? `Personal pacing for ${activeTargetTeacher.displayName}`
+                    : 'Shown on every teacher’s calendar & roll-up'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {calCourseTeachers.map((ct) => {
+                  const theme = TEACHER_COLOR_THEMES[ct.colorKey] || TEACHER_COLOR_THEMES.sky;
+                  const active = resolvedTargetMode === ct.id;
+                  const hasEntry = teacherEntries.some(
+                    (te) =>
+                      te.calendarId === calendar.id &&
+                      te.teacherId === ct.id &&
+                      te.date === dateStr &&
+                      entryHasAnyContent(te)
+                  );
+                  return (
+                    <button
+                      key={ct.id}
+                      type="button"
+                      onClick={() => {
+                        setTargetMode(ct.id);
+                        setConfirmDelete(false);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                        active
+                          ? theme.tabActive
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          active ? 'bg-white' : theme.dotBg
+                        }`}
+                      />
+                      <span>{ct.displayName}</span>
+                      {hasEntry && !active && (
+                        <span className="text-[10px] font-bold opacity-75">•</span>
+                      )}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTargetMode('shared');
+                    setConfirmDelete(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    resolvedTargetMode === 'shared'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span>Subject-Wide Shared Event</span>
+                  {entry && entryHasAnyContent(entry) && resolvedTargetMode !== 'shared' && (
+                    <span className="text-[10px] font-bold opacity-75">•</span>
+                  )}
+                </button>
+              </div>
+
+              {isEditingPersonalTeacher && entry && entryHasAnyContent(entry) && (
+                <div className="p-2.5 rounded-lg bg-indigo-50/80 border border-indigo-200 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-bold text-indigo-950">
+                      Subject-Wide Shared Milestone on This Day:
+                    </div>
+                    <div className="text-indigo-900 truncate mt-0.5">
+                      {entry.dayTag ? `[${entry.dayTag}] ` : ''}
+                      {entry.topic || 'Shared milestone'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetMode('shared');
+                      setConfirmDelete(false);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-white border border-indigo-200 rounded-md hover:bg-indigo-100 shrink-0 cursor-pointer"
+                  >
+                    Edit Shared
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {nonStudentInfo && (
             <div className="p-3 rounded-lg bg-slate-100 border border-slate-300 flex items-start gap-2.5 text-xs text-slate-700">
               <AlertCircle className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
@@ -1194,22 +1082,21 @@ export function DayEditorDrawer({
             </div>
           )}
 
-          {/* Day Type / Assessment Indicator */}
+          {/* Subject-Specific Day Type / Assessment Indicator */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-semibold text-slate-700">
                 Day Type / Assessment Indicator
               </span>
               <span className="text-[11px] text-slate-400">
-                Optional — leave unselected for normal instruction, or combine (e.g., CFA + Reteach)
+                Optional — leave unselected for standard instruction
               </span>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {dayTypeButtons.map((btn) => {
-                const label = FIXED_DAY_TYPE_LABELS[btn.mode];
+              {allowedDayTagOptions.map((btn) => {
                 const active = selectedDayTags.some(
-                  (t) => t.toUpperCase() === label.toUpperCase()
+                  (t) => t.toUpperCase() === btn.label.toUpperCase()
                 );
 
                 return (
@@ -1217,14 +1104,19 @@ export function DayEditorDrawer({
                     key={btn.mode}
                     type="button"
                     title={btn.title}
-                    onClick={() => handleSelectTagMode(btn.mode)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                    onClick={() => toggleDayTagValue(btn.label)}
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                       active
-                        ? 'bg-slate-900 text-white border-slate-900'
+                        ? btn.mode === 'lab'
+                          ? 'bg-orange-600 text-white border-orange-600'
+                          : 'bg-slate-900 text-white border-slate-900'
+                        : btn.mode === 'lab'
+                        ? 'bg-orange-50/70 text-orange-800 border-orange-200 hover:bg-orange-100'
                         : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                     }`}
                   >
-                    {btn.label}
+                    {btn.mode === 'lab' && <FlaskConical className="w-3.5 h-3.5 shrink-0" />}
+                    <span>{btn.label}</span>
                   </button>
                 );
               })}
@@ -1254,6 +1146,7 @@ export function DayEditorDrawer({
                   onClick={() => {
                     setDayTag('');
                     setTagLimitWarning(null);
+                    setDateLocked(false);
                   }}
                   className="text-[11px] font-semibold text-slate-500 hover:text-red-700 cursor-pointer shrink-0"
                 >
@@ -1265,569 +1158,295 @@ export function DayEditorDrawer({
             {tagLimitWarning && (
               <p className="text-xs font-medium text-amber-700">{tagLimitWarning}</p>
             )}
+
+            {isLockableTagActive && (
+              <div
+                className={`p-3 rounded-xl border transition-colors flex items-start justify-between gap-3 ${
+                  dateLocked
+                    ? 'bg-blue-50/80 border-blue-300'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div
+                    className={`p-1.5 rounded-lg shrink-0 mt-0.5 ${
+                      dateLocked
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-500'
+                    }`}
+                  >
+                    {dateLocked ? (
+                      <Lock className="w-3.5 h-3.5" />
+                    ) : (
+                      <Unlock className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900">
+                      {dateLocked ? 'Assessment Date Locked' : 'Lock Date (Prevent Shifting)'}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                      {dateLocked
+                        ? 'This assessment date is anchored. Arrange Mode will skip over it instead of bumping or overwriting it.'
+                        : 'Optional — prevent Arrange Mode drag-and-drop from bumping or overwriting this BM, PM, or CA date.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDateLocked((prev) => !prev)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border shrink-0 cursor-pointer transition-colors ${
+                    dateLocked
+                      ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {dateLocked ? 'Locked' : 'Lock Date'}
+                </button>
+              </div>
+            )}
           </div>
+
+          {/* Shared Science Lab Equipment Picker */}
+          {isScienceLabDay && (
+            <div className="p-4 rounded-xl bg-orange-50/60 border border-orange-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FlaskConical className="w-4 h-4 text-orange-600 shrink-0" />
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Shared Lab Equipment ({activeLabEquipmentIds.length} selected)
+                    </h3>
+                    <p className="text-[11px] text-slate-600">
+                      Reserve lab room equipment so colleagues see availability conflicts.
+                    </p>
+                  </div>
+                </div>
+
+                {onCreateLabEquipment &&
+                  onUpdateLabEquipment &&
+                  onDeleteLabEquipment &&
+                  onSeedStarterLabEquipment && (
+                    <button
+                      type="button"
+                      onClick={() => setLabManagerOpen(true)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-orange-800 bg-white hover:bg-orange-100 border border-orange-200 rounded-lg cursor-pointer shrink-0"
+                    >
+                      {canEditLabEquipment ? 'Manage Lab List' : 'View Lab Inventory'}
+                    </button>
+                  )}
+              </div>
+
+              {/* Lab Room Selector */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold text-slate-700">Lab Room:</span>
+                {allowedLabRooms.length > 1 ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    {allowedLabRooms.map((roomOption) => (
+                      <button
+                        key={roomOption}
+                        type="button"
+                        onClick={() => setLabRoom(roomOption)}
+                        className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                          labRoom === roomOption
+                            ? 'bg-orange-600 text-white border-orange-600'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-orange-50'
+                        }`}
+                      >
+                        {LAB_ROOM_LABELS[roomOption]}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="px-2 py-0.5 rounded bg-orange-100 text-orange-900 border border-orange-200 text-xs font-semibold">
+                    {LAB_ROOM_LABELS[labRoom]}
+                  </span>
+                )}
+              </div>
+
+              {/* Proactive Lab Double-Booking Warning */}
+              {(uniqueEquipmentConflicts.length > 0 || uniqueRoomConflictCourses.length > 0) && (
+                <div
+                  className={`px-3 py-2.5 rounded-lg border text-[11px] space-y-1 ${
+                    uniqueEquipmentConflicts.length > 0
+                      ? 'bg-red-50 border-red-300 text-red-900'
+                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {uniqueEquipmentConflicts.length > 0
+                        ? 'Equipment Double-Booking Conflict Detected'
+                        : 'Lab Room Overlap Heads-Up'}
+                    </span>
+                  </div>
+                  <p>
+                    <span className="font-semibold">
+                      {uniqueRoomConflictCourses.join(', ')}
+                    </span>{' '}
+                    also reserved the {LAB_ROOM_LABELS[labRoom]} on{' '}
+                    {targetLabDates.length === 1
+                      ? formatShortDate(targetLabDates[0])
+                      : 'one or more selected dates'}
+                    .
+                  </p>
+                  {uniqueEquipmentConflicts.length > 0 && (
+                    <p className="font-medium">
+                      Overlapping equipment: {uniqueEquipmentConflicts.join('; ')}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Equipment Checklist */}
+              {roomLabItems.length === 0 ? (
+                <div className="p-3 rounded-lg bg-white border border-dashed border-orange-200 text-xs text-slate-600 space-y-2">
+                  <p>No items in the {LAB_ROOM_LABELS[labRoom]} inventory yet.</p>
+                  {canEditLabEquipment && onSeedStarterLabEquipment && (
+                    <button
+                      type="button"
+                      onClick={() => void onSeedStarterLabEquipment(labRoom)}
+                      className="text-xs font-semibold text-orange-700 hover:text-orange-900 underline cursor-pointer"
+                    >
+                      + Populate common starter equipment for {LAB_ROOM_LABELS[labRoom]}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="max-h-48 overflow-y-auto border border-orange-200/80 rounded-lg divide-y divide-slate-100 bg-white">
+                  {roomLabItems.map((item) => {
+                    const checked = activeLabEquipmentIds.includes(item.id);
+                    const overlaps = labConflictsAnalysis.byEquipmentId.get(item.id) || [];
+                    const overlapCourseNames = Array.from(
+                      new Set(overlaps.map((o) => o.courseName))
+                    );
+
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => toggleLabEquipment(item.id)}
+                        className={`w-full text-left px-3 py-2 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                          checked ? 'bg-orange-50/75' : 'bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <span
+                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                            checked
+                              ? 'bg-orange-600 border-orange-600 text-white'
+                              : 'bg-white border-slate-300'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3" />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-semibold text-slate-900">
+                              {item.name}
+                            </span>
+                            {typeof item.quantity === 'number' && item.quantity > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold tabular-nums">
+                                Qty: {item.quantity}
+                              </span>
+                            )}
+                            {overlapCourseNames.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 text-[10px] font-semibold">
+                                Reserved by {overlapCourseNames.join(', ')}
+                              </span>
+                            )}
+                          </div>
+                          {item.notes && (
+                            <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                              {item.notes}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Quick Inline Add New Shared Lab Equipment Item (Science Teachers & Admins only) */}
+              {canEditLabEquipment && onCreateLabEquipment ? (
+                <div className="pt-1 space-y-1.5">
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={VALIDATION_LIMITS.LAB_EQUIPMENT_NAME_MAX}
+                      value={quickAddLabName}
+                      onChange={(e) => {
+                        setQuickAddLabName(e.target.value);
+                        if (quickLabError) setQuickLabError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleQuickAddLabEquipment();
+                        }
+                      }}
+                      placeholder={`+ Add new item to ${LAB_ROOM_LABELS[labRoom]}...`}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-orange-200 rounded-lg focus:outline-none focus:border-orange-600"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={VALIDATION_LIMITS.LAB_EQUIPMENT_QTY_MAX}
+                      value={quickAddLabQty}
+                      onChange={(e) => setQuickAddLabQty(e.target.value)}
+                      placeholder="Qty"
+                      aria-label="New equipment quantity"
+                      className="w-16 px-2 py-1.5 text-xs bg-white border border-orange-200 rounded-lg focus:outline-none focus:border-orange-600"
+                    />
+                    <button
+                      type="button"
+                      disabled={addingQuickLabItem || !quickAddLabName.trim()}
+                      onClick={() => void handleQuickAddLabEquipment()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {addingQuickLabItem ? 'Adding' : 'Add'}
+                    </button>
+                  </div>
+                  {quickLabError && (
+                    <p className="text-[11px] font-medium text-red-700">{quickLabError}</p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[11px] text-orange-800/80">
+                  Shared equipment list edits are restricted to Science teachers and Admins.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Topic & Notes */}
           <div className="space-y-4">
-            {isPeSharedTeachers ? (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-slate-700">
-                    Lesson / Pacing Topic
-                  </span>
-                  <div className="flex items-center gap-3">
-                    {onUpdateCalendarTeachers && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditTeachersOpen((prev) => {
-                            const next = !prev;
-                            if (next && peTeachers) {
-                              setTeacher1Draft(peTeachers.teacher1Name);
-                              setTeacher2Draft(peTeachers.teacher2Name);
-                              setTeachersError(null);
-                            }
-                            return next;
-                          });
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                      >
-                        <Users className="w-3 h-3" />
-                        {editTeachersOpen ? 'Close teacher names' : 'Edit teacher names'}
-                      </button>
-                    )}
-                    <span
-                      className={`text-[11px] tabular-nums ${
-                        peCombinedTopic.length > VALIDATION_LIMITS.ENTRY_TOPIC_MAX
-                          ? 'text-amber-700 font-semibold'
-                          : 'text-slate-400'
-                      }`}
-                    >
-                      {peCombinedTopic.length}/{VALIDATION_LIMITS.ENTRY_TOPIC_MAX} total
-                      {peCombinedTopic.length > VALIDATION_LIMITS.ENTRY_TOPIC_MAX
-                        ? ' (trimmed on save)'
-                        : ''}
-                    </span>
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500">
-                  Enter each teacher&apos;s activity, dates, and tagged standards inside their card.
-                </p>
-
-                {editTeachersOpen && onUpdateCalendarTeachers && (
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-800">
-                        Configure PE Combo Teachers ({yearConfig.label})
-                      </span>
-                      <button
-                        type="button"
-                        disabled={savingTeachers}
-                        onClick={() => setEditTeachersOpen(false)}
-                        aria-label="Close teacher names editor"
-                        className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label
-                            htmlFor="drawer-pe-teacher-1"
-                            className="text-[11px] font-semibold text-slate-700"
-                          >
-                            Teacher 1 Name
-                          </label>
-                          <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold">
-                            {previewPeTeachers.teacher1Short}
-                          </span>
-                        </div>
-                        <input
-                          id="drawer-pe-teacher-1"
-                          type="text"
-                          maxLength={VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX}
-                          value={teacher1Draft}
-                          onChange={(e) => {
-                            setTeacher1Draft(e.target.value);
-                            if (teachersError) setTeachersError(null);
-                          }}
-                          placeholder={`e.g., ${DEFAULT_PE_TEACHER_1}`}
-                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-sky-600"
-                        />
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label
-                            htmlFor="drawer-pe-teacher-2"
-                            className="text-[11px] font-semibold text-slate-700"
-                          >
-                            Teacher 2 Name
-                          </label>
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
-                            {previewPeTeachers.teacher2Short}
-                          </span>
-                        </div>
-                        <input
-                          id="drawer-pe-teacher-2"
-                          type="text"
-                          maxLength={VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX}
-                          value={teacher2Draft}
-                          onChange={(e) => {
-                            setTeacher2Draft(e.target.value);
-                            if (teachersError) setTeachersError(null);
-                          }}
-                          placeholder={`e.g., ${DEFAULT_PE_TEACHER_2}`}
-                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                        />
-                      </div>
-                    </div>
-                    {teachersError && (
-                      <p className="text-[11px] font-medium text-red-700">{teachersError}</p>
-                    )}
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        disabled={savingTeachers}
-                        onClick={() => setEditTeachersOpen(false)}
-                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={
-                          savingTeachers ||
-                          !teacher1Draft.replace(/:/g, '').trim() ||
-                          !teacher2Draft.replace(/:/g, '').trim()
-                        }
-                        onClick={async () => {
-                          const clean1 = teacher1Draft.replace(/:/g, '').trim().replace(/\s+/g, ' ');
-                          const clean2 = teacher2Draft.replace(/:/g, '').trim().replace(/\s+/g, ' ');
-                          if (!clean1 || !clean2) {
-                            setTeachersError('Please enter a name for both teachers.');
-                            return;
-                          }
-                          if (clean1.toLowerCase() === clean2.toLowerCase()) {
-                            setTeachersError('Please enter two different teacher names.');
-                            return;
-                          }
-                          setSavingTeachers(true);
-                          setTeachersError(null);
-                          try {
-                            await onUpdateCalendarTeachers({
-                              teacher1Name: clean1,
-                              teacher2Name: clean2,
-                            });
-                            setEditTeachersOpen(false);
-                          } catch (err) {
-                            setTeachersError(
-                              err instanceof Error
-                                ? err.message
-                                : 'Unable to save teacher names.'
-                            );
-                          } finally {
-                            setSavingTeachers(false);
-                          }
-                        }}
-                        className="px-3 py-1 text-[11px] font-semibold text-white bg-indigo-600 rounded-md hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
-                      >
-                        {savingTeachers ? 'Saving...' : 'Save Names'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {activeLegacySharedStdIds.length > 0 && (
-                  <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 space-y-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-[11px] font-semibold text-amber-900">
-                        Existing Shared Standards ({activeLegacySharedStdIds.length})
-                      </span>
-                      <div className="flex items-center gap-2 text-[11px] font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const combined = new Set([
-                              ...activeJStandardIds,
-                              ...activeSStandardIds,
-                            ]);
-                            const moved: string[] = [];
-                            const remaining: string[] = [];
-                            for (const id of activeLegacySharedStdIds) {
-                              if (
-                                combined.has(id) ||
-                                combined.size < VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
-                              ) {
-                                moved.push(id);
-                                combined.add(id);
-                              } else {
-                                remaining.push(id);
-                              }
-                            }
-                            setLegacySharedStandardIds(remaining);
-                            setJStandardIds((prev) =>
-                              Array.from(new Set([...prev, ...moved]))
-                            );
-                          }}
-                          className="text-sky-700 hover:underline cursor-pointer"
-                        >
-                          Move to {peTeachers?.teacher1Short || 'Teacher 1'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const combined = new Set([
-                              ...activeJStandardIds,
-                              ...activeSStandardIds,
-                            ]);
-                            const moved: string[] = [];
-                            const remaining: string[] = [];
-                            for (const id of activeLegacySharedStdIds) {
-                              if (
-                                combined.has(id) ||
-                                combined.size < VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
-                              ) {
-                                moved.push(id);
-                                combined.add(id);
-                              } else {
-                                remaining.push(id);
-                              }
-                            }
-                            setLegacySharedStandardIds(remaining);
-                            setSStandardIds((prev) =>
-                              Array.from(new Set([...prev, ...moved]))
-                            );
-                          }}
-                          className="text-emerald-700 hover:underline cursor-pointer"
-                        >
-                          Move to {peTeachers?.teacher2Short || 'Teacher 2'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLegacySharedStandardIds([])}
-                          className="text-slate-500 hover:text-red-700 cursor-pointer"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {activeLegacySharedStdIds.map((id) => {
-                        const std = standardById.get(id);
-                        if (!std) return null;
-                        return (
-                          <StandardCodePill
-                            key={id}
-                            code={std.code}
-                            type={std.type}
-                            title={`${std.code}: ${std.description}`}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {legacyOtherTopic.trim() && (
-                  <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <label
-                        htmlFor="day-topic-legacy"
-                        className="text-[11px] font-semibold text-amber-900"
-                      >
-                        Existing Shared / Untagged Text
-                      </label>
-                      <div className="flex items-center gap-2 text-[11px] font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const txt = legacyOtherTopic.trim();
-                            setLegacyOtherTopic('');
-                            const otherLen = formatPeTeacherTopics('', sancenTopic, '', peTeachers).length;
-                            const prefixLen = (peTeachers?.teacher1Short.length ?? 5) + 2;
-                            const overhead = prefixLen + (otherLen > 0 ? 3 : 0);
-                            const maxLen = Math.max(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX - otherLen - overhead);
-                            const existing = johnsonTopic.trim();
-                            const merged = existing ? `${existing} / ${txt}` : txt;
-                            setJohnsonTopic(merged.slice(0, maxLen));
-                          }}
-                          className="text-sky-700 hover:underline cursor-pointer"
-                        >
-                          Move to {peTeachers?.teacher1Short || 'Teacher 1'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const txt = legacyOtherTopic.trim();
-                            setLegacyOtherTopic('');
-                            const otherLen = formatPeTeacherTopics(johnsonTopic, '', '', peTeachers).length;
-                            const prefixLen = (peTeachers?.teacher2Short.length ?? 5) + 2;
-                            const overhead = prefixLen + (otherLen > 0 ? 3 : 0);
-                            const maxLen = Math.max(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX - otherLen - overhead);
-                            const existing = sancenTopic.trim();
-                            const merged = existing ? `${existing} / ${txt}` : txt;
-                            setSancenTopic(merged.slice(0, maxLen));
-                          }}
-                          className="text-emerald-700 hover:underline cursor-pointer"
-                        >
-                          Move to {peTeachers?.teacher2Short || 'Teacher 2'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLegacyOtherTopic('')}
-                          className="text-slate-500 hover:text-red-700 cursor-pointer"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    </div>
-                    <input
-                      id="day-topic-legacy"
-                      type="text"
-                      value={legacyOtherTopic}
-                      onChange={(e) => handleLegacyOtherTopicChange(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs text-slate-900 bg-white border border-amber-300 rounded-md focus:outline-none focus:border-amber-600"
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-3">
-                  {/* Teacher 1 */}
-                  <div className="p-3.5 rounded-xl border border-sky-200/90 bg-sky-50/40 space-y-3">
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <label
-                          htmlFor="day-topic-johnson"
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800"
-                        >
-                          <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold">
-                            {peTeachers?.teacher1Short || 'Teacher 1'}
-                          </span>
-                          {peTeachers?.teacher1Name || DEFAULT_PE_TEACHER_1}
-                        </label>
-                        {((johnsonTopic.trim() && sancenTopic.trim() !== johnsonTopic.trim()) ||
-                          (activeJStandardIds.length > 0 && activeSStandardIds.length === 0)) && (
-                          <button
-                            type="button"
-                            onClick={handleCopyToNextTeacher}
-                            className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                          >
-                            Copy to Next Teacher
-                          </button>
-                        )}
-                      </div>
-                      <input
-                        id="day-topic-johnson"
-                        type="text"
-                        value={johnsonTopic}
-                        onChange={(e) => handleJohnsonTopicChange(e.target.value)}
-                        placeholder="e.g., Fitnessgram / Basketball Unit"
-                        className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-sky-600"
-                      />
-                    </div>
-
-                    <div className="pt-2 border-t border-sky-200/70 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-sky-950">
-                          <CalendarRange className="w-3.5 h-3.5 text-sky-700" />
-                          <span>
-                            {jRangeStart && jRangeEnd && jRangeDates.length > 1
-                              ? `${formatShortDate(jRangeStart)} – ${formatShortDate(jRangeEnd)} (${jRangeDates.length} days)`
-                              : jRangeStart && jRangeEnd && jRangeDates.length === 0
-                              ? `${formatShortDate(jRangeStart)} – ${formatShortDate(jRangeEnd)} (0 instructional days)`
-                              : jRangeStart && !jRangeEnd
-                              ? `From ${formatShortDate(jRangeStart)} — select end date`
-                              : jRangeStart
-                              ? `${formatShortDate(jRangeStart)} (1 day)`
-                              : 'Select start date'}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setJCalendarOpen((prev) => !prev)}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 hover:text-sky-900 cursor-pointer"
-                        >
-                          {jCalendarOpen ? (
-                            <>
-                              Hide calendar
-                              <ChevronUp className="w-3.5 h-3.5" />
-                            </>
-                          ) : (
-                            <>
-                              Pick dates
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            </>
-                          )}
-                        </button>
-                      </div>
-
-                      {jCalendarOpen && (
-                        <RangeDateCalendarPicker
-                          yearConfig={yearConfig}
-                          startDate={jRangeStart}
-                          endDate={jRangeEnd}
-                          selectStep={jSelectStep}
-                          pickerMonthKey={jMonthKey}
-                          skipNonStudentDays={jSkipNonStudent}
-                          includeWeekendsInRange={jIncludeWeekends}
-                          isExistingSeries={Boolean(
-                            detectedPeSeriesJ && detectedPeSeriesJ.dates.length > 1
-                          )}
-                          accent="sky"
-                          onChangeStartDate={setJRangeStart}
-                          onChangeEndDate={setJRangeEnd}
-                          onChangeSelectStep={setJSelectStep}
-                          onChangePickerMonthKey={setJMonthKey}
-                          onChangeSkipNonStudentDays={setJSkipNonStudent}
-                          onChangeIncludeWeekends={setJIncludeWeekends}
-                          rangeDatesCount={jRangeDates.length}
-                        />
-                      )}
-                    </div>
-
-                    <StandardsPickerList
-                      key={`${dateStr}-johnson`}
-                      standards={calendarStandards}
-                      availableGrades={availableStandardGrades}
-                      selectedIds={activeJStandardIds}
-                      otherSelectedIds={[...activeSStandardIds, ...activeLegacySharedStdIds]}
-                      onToggleStandard={(id) => togglePeTeacherStandard('johnson', id)}
-                      accent="sky"
-                      open={jStandardsOpen}
-                      onToggleOpen={() => setJStandardsOpen((prev) => !prev)}
-                    />
-                  </div>
-
-                  {/* Teacher 2 */}
-                  <div className="p-3.5 rounded-xl border border-emerald-200/90 bg-emerald-50/40 space-y-3">
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <label
-                          htmlFor="day-topic-sancen"
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800"
-                        >
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
-                            {peTeachers?.teacher2Short || 'Teacher 2'}
-                          </span>
-                          {peTeachers?.teacher2Name || DEFAULT_PE_TEACHER_2}
-                        </label>
-                      </div>
-                      <input
-                        id="day-topic-sancen"
-                        type="text"
-                        value={sancenTopic}
-                        onChange={(e) => handleSancenTopicChange(e.target.value)}
-                        placeholder="e.g., Track & Field / Volleyball"
-                        className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-
-                    <div className="pt-2 border-t border-emerald-200/70 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
-                          <CalendarRange className="w-3.5 h-3.5 text-emerald-700" />
-                          <span>
-                            {sRangeStart && sRangeEnd && sRangeDates.length > 1
-                              ? `${formatShortDate(sRangeStart)} – ${formatShortDate(sRangeEnd)} (${sRangeDates.length} days)`
-                              : sRangeStart && sRangeEnd && sRangeDates.length === 0
-                              ? `${formatShortDate(sRangeStart)} – ${formatShortDate(sRangeEnd)} (0 instructional days)`
-                              : sRangeStart && !sRangeEnd
-                              ? `From ${formatShortDate(sRangeStart)} — select end date`
-                              : sRangeStart
-                              ? `${formatShortDate(sRangeStart)} (1 day)`
-                              : 'Select start date'}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setSCalendarOpen((prev) => !prev)}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
-                        >
-                          {sCalendarOpen ? (
-                            <>
-                              Hide calendar
-                              <ChevronUp className="w-3.5 h-3.5" />
-                            </>
-                          ) : (
-                            <>
-                              Pick dates
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            </>
-                          )}
-                        </button>
-                      </div>
-
-                      {sCalendarOpen && (
-                        <RangeDateCalendarPicker
-                          yearConfig={yearConfig}
-                          startDate={sRangeStart}
-                          endDate={sRangeEnd}
-                          selectStep={sSelectStep}
-                          pickerMonthKey={sMonthKey}
-                          skipNonStudentDays={sSkipNonStudent}
-                          includeWeekendsInRange={sIncludeWeekends}
-                          isExistingSeries={Boolean(
-                            detectedPeSeriesS && detectedPeSeriesS.dates.length > 1
-                          )}
-                          accent="emerald"
-                          onChangeStartDate={setSRangeStart}
-                          onChangeEndDate={setSRangeEnd}
-                          onChangeSelectStep={setSSelectStep}
-                          onChangePickerMonthKey={setSMonthKey}
-                          onChangeSkipNonStudentDays={setSSkipNonStudent}
-                          onChangeIncludeWeekends={setSIncludeWeekends}
-                          rangeDatesCount={sRangeDates.length}
-                        />
-                      )}
-                    </div>
-
-                    <StandardsPickerList
-                      key={`${dateStr}-sancen`}
-                      standards={calendarStandards}
-                      availableGrades={availableStandardGrades}
-                      selectedIds={activeSStandardIds}
-                      otherSelectedIds={[...activeJStandardIds, ...activeLegacySharedStdIds]}
-                      onToggleStandard={(id) => togglePeTeacherStandard('sancen', id)}
-                      accent="emerald"
-                      open={sStandardsOpen}
-                      onToggleOpen={() => setSStandardsOpen((prev) => !prev)}
-                    />
-                  </div>
-                </div>
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label htmlFor="day-topic" className="text-xs font-semibold text-slate-700">
+                  Lesson / Pacing Topic
+                </label>
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {topic.length}/{VALIDATION_LIMITS.ENTRY_TOPIC_MAX}
+                </span>
               </div>
-            ) : (
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label
-                    htmlFor="day-topic"
-                    className="text-xs font-semibold text-slate-700"
-                  >
-                    Lesson / Pacing Topic
-                  </label>
-                  <span className="text-[11px] text-slate-400 tabular-nums">
-                    {topic.length}/{VALIDATION_LIMITS.ENTRY_TOPIC_MAX}
-                  </span>
-                </div>
-                <input
-                  id="day-topic"
-                  type="text"
-                  maxLength={VALIDATION_LIMITS.ENTRY_TOPIC_MAX}
-                  value={topic}
-                  onChange={(e) => setTopic(e.target.value)}
-                  placeholder="e.g., BM1, Unit 3.2: Solving Multi-Step Ratio Problems"
-                  className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
-                />
-              </div>
-            )}
+              <input
+                id="day-topic"
+                type="text"
+                maxLength={VALIDATION_LIMITS.ENTRY_TOPIC_MAX}
+                value={topic}
+                onChange={(e) => setTopic(e.target.value)}
+                placeholder="e.g., Unit 3.2: Solving Multi-Step Ratio Problems"
+                className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+              />
+            </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="day-notes"
-                  className="text-xs font-semibold text-slate-700"
-                >
-                  Notes & Resource Links (Optional)
+                <label htmlFor="day-notes" className="text-xs font-semibold text-slate-700">
+                  Lesson Notes (Optional)
                 </label>
                 <span className="text-[11px] text-slate-400 tabular-nums">
                   {notes.length}/{VALIDATION_LIMITS.ENTRY_NOTES_MAX}
@@ -1839,96 +1458,183 @@ export function DayEditorDrawer({
                 maxLength={VALIDATION_LIMITS.ENTRY_NOTES_MAX}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Lesson activities, formative check, or slide deck link..."
+                placeholder="Activities, accommodations, formative check, or quick pacing note..."
                 className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 resize-y"
               />
             </div>
           </div>
 
-          {/* Multi-Day Range Copy & Visual Calendar Picker (standard single-calendar courses) */}
-          {!isPeSharedTeachers && (
-            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70">
-              <div className="flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                  <CalendarRange className="w-4 h-4 text-slate-500" />
-                  <span>
-                    {isMultiDaySeries && detectedSeries
-                      ? `Multi-day event (${detectedSeries.dates.length} days: ${formatShortDate(detectedSeries.startDate)} – ${formatShortDate(detectedSeries.endDate)})`
-                      : 'Apply across multiple days'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setApplyRangeOpen((prev) => {
-                      const next = !prev;
-                      if (next && !rangeStartDate) {
-                        setRangeStartDate(dateStr);
-                        setRangeEndDate(dateStr);
-                        setRangeSelectStep('end');
-                        setPickerMonthKey(dateStr.slice(0, 7));
-                      }
-                      return next;
-                    });
-                  }}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
-                >
-                  {applyRangeOpen ? 'Single day only' : 'Set date range'}
-                </button>
+          {/* Lesson Slides, Lab Sheet & Resource Links */}
+          <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                <Link2 className="w-4 h-4 text-indigo-600" />
+                <span>
+                  Lesson Slides &amp; Resource Links ({links.length}/
+                  {VALIDATION_LIMITS.ENTRY_LINKS_MAX})
+                </span>
               </div>
-
-              {applyRangeOpen && (
-                <div className="mt-3 pt-3 border-t border-slate-200 space-y-3">
-                  <RangeDateCalendarPicker
-                    yearConfig={yearConfig}
-                    startDate={rangeStartDate}
-                    endDate={rangeEndDate}
-                    selectStep={rangeSelectStep}
-                    pickerMonthKey={pickerMonthKey}
-                    skipNonStudentDays={skipNonStudentDays}
-                    includeWeekendsInRange={includeWeekendsInRange}
-                    isExistingSeries={isMultiDaySeries}
-                    accent="slate"
-                    onChangeStartDate={setRangeStartDate}
-                    onChangeEndDate={setRangeEndDate}
-                    onChangeSelectStep={setRangeSelectStep}
-                    onChangePickerMonthKey={setPickerMonthKey}
-                    onChangeSkipNonStudentDays={setSkipNonStudentDays}
-                    onChangeIncludeWeekends={setIncludeWeekendsInRange}
-                    rangeDatesCount={rangeDates.length}
-                  />
-
-                  {removedSeriesDates.length > 0 && (
-                    <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-800">
-                      {removedSeriesDates.length}{' '}
-                      {removedSeriesDates.length === 1 ? 'day' : 'days'} removed from this
-                      series ({formatShortDate(removedSeriesDates[0])}
-                      {removedSeriesDates.length > 1
-                        ? ` – ${formatShortDate(
-                            removedSeriesDates[removedSeriesDates.length - 1]
-                          )}`
-                        : ''}
-                      ) will be cleared on save.
-                    </div>
-                  )}
-
-                  <p className="text-[11px] text-slate-500 leading-snug">
-                    First-time scheduled days are saved as your initial plan automatically. If you
-                    add or remove days later, we&apos;ll ask whether students needed more/less time
-                    or if you&apos;re fixing the plan.
-                  </p>
-                </div>
-              )}
+              <span className="text-[11px] text-slate-400">Optional</span>
             </div>
-          )}
 
-          {/* Standards Multi-Select (standard single-teacher courses; PE combo uses per-teacher windows above) */}
-          {!isPeSharedTeachers && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-slate-800">
-                  Tagged Standards ({activeSelectedIds.length}/{VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX})
-                </h3>
+            {links.length > 0 && (
+              <div className="space-y-1.5">
+                {links.map((item, idx) => (
+                  <div
+                    key={`${item.url}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                  >
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 min-w-0 flex-1 text-indigo-700 hover:text-indigo-900 font-medium"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                      <span className="text-[10px] text-slate-400 truncate hidden sm:inline">
+                        ({item.url.replace(/^https?:\/\//i, '')})
+                      </span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveLink(idx)}
+                      aria-label={`Remove ${item.label}`}
+                      className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {links.length < VALIDATION_LIMITS.ENTRY_LINKS_MAX && (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={VALIDATION_LIMITS.LINK_LABEL_MAX}
+                    value={newLinkLabel}
+                    onChange={(e) => setNewLinkLabel(e.target.value)}
+                    placeholder="Label (e.g., Slides, Lab Sheet)"
+                    className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                  />
+                  <input
+                    type="url"
+                    maxLength={VALIDATION_LIMITS.LINK_URL_MAX}
+                    value={newLinkUrl}
+                    onChange={(e) => {
+                      setNewLinkUrl(e.target.value);
+                      if (linkError) setLinkError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddLink();
+                      }
+                    }}
+                    placeholder="https://docs.google.com/... or video URL"
+                    className="sm:col-span-6 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddLink}
+                    className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add
+                  </button>
+                </div>
+                {linkError && (
+                  <p className="text-[11px] font-medium text-red-700">{linkError}</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Multi-Day Range Copy & Visual Calendar Picker */}
+          <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                <CalendarRange className="w-4 h-4 text-slate-500" />
+                <span>
+                  {isMultiDaySeries && detectedSeries
+                    ? `Multi-day event (${detectedSeries.dates.length} days: ${formatShortDate(detectedSeries.startDate)} – ${formatShortDate(detectedSeries.endDate)})`
+                    : 'Apply across multiple days'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setApplyRangeOpen((prev) => {
+                    const next = !prev;
+                    if (next && !rangeStartDate) {
+                      setRangeStartDate(dateStr);
+                      setRangeEndDate(dateStr);
+                      setRangeSelectStep('end');
+                      setPickerMonthKey(dateStr.slice(0, 7));
+                    }
+                    return next;
+                  });
+                }}
+                className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+              >
+                {applyRangeOpen ? 'Single day only' : 'Set date range'}
+              </button>
+            </div>
+
+            {applyRangeOpen && (
+              <div className="mt-3 pt-3 border-t border-slate-200 space-y-3">
+                <RangeDateCalendarPicker
+                  yearConfig={yearConfig}
+                  startDate={rangeStartDate}
+                  endDate={rangeEndDate}
+                  selectStep={rangeSelectStep}
+                  pickerMonthKey={pickerMonthKey}
+                  skipNonStudentDays={skipNonStudentDays}
+                  includeWeekendsInRange={includeWeekendsInRange}
+                  isExistingSeries={isMultiDaySeries}
+                  accent="slate"
+                  onChangeStartDate={setRangeStartDate}
+                  onChangeEndDate={setRangeEndDate}
+                  onChangeSelectStep={setRangeSelectStep}
+                  onChangePickerMonthKey={setPickerMonthKey}
+                  onChangeSkipNonStudentDays={setSkipNonStudentDays}
+                  onChangeIncludeWeekends={setIncludeWeekendsInRange}
+                  rangeDatesCount={rangeDates.length}
+                />
+
+                {removedSeriesDates.length > 0 && (
+                  <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-800">
+                    {removedSeriesDates.length}{' '}
+                    {removedSeriesDates.length === 1 ? 'day' : 'days'} removed from this
+                    series ({formatShortDate(removedSeriesDates[0])}
+                    {removedSeriesDates.length > 1
+                      ? ` – ${formatShortDate(
+                          removedSeriesDates[removedSeriesDates.length - 1]
+                        )}`
+                      : ''}
+                    ) will be cleared on save.
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  {isEditingPersonalTeacher && activeTargetTeacher
+                    ? `Saves directly to ${activeTargetTeacher.displayName}'s personal calendar and rolls up automatically into ${calendar.name}.`
+                    : 'Scheduled days are tracked automatically in the background and can be verified later in Year Overview.'}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Standards Multi-Select */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-800">
+                Tagged Standards ({activeSelectedIds.length}/
+                {VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX})
+              </h3>
               <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
                 <input
                   type="checkbox"
@@ -2049,25 +1755,28 @@ export function DayEditorDrawer({
               )}
             </div>
           </div>
-          )}
         </div>
 
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 space-y-3">
-          {entry && (
+          {effectiveEntry && (
             <div className="text-xs text-slate-500">
-              Last updated by <span className="font-medium text-slate-700">{entry.updatedBy}</span>
+              Last updated by{' '}
+              <span className="font-medium text-slate-700">{effectiveEntry.updatedBy}</span>
               {formattedUpdatedAt ? ` on ${formattedUpdatedAt}` : ''}
             </div>
           )}
+          {linkError && (
+            <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+              {linkError}
+            </div>
+          )}
 
-          {entry &&
-          confirmDelete &&
-          (isMultiDaySeries || hasPeMultiTeacherOrSeriesDeleteOptions) ? (
+          {effectiveEntry && confirmDelete && isMultiDaySeries ? (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 space-y-2.5">
               <div className="text-xs font-semibold text-red-900">
-                {isMultiDaySeries && detectedSeries
+                {detectedSeries
                   ? `This day is part of a ${detectedSeries.dates.length}-day series (${formatShortDate(detectedSeries.startDate)} – ${formatShortDate(detectedSeries.endDate)}). Choose what to remove:`
-                  : 'Both teachers or multi-day events appear here. Choose what to remove:'}
+                  : 'Choose what to remove:'}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -2078,35 +1787,7 @@ export function DayEditorDrawer({
                 >
                   Remove only {formatShortDate(dateStr)}
                 </button>
-                {isPeSharedTeachers &&
-                  anchorHasJ &&
-                  detectedPeSeriesJ && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() =>
-                        handleDeletePeTeacherSeries('johnson', detectedPeSeriesJ.dates)
-                      }
-                      className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-white border border-red-300 rounded-lg hover:bg-red-100 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      Remove {peTeachers?.teacher1Short || 'Teacher 1'} ({detectedPeSeriesJ.dates.length}d)
-                    </button>
-                  )}
-                {isPeSharedTeachers &&
-                  anchorHasS &&
-                  detectedPeSeriesS && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() =>
-                        handleDeletePeTeacherSeries('sancen', detectedPeSeriesS.dates)
-                      }
-                      className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-white border border-red-300 rounded-lg hover:bg-red-100 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      Remove {peTeachers?.teacher2Short || 'Teacher 2'} ({detectedPeSeriesS.dates.length}d)
-                    </button>
-                  )}
-                {isMultiDaySeries && detectedSeries && (
+                {detectedSeries && (
                   <button
                     type="button"
                     disabled={saving}
@@ -2129,7 +1810,7 @@ export function DayEditorDrawer({
           ) : (
             <div className="flex items-center justify-between gap-3">
               <div>
-                {entry &&
+                {effectiveEntry &&
                   (confirmDelete ? (
                     <div className="inline-flex items-center gap-2">
                       <button
@@ -2156,9 +1837,7 @@ export function DayEditorDrawer({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      {isMultiDaySeries || hasPeMultiTeacherOrSeriesDeleteOptions
-                        ? 'Remove day / series'
-                        : 'Clear day'}
+                      {isMultiDaySeries ? 'Remove day / series' : 'Clear day'}
                     </button>
                   ))}
               </div>
@@ -2173,50 +1852,12 @@ export function DayEditorDrawer({
                 </button>
                 <button
                   type="button"
-                  disabled={
-                    saving ||
-                    (isPeSharedTeachers
-                      ? ((Boolean(johnsonTopic.trim()) || activeJStandardIds.length > 0) &&
-                          jRangeDates.length === 0) ||
-                        ((Boolean(sancenTopic.trim()) || activeSStandardIds.length > 0) &&
-                          sRangeDates.length === 0)
-                      : applyRangeOpen && rangeDates.length === 0)
-                  }
+                  disabled={saving || (applyRangeOpen && rangeDates.length === 0)}
                   onClick={handleSave}
                   className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {saving
                     ? 'Saving...'
-                    : isPeSharedTeachers
-                    ? ((Boolean(johnsonTopic.trim()) || activeJStandardIds.length > 0) &&
-                        !jRangeStart) ||
-                      ((Boolean(sancenTopic.trim()) || activeSStandardIds.length > 0) &&
-                        !sRangeStart)
-                      ? 'Select start date'
-                      : ((Boolean(johnsonTopic.trim()) || activeJStandardIds.length > 0) &&
-                          !jRangeEnd) ||
-                        ((Boolean(sancenTopic.trim()) || activeSStandardIds.length > 0) &&
-                          !sRangeEnd)
-                      ? 'Select end date'
-                      : ((Boolean(johnsonTopic.trim()) || activeJStandardIds.length > 0) &&
-                          jRangeDates.length === 0) ||
-                        ((Boolean(sancenTopic.trim()) || activeSStandardIds.length > 0) &&
-                          sRangeDates.length === 0)
-                      ? 'No instructional days'
-                      : (() => {
-                          const hasJ =
-                            Boolean(johnsonTopic.trim()) || activeJStandardIds.length > 0;
-                          const hasS =
-                            Boolean(sancenTopic.trim()) || activeSStandardIds.length > 0;
-                          const allDays = new Set<string>([
-                            ...(hasJ ? jRangeDates : []),
-                            ...(hasS ? sRangeDates : []),
-                          ]);
-                          if (allDays.size > 1) {
-                            return `Save (${allDays.size} days)`;
-                          }
-                          return 'Save entry';
-                        })()
                     : applyRangeOpen
                     ? !rangeStartDate
                       ? 'Select start date'
@@ -2241,222 +1882,24 @@ export function DayEditorDrawer({
             </div>
           )}
         </div>
-
-        {pendingConfirmation && (
-          <div className="absolute inset-0 z-20 bg-white flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4 bg-amber-50/60">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Confirm Schedule Change
-                </h3>
-                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  {pendingConfirmation.changes.length === 1
-                    ? 'This standard already has scheduled days. Was this change because students needed more or less time, or are you revising/fixing an accidental entry?'
-                    : 'These standards already have scheduled days. For each one, choose whether students needed more/less time or if you are revising/fixing an accidental entry.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => setPendingConfirmation(null)}
-                aria-label="Back to day editor"
-                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-white rounded-lg transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
-              {pendingConfirmation.changes.length > 1 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-xs font-medium text-slate-600">
-                    Apply to all {pendingConfirmation.changes.length} standards:
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const next: Record<string, 'keep_plan' | 'adjust_plan'> = {};
-                        for (const c of pendingConfirmation.changes) {
-                          next[c.standard.id] = 'keep_plan';
-                        }
-                        setDecisions(next);
-                      }}
-                      className="px-2.5 py-1 text-xs font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-lg transition-colors cursor-pointer"
-                    >
-                      All: More/Less Time
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const next: Record<string, 'keep_plan' | 'adjust_plan'> = {};
-                        for (const c of pendingConfirmation.changes) {
-                          next[c.standard.id] = 'adjust_plan';
-                        }
-                        setDecisions(next);
-                      }}
-                      className="px-2.5 py-1 text-xs font-semibold text-indigo-800 bg-indigo-100 hover:bg-indigo-200 rounded-lg transition-colors cursor-pointer"
-                    >
-                      All: Fixing / Updating Plan
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {pendingConfirmation.changes.map((change) => {
-                const { standard, oldCount, newCount, currentPlanned } = change;
-                const stepDiff = newCount - oldCount;
-                const isIncrease = stepDiff > 0;
-                const varianceAfter = newCount - currentPlanned;
-                const varianceLabel =
-                  varianceAfter > 0
-                    ? `+${varianceAfter}d`
-                    : varianceAfter < 0
-                    ? `${varianceAfter}d`
-                    : 'On Plan (0d)';
-                const selectedMode = decisions[standard.id];
-
-                return (
-                  <div
-                    key={standard.id}
-                    className="border border-slate-200 rounded-xl p-4 bg-white space-y-3"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <StandardCodePill code={standard.code} type={standard.type} />
-                          <span className="text-xs font-semibold text-slate-700 tabular-nums">
-                            {oldCount}d → {newCount}d (
-                            {stepDiff > 0 ? `+${stepDiff}d` : `${stepDiff}d`})
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-slate-500 line-clamp-2">
-                          {standard.description}
-                        </p>
-                      </div>
-                      <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-600 tabular-nums">
-                        Plan: {currentPlanned}d
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDecisions((prev) => ({
-                            ...prev,
-                            [standard.id]: 'keep_plan',
-                          }))
-                        }
-                        className={`text-left p-3 rounded-lg border-2 transition-colors cursor-pointer ${
-                          selectedMode === 'keep_plan'
-                            ? 'border-amber-600 bg-amber-50/70'
-                            : 'border-slate-200 bg-white hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                          <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                          <span>
-                            {newCount === 0
-                              ? 'Removed / skipped in pacing (needed less time)'
-                              : isIncrease
-                              ? 'Students needed more time than planned'
-                              : 'Students needed less time than planned'}
-                          </span>
-                        </div>
-                        <p className="mt-1 pl-5 text-[11px] text-slate-600">
-                          Keep {currentPlanned}d plan — Year Overview will show{' '}
-                          <span className="font-semibold text-slate-800">{varianceLabel}</span>.
-                        </p>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDecisions((prev) => ({
-                            ...prev,
-                            [standard.id]: 'adjust_plan',
-                          }))
-                        }
-                        className={`text-left p-3 rounded-lg border-2 transition-colors cursor-pointer ${
-                          selectedMode === 'adjust_plan'
-                            ? 'border-indigo-600 bg-indigo-50/70'
-                            : 'border-slate-200 bg-white hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                          <Edit3 className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                          <span>
-                            {newCount === 0
-                              ? 'Accidentally added / clearing entry (reset plan)'
-                              : 'Just fixing a mistake / updating initial plan'}
-                          </span>
-                        </div>
-                        <p className="mt-1 pl-5 text-[11px] text-slate-600">
-                          {newCount === 0
-                            ? `Clears the ${currentPlanned}d plan completely (returns to unscheduled with no variance).`
-                            : `Updates planned days to ${newCount}d so Year Overview stays On Plan (0d variance).`}
-                        </p>
-                      </button>
-                    </div>
-
-                    {selectedMode === 'keep_plan' && (
-                      <div>
-                        <label
-                          htmlFor={`pacing-note-${standard.id}`}
-                          className="block text-[11px] font-medium text-slate-600 mb-1"
-                        >
-                          Optional note for Year Overview
-                        </label>
-                        <input
-                          id={`pacing-note-${standard.id}`}
-                          type="text"
-                          maxLength={VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX}
-                          value={decisionNotes[standard.id] ?? ''}
-                          onChange={(e) =>
-                            setDecisionNotes((prev) => ({
-                              ...prev,
-                              [standard.id]: e.target.value,
-                            }))
-                          }
-                          placeholder="e.g., Added extra reteach day / Mastered faster than expected"
-                          className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-amber-600"
-                        />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => setPendingConfirmation(null)}
-                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
-              >
-                Back
-              </button>
-              <div className="flex items-center gap-3">
-                {!allChangesAnswered && (
-                  <span className="text-[11px] text-slate-500">
-                    Select an option above to continue
-                  </span>
-                )}
-                <button
-                  type="button"
-                  disabled={saving || !allChangesAnswered}
-                  onClick={handleConfirmPacingDecisions}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {saving ? 'Saving...' : 'Confirm & Save'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
       </aside>
+
+      {onCreateLabEquipment &&
+        onUpdateLabEquipment &&
+        onDeleteLabEquipment &&
+        onSeedStarterLabEquipment && (
+          <LabEquipmentManagerModal
+            open={labManagerOpen}
+            initialLabRoom={labRoom}
+            labEquipment={labEquipment}
+            canEdit={canEditLabEquipment}
+            onClose={() => setLabManagerOpen(false)}
+            onCreateItem={onCreateLabEquipment}
+            onUpdateItem={onUpdateLabEquipment}
+            onDeleteItem={onDeleteLabEquipment}
+            onSeedStarterItems={onSeedStarterLabEquipment}
+          />
+        )}
     </div>
   );
 }

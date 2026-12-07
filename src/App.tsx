@@ -8,6 +8,7 @@ import {
   collection,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   where,
@@ -16,6 +17,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate';
 import { CalendarView } from './components/CalendarView';
 import { ComparisonView } from './components/ComparisonView';
+import { type CopyColleagueSourceDay } from './components/CopyColleagueBlockModal';
+import { CourseTeachersModal } from './components/CourseTeachersModal';
 import { CoverageSummaryView } from './components/CoverageSummaryView';
 import { DayEditorDrawer } from './components/DayEditorDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -23,6 +26,7 @@ import { HeaderBar } from './components/HeaderBar';
 import { LandingDirectoryView } from './components/LandingDirectoryView';
 import { SettingsView } from './components/SettingsView';
 import { StandardsTriageView } from './components/StandardsTriageView';
+import { TeacherWorkspaceView } from './components/TeacherWorkspaceView';
 import { YearOverviewView } from './components/YearOverviewView';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
@@ -38,50 +42,81 @@ import {
   OperationType,
 } from './lib/firebase';
 import {
-  applyBatchEntryOperations,
   applyEntryToDateRange,
+  applyTeacherEntryToDateRange,
+  batchVerifyStandards,
   bulkImportStandards,
   clearCalendarStandards,
   consolidateLegacyPeComboCourses,
+  copyColleagueLessonBlock,
   copyCoursePacingFromPriorYear,
+  createCourseTeacher,
+  createCourseUnit,
   createCustomCalendar,
+  createLabEquipmentItem,
   createNewSchoolYear,
   createStandard,
   deleteCalendar,
+  deleteCourseTeacher,
+  deleteCourseUnit,
   deleteEntriesRange,
   deleteEntry,
+  deleteLabEquipmentItem,
+  deleteLessonDockItem,
   deleteSchoolYear,
   deleteStandard,
+  deleteTeacherEntriesRange,
+  deleteTeacherEntry,
+  executeArrangeOperations,
   exportFullBackupPayload,
   fetchYearBundle,
   grantAdminAccess,
+  grantScienceTeacherAccess,
   importFullBackupPayload,
+  migrateLegacyPeComboEntriesToSubCalendars,
   resetStandardPacingAndEntries,
   revokeAdminByEmail,
   revokeAdminByUid,
+  revokeScienceTeacherByEmail,
   saveEntry,
   saveSchoolYearConfig,
+  saveTeacherEntry,
   seedInitialDataIfNeeded,
+  seedStarterLabEquipmentItems,
+  toggleCourseTeacherSubCalendars,
   updateCalendarDetails,
-  updateCalendarTeachers,
+  updateCourseTeacher,
+  updateCourseUnit,
+  updateLabEquipmentItem,
   updateStandard,
   updateStandardPacingPlan,
   updateStandardType,
   upsertStaffProfile,
+  verifyStandardActualDays,
   type BatchEntryOperation,
-  type PacingAdjustmentDecision,
+  type EntryLabSelection,
+  type LessonDockCreateInput,
 } from './services/pacingService';
 import type {
   AdminDoc,
   AdminEmailDoc,
   CalendarCategory,
   CalendarDoc,
+  CourseTeacherDoc,
+  CourseUnitDoc,
   EntryDoc,
+  LabEquipmentDoc,
+  LabRoomId,
+  LessonDockItemDoc,
+  LessonLink,
   NgssFilter,
   SchoolYearConfigDoc,
+  ScienceTeacherEmailDoc,
   StaffProfileDoc,
   StandardDoc,
   SyncState,
+  TeacherColorKey,
+  TeacherEntryDoc,
   ViewTab,
 } from './types/pacing';
 import {
@@ -89,6 +124,7 @@ import {
   buildSchoolYearMonths,
   getCourseKey,
   getDefaultMonthKey,
+  getTodayIso,
 } from './utils/calendarUtils';
 
 function PacingWorkspace() {
@@ -97,6 +133,7 @@ function PacingWorkspace() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [domainBlockedEmail, setDomainBlockedEmail] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isScienceTeacher, setIsScienceTeacher] = useState(false);
 
   const [dataLoading, setDataLoading] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
@@ -108,20 +145,35 @@ function PacingWorkspace() {
   const [entries, setEntries] = useState<EntryDoc[]>([]);
   const [admins, setAdmins] = useState<AdminDoc[]>([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmailDoc[]>([]);
+  const [scienceTeacherEmails, setScienceTeacherEmails] = useState<ScienceTeacherEmailDoc[]>([]);
   const [staffProfiles, setStaffProfiles] = useState<StaffProfileDoc[]>([]);
+  const [labEquipment, setLabEquipment] = useState<LabEquipmentDoc[]>([]);
+  const [lessonDockItems, setLessonDockItems] = useState<LessonDockItemDoc[]>([]);
+  const [courseTeachers, setCourseTeachers] = useState<CourseTeacherDoc[]>([]);
+  const [teacherEntries, setTeacherEntries] = useState<TeacherEntryDoc[]>([]);
+  const [courseUnits, setCourseUnits] = useState<CourseUnitDoc[]>([]);
 
   const [selectedCalendarId, setSelectedCalendarId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ViewTab>('home');
+  const [comparisonInitialMode, setComparisonInitialMode] = useState<'compare' | 'heatmap'>('compare');
   const [monthKey, setMonthKey] = useState<string>(() => getDefaultMonthKey());
   const [showWeekends, setShowWeekends] = useState<boolean>(false);
   const [ngssFilter, setNgssFilter] = useState<NgssFilter>('integrated');
-  const [editingDateStr, setEditingDateStr] = useState<string | null>(null);
+  const [viewTeacherIdByCal, setViewTeacherIdByCal] = useState<Record<string, string | null>>({});
+  const [teacherModalCalendarId, setTeacherModalCalendarId] = useState<string | null>(null);
+  const [editorTarget, setEditorTarget] = useState<{
+    calendarId: string;
+    dateStr: string;
+    initialTeacherId?: string | 'shared';
+  } | null>(null);
   const [syncState, setSyncState] = useState<SyncState>('idle');
 
   const syncTimerRef = useRef<number | null>(null);
   const preferredCourseKeyRef = useRef<string | null>(null);
   const peConsolidatedYearsRef = useRef<Set<string>>(new Set());
   const peConsolidationInFlightRef = useRef<Set<string>>(new Set());
+  const peSubCalMigratedYearsRef = useRef<Set<string>>(new Set());
+  const peSubCalMigrationInFlightRef = useRef<Set<string>>(new Set());
   const selectedCalendarIdRef = useRef<string | null>(selectedCalendarId);
   const activeSchoolYearRef = useRef<string>(activeSchoolYear);
   const currentUserUidRef = useRef<string | null>(user?.uid || null);
@@ -174,6 +226,7 @@ function PacingWorkspace() {
         setUser(null);
         setDomainBlockedEmail(null);
         setIsAdmin(false);
+        setIsScienceTeacher(false);
         setSelectedCalendarId(null);
         preferredCourseKeyRef.current = null;
         setActiveTab('home');
@@ -186,6 +239,7 @@ function PacingWorkspace() {
         setUser(null);
         setDomainBlockedEmail(nextUser.email || 'Unknown account');
         setIsAdmin(false);
+        setIsScienceTeacher(false);
         setAuthLoading(false);
         return;
       }
@@ -224,13 +278,16 @@ function PacingWorkspace() {
     return () => unsub();
   }, []);
 
-  // Seed default 2026-2027 once & listen to schoolYears + admin directory
+  // Seed default 2026-2027 once & listen to schoolYears + admin/science role directory
   useEffect(() => {
     if (!user) {
       setSchoolYearsDocs([]);
       setAdmins([]);
       setAdminEmails([]);
+      setScienceTeacherEmails([]);
       setStaffProfiles([]);
+      setLabEquipment([]);
+      setIsScienceTeacher(false);
       return;
     }
 
@@ -270,8 +327,25 @@ function PacingWorkspace() {
       }
     );
 
+    const lowerEmail = user.email?.trim().toLowerCase() || '';
+    let unsubOwnScienceRole: (() => void) | undefined;
+    if (lowerEmail) {
+      unsubOwnScienceRole = onSnapshot(
+        doc(db, 'scienceTeacherEmails', lowerEmail),
+        (snap) => {
+          setIsScienceTeacher(snap.exists());
+        },
+        () => {
+          setIsScienceTeacher(false);
+        }
+      );
+    } else {
+      setIsScienceTeacher(false);
+    }
+
     let unsubAdmins: (() => void) | undefined;
     let unsubAdminEmails: (() => void) | undefined;
+    let unsubScienceTeachers: (() => void) | undefined;
     let unsubStaffProfiles: (() => void) | undefined;
 
     if (isAdmin) {
@@ -295,6 +369,19 @@ function PacingWorkspace() {
         }
       );
 
+      unsubScienceTeachers = onSnapshot(
+        collection(db, 'scienceTeacherEmails'),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as ScienceTeacherEmailDoc)
+            .sort((a, b) => a.email.localeCompare(b.email));
+          setScienceTeacherEmails(list);
+        },
+        () => {
+          // Non-fatal if scienceTeacherEmails list is restricted
+        }
+      );
+
       unsubStaffProfiles = onSnapshot(
         collection(db, 'staffProfiles'),
         (snap) => {
@@ -304,13 +391,43 @@ function PacingWorkspace() {
           // Non-fatal if staffProfiles list is restricted
         }
       );
+    } else {
+      setScienceTeacherEmails([]);
     }
+
+    const labQuery = query(
+      collection(db, 'labEquipment'),
+      where('labRoom', 'in', ['6th-lab', '7-8-lab']),
+      limit(200)
+    );
+    const unsubLabEquipment = onSnapshot(
+      labQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({
+            ...(d.data() as Omit<LabEquipmentDoc, 'id'>),
+            id: d.id,
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        setLabEquipment(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'labEquipment');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
 
     return () => {
       cancelled = true;
       unsubYears();
+      unsubLabEquipment();
+      if (unsubOwnScienceRole) unsubOwnScienceRole();
       if (unsubAdmins) unsubAdmins();
       if (unsubAdminEmails) unsubAdminEmails();
+      if (unsubScienceTeachers) unsubScienceTeachers();
       if (unsubStaffProfiles) unsubStaffProfiles();
     };
   }, [user, isAdmin]);
@@ -321,6 +438,10 @@ function PacingWorkspace() {
       setCalendars([]);
       setStandards([]);
       setEntries([]);
+      setLessonDockItems([]);
+      setCourseTeachers([]);
+      setTeacherEntries([]);
+      setCourseUnits([]);
       return;
     }
 
@@ -398,10 +519,103 @@ function PacingWorkspace() {
       }
     );
 
+    const dockQuery = query(
+      collection(db, 'lessonDockItems'),
+      where('schoolYear', '==', activeSchoolYear),
+      limit(200)
+    );
+    const unsubDock = onSnapshot(
+      dockQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          ...(d.data() as Omit<LessonDockItemDoc, 'id'>),
+          id: d.id,
+        }));
+        setLessonDockItems(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'lessonDockItems');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    const courseTeachersQuery = query(
+      collection(db, 'courseTeachers'),
+      where('schoolYear', '==', activeSchoolYear)
+    );
+    const unsubCourseTeachers = onSnapshot(
+      courseTeachersQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<CourseTeacherDoc, 'id'>), id: d.id }))
+          .sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName));
+        setCourseTeachers(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'courseTeachers');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    const teacherEntriesQuery = query(
+      collection(db, 'teacherEntries'),
+      where('schoolYear', '==', activeSchoolYear)
+    );
+    const unsubTeacherEntries = onSnapshot(
+      teacherEntriesQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          ...(d.data() as Omit<TeacherEntryDoc, 'id'>),
+          id: d.id,
+        }));
+        setTeacherEntries(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'teacherEntries');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    const courseUnitsQuery = query(
+      collection(db, 'courseUnits'),
+      where('schoolYear', '==', activeSchoolYear)
+    );
+    const unsubCourseUnits = onSnapshot(
+      courseUnitsQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<CourseUnitDoc, 'id'>), id: d.id }))
+          .sort(
+            (a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
+          );
+        setCourseUnits(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'courseUnits');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
     return () => {
       unsubCalendars();
       unsubStandards();
       unsubEntries();
+      unsubDock();
+      unsubCourseTeachers();
+      unsubTeacherEntries();
+      unsubCourseUnits();
     };
   }, [user, activeSchoolYear]);
 
@@ -453,6 +667,31 @@ function PacingWorkspace() {
         peConsolidationInFlightRef.current.delete(targetYear);
       });
   }, [user, isAdmin, calendars, activeSchoolYear]);
+
+  // Auto-migrate legacy 7th-8th PE dual/colon entries into universal Teacher Sub-Calendars once per year session
+  useEffect(() => {
+    if (!user || calendars.length === 0) return;
+    const peCal = calendars.find((c) => getCourseKey(c) === '7-8-grade-pe');
+    if (!peCal) return;
+    const targetYear = activeSchoolYear;
+    if (
+      peSubCalMigratedYearsRef.current.has(targetYear) ||
+      peSubCalMigrationInFlightRef.current.has(targetYear)
+    ) {
+      return;
+    }
+    peSubCalMigrationInFlightRef.current.add(targetYear);
+    void migrateLegacyPeComboEntriesToSubCalendars(user, targetYear)
+      .then(() => {
+        peSubCalMigratedYearsRef.current.add(targetYear);
+      })
+      .catch((err) => {
+        console.error('Unable to migrate PE sub-calendars:', err);
+      })
+      .finally(() => {
+        peSubCalMigrationInFlightRef.current.delete(targetYear);
+      });
+  }, [user, calendars, activeSchoolYear]);
 
   const availableSchoolYears = useMemo(() => {
     const set = new Set<string>([SCHOOL_YEAR]);
@@ -507,7 +746,7 @@ function PacingWorkspace() {
       } else {
         preferredCourseKeyRef.current = null;
       }
-      setEditingDateStr(null);
+      setEditorTarget(null);
       if (targetTab) {
         setActiveTab(targetTab);
       } else if (id === null) {
@@ -524,7 +763,9 @@ function PacingWorkspace() {
         ? calendars.find((c) => c.id === selectedCalendarId)
         : undefined;
       preferredCourseKeyRef.current = currentCal ? getCourseKey(currentCal) : null;
-      setEditingDateStr(null);
+      setEditorTarget(null);
+      setTeacherModalCalendarId(null);
+      setViewTeacherIdByCal({});
       setActiveSchoolYear(nextYear);
     },
     [activeSchoolYear, selectedCalendarId, calendars]
@@ -538,12 +779,28 @@ function PacingWorkspace() {
     [calendars, selectedCalendarId]
   );
 
+  const editingCalendar = useMemo(
+    () =>
+      editorTarget
+        ? calendars.find((c) => c.id === editorTarget.calendarId)
+        : undefined,
+    [calendars, editorTarget]
+  );
+
+  const teacherModalCalendar = useMemo(
+    () =>
+      teacherModalCalendarId
+        ? calendars.find((c) => c.id === teacherModalCalendarId)
+        : undefined,
+    [calendars, teacherModalCalendarId]
+  );
+
   const activeEditingEntry = useMemo(() => {
-    if (!editingDateStr || !selectedCalendar) return undefined;
+    if (!editorTarget || !editingCalendar) return undefined;
     return entries.find(
-      (e) => e.calendarId === selectedCalendar.id && e.date === editingDateStr
+      (e) => e.calendarId === editingCalendar.id && e.date === editorTarget.dateStr
     );
-  }, [entries, editingDateStr, selectedCalendar]);
+  }, [entries, editorTarget, editingCalendar]);
 
   const handleCopyCoursePacing = useCallback(
     async (sourceSchoolYear: string, targetStartDate: string): Promise<number> => {
@@ -575,7 +832,7 @@ function PacingWorkspace() {
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = getTodayIso();
     link.href = url;
     link.download = `gonzales-pacing-backup-${stamp}.json`;
     document.body.appendChild(link);
@@ -583,6 +840,104 @@ function PacingWorkspace() {
     link.remove();
     URL.revokeObjectURL(url);
   }, []);
+
+  const canEditLabEquipment = isAdmin || isScienceTeacher;
+
+  const handleCopyColleagueBlock = useCallback(
+    (params: {
+      calendarId: string;
+      sourceDays: CopyColleagueSourceDay[];
+      targetTeacherId: string;
+      targetStartDate: string;
+      overwriteExisting: boolean;
+    }) => {
+      if (!user) {
+        return Promise.resolve({
+          copiedCount: 0,
+          startDate: params.targetStartDate,
+          endDate: params.targetStartDate,
+        });
+      }
+      return runWithSync(
+        () =>
+          copyColleagueLessonBlock({
+            user,
+            calendarId: params.calendarId,
+            schoolYear: activeSchoolYear,
+            sourceDays: params.sourceDays,
+            targetTeacherId: params.targetTeacherId,
+            targetStartDate: params.targetStartDate,
+            yearConfig: activeYearConfig,
+            existingTargetEntries: teacherEntries,
+            overwriteExisting: params.overwriteExisting,
+            context: {
+              calendarEntries: entries.filter(
+                (e) => e.calendarId === params.calendarId
+              ),
+              calendarTeacherEntries: teacherEntries.filter(
+                (te) => te.calendarId === params.calendarId
+              ),
+              calendarStandards: standards.filter(
+                (s) => s.calendarId === params.calendarId
+              ),
+            },
+          }),
+        { inlineErrorHandling: true }
+      );
+    },
+    [user, activeSchoolYear, activeYearConfig, entries, standards, teacherEntries, runWithSync]
+  );
+
+  const handleCreateCourseUnit = useCallback(
+    (data: {
+      calendarId: string;
+      teacherId?: string;
+      title: string;
+      colorKey: TeacherColorKey;
+      startDate: string;
+      endDate: string;
+      notes?: string;
+    }) => {
+      if (!user) return Promise.resolve('');
+      return runWithSync(
+        () =>
+          createCourseUnit(user, {
+            ...data,
+            schoolYear: activeSchoolYear,
+          }),
+        { inlineErrorHandling: true }
+      );
+    },
+    [user, activeSchoolYear, runWithSync]
+  );
+
+  const handleUpdateCourseUnit = useCallback(
+    (
+      unitId: string,
+      data: {
+        teacherId?: string;
+        title: string;
+        colorKey: TeacherColorKey;
+        startDate: string;
+        endDate: string;
+        notes?: string;
+      }
+    ) => {
+      if (!user) return Promise.resolve();
+      return runWithSync(() => updateCourseUnit(user, unitId, data), {
+        inlineErrorHandling: true,
+      });
+    },
+    [user, runWithSync]
+  );
+
+  const handleDeleteCourseUnit = useCallback(
+    (unitId: string) =>
+      runWithSync(() => deleteCourseUnit(unitId), {
+        inlineErrorHandling: true,
+      }),
+    [runWithSync]
+  );
 
   if (authLoading || !user || domainBlockedEmail) {
     return (
@@ -601,6 +956,8 @@ function PacingWorkspace() {
       ? 'settings'
       : activeTab === 'compare'
       ? 'compare'
+      : activeTab === 'teacher'
+      ? 'teacher'
       : activeTab === 'home' || !selectedCalendar
       ? 'home'
       : activeTab;
@@ -617,7 +974,10 @@ function PacingWorkspace() {
         onSelectCalendar={handleSelectCourse}
         activeTab={effectiveTab}
         onSelectTab={(tab) => {
-          setEditingDateStr(null);
+          setEditorTarget(null);
+          if (tab === 'compare') {
+            setComparisonInitialMode('compare');
+          }
           setActiveTab(tab);
         }}
         onSignOut={handleSignOut}
@@ -642,25 +1002,48 @@ function PacingWorkspace() {
             calendars={calendars}
             standards={standards}
             entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
+            labEquipment={labEquipment}
             onSelectCourse={(calId, targetTab = 'calendar') =>
               handleSelectCourse(calId, targetTab)
             }
-            onJumpToCourseDate={(calId, dateStr) => {
+            onJumpToCourseDate={(calId, dateStr, targetTeacherId) => {
               handleSelectCourse(calId, 'calendar');
               setMonthKey(dateStr.slice(0, 7));
-              setEditingDateStr(dateStr);
+              if (targetTeacherId && targetTeacherId !== 'shared') {
+                setViewTeacherIdByCal((prev) => ({
+                  ...prev,
+                  [calId]: targetTeacherId,
+                }));
+              }
+              setEditorTarget({
+                calendarId: calId,
+                dateStr,
+                initialTeacherId: targetTeacherId,
+              });
             }}
             onOpenSettings={() => setActiveTab('settings')}
-            onOpenCompare={() => setActiveTab('compare')}
+            onOpenCompare={() => {
+              setComparisonInitialMode('compare');
+              setActiveTab('compare');
+            }}
+            onOpenHeatMap={() => {
+              setComparisonInitialMode('heatmap');
+              setActiveTab('compare');
+            }}
           />
-        ) : effectiveTab === 'calendar' ? (
-          <CalendarView
+        ) : effectiveTab === 'teacher' ? (
+          <TeacherWorkspaceView
             user={user}
-            calendar={selectedCalendar}
             yearConfig={activeYearConfig}
-            availableSchoolYears={availableSchoolYears}
+            calendars={calendars}
+            courseTeachers={courseTeachers}
             entries={entries}
+            teacherEntries={teacherEntries}
             standards={standards}
+            labEquipment={labEquipment}
+            courseUnits={courseUnits}
             monthKey={monthKey}
             onChangeMonth={setMonthKey}
             showWeekends={showWeekends}
@@ -668,15 +1051,118 @@ function PacingWorkspace() {
             ngssFilter={ngssFilter}
             onChangeNgssFilter={setNgssFilter}
             syncState={syncState}
-            onSelectDate={setEditingDateStr}
+            onOpenDayEditor={(calendarId, dateStr, targetTeacherId) =>
+              setEditorTarget({
+                calendarId,
+                dateStr,
+                initialTeacherId: targetTeacherId,
+              })
+            }
+            onSelectCourseCalendar={(calendarId) =>
+              handleSelectCourse(calendarId, 'calendar')
+            }
+            onOpenCourseTeachersModal={(calendarId) =>
+              setTeacherModalCalendarId(calendarId)
+            }
+            onCopyColleagueBlock={handleCopyColleagueBlock}
+            onCreateCourseUnit={handleCreateCourseUnit}
+            onUpdateCourseUnit={handleUpdateCourseUnit}
+            onDeleteCourseUnit={handleDeleteCourseUnit}
+          />
+        ) : effectiveTab === 'calendar' ? (
+          <CalendarView
+            user={user}
+            canEditLabEquipment={canEditLabEquipment}
+            calendar={selectedCalendar}
+            calendars={calendars}
+            yearConfig={activeYearConfig}
+            availableSchoolYears={availableSchoolYears}
+            entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
+            courseUnits={courseUnits}
+            viewTeacherId={
+              selectedCalendar
+                ? viewTeacherIdByCal[selectedCalendar.id] ?? null
+                : null
+            }
+            onChangeViewTeacherId={(nextTeacherId) => {
+              if (!selectedCalendar) return;
+              setViewTeacherIdByCal((prev) => ({
+                ...prev,
+                [selectedCalendar.id]: nextTeacherId,
+              }));
+            }}
+            onOpenCourseTeachersModal={(calendarId) =>
+              setTeacherModalCalendarId(calendarId)
+            }
+            standards={standards}
+            labEquipment={labEquipment}
+            lessonDockItems={lessonDockItems}
+            monthKey={monthKey}
+            onChangeMonth={setMonthKey}
+            showWeekends={showWeekends}
+            onToggleWeekends={() => setShowWeekends((prev) => !prev)}
+            ngssFilter={ngssFilter}
+            onChangeNgssFilter={setNgssFilter}
+            syncState={syncState}
+            onSelectDate={(dateStr, targetTeacherId) => {
+              if (!selectedCalendar) return;
+              setEditorTarget({
+                calendarId: selectedCalendar.id,
+                dateStr,
+                initialTeacherId: targetTeacherId,
+              });
+            }}
             onCopyCoursePacing={handleCopyCoursePacing}
-            onUpdateCalendarTeachers={(teachers) =>
+            onCopyColleagueBlock={handleCopyColleagueBlock}
+            onCreateCourseUnit={handleCreateCourseUnit}
+            onUpdateCourseUnit={handleUpdateCourseUnit}
+            onDeleteCourseUnit={handleDeleteCourseUnit}
+            onCreateLabEquipment={(data) =>
+              runWithSync(() => createLabEquipmentItem(user, data), {
+                inlineErrorHandling: true,
+              })
+            }
+            onUpdateLabEquipment={(itemId, data) =>
+              runWithSync(() => updateLabEquipmentItem(user, itemId, data), {
+                inlineErrorHandling: true,
+              })
+            }
+            onDeleteLabEquipment={(itemId) =>
+              runWithSync(() => deleteLabEquipmentItem(itemId), {
+                inlineErrorHandling: true,
+              })
+            }
+            onSeedStarterLabEquipment={(labRoom: LabRoomId) =>
+              runWithSync(
+                () => seedStarterLabEquipmentItems(user, labRoom, labEquipment),
+                { inlineErrorHandling: true }
+              )
+            }
+            onExecuteArrangeOperations={(plan: {
+              teacherId?: string;
+              entryOps: BatchEntryOperation[];
+              dockCreates: LessonDockCreateInput[];
+              dockDeletes: string[];
+            }) =>
               selectedCalendar
                 ? runWithSync(
-                    () => updateCalendarTeachers(user, selectedCalendar.id, teachers),
+                    () =>
+                      executeArrangeOperations({
+                        user,
+                        calendarId: selectedCalendar.id,
+                        schoolYear: activeSchoolYear,
+                        ...plan,
+                      }),
                     { inlineErrorHandling: true }
                   )
                 : Promise.resolve()
+            }
+            onDeleteLessonDockItem={(itemId: string) =>
+              runWithSync(() => deleteLessonDockItem(itemId), {
+                inlineErrorHandling: true,
+              })
             }
           />
         ) : effectiveTab === 'triage' ? (
@@ -685,6 +1171,8 @@ function PacingWorkspace() {
             calendars={calendars}
             standards={standards}
             entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
             ngssFilter={ngssFilter}
             onChangeNgssFilter={setNgssFilter}
             syncState={syncState}
@@ -732,19 +1220,54 @@ function PacingWorkspace() {
             yearConfig={activeYearConfig}
             standards={standards}
             entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
+            courseUnits={courseUnits}
+            viewTeacherId={
+              selectedCalendar
+                ? viewTeacherIdByCal[selectedCalendar.id] ?? null
+                : null
+            }
+            onChangeViewTeacherId={(nextTeacherId) => {
+              if (!selectedCalendar) return;
+              setViewTeacherIdByCal((prev) => ({
+                ...prev,
+                [selectedCalendar.id]: nextTeacherId,
+              }));
+            }}
             ngssFilter={ngssFilter}
             onChangeNgssFilter={setNgssFilter}
             onJumpToDate={(dateStr) => {
               const targetMonth = dateStr.slice(0, 7);
               setMonthKey(targetMonth);
               setActiveTab('calendar');
-              setEditingDateStr(dateStr);
+              if (selectedCalendar) {
+                const activeTeacher = viewTeacherIdByCal[selectedCalendar.id];
+                setEditorTarget({
+                  calendarId: selectedCalendar.id,
+                  dateStr,
+                  initialTeacherId:
+                    activeTeacher && activeTeacher !== '__shared__'
+                      ? activeTeacher
+                      : activeTeacher === '__shared__'
+                      ? 'shared'
+                      : undefined,
+                });
+              }
             }}
             onOpenDistrictSettings={() => setActiveTab('settings')}
             onUpdatePacingPlan={(standardId, plannedDays, pacingNote) =>
               runWithSync(() =>
                 updateStandardPacingPlan(user, standardId, plannedDays, pacingNote)
               )
+            }
+            onVerifyStandardActualDays={(standardId, verifiedDays, options) =>
+              runWithSync(() =>
+                verifyStandardActualDays(user, standardId, verifiedDays, options)
+              )
+            }
+            onBatchVerifyStandards={(items) =>
+              runWithSync(() => batchVerifyStandards(user, items))
             }
             onResetStandardRecord={(standardId, options) =>
               selectedCalendar
@@ -754,7 +1277,12 @@ function PacingWorkspace() {
                       selectedCalendar.id,
                       standardId,
                       entries,
-                      options
+                      {
+                        removeCalendarEntries: options.removeCalendarEntries,
+                        deleteSoloDayEntries: options.deleteSoloDayEntries,
+                      },
+                      teacherEntries,
+                      options.teacherScope ?? null
                     )
                   )
                 : Promise.resolve()
@@ -766,13 +1294,39 @@ function PacingWorkspace() {
             yearConfig={activeYearConfig}
             standards={standards}
             entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
+            viewTeacherId={
+              selectedCalendar
+                ? viewTeacherIdByCal[selectedCalendar.id] ?? null
+                : null
+            }
+            onChangeViewTeacherId={(nextTeacherId) => {
+              if (!selectedCalendar) return;
+              setViewTeacherIdByCal((prev) => ({
+                ...prev,
+                [selectedCalendar.id]: nextTeacherId,
+              }));
+            }}
             ngssFilter={ngssFilter}
             onChangeNgssFilter={setNgssFilter}
             onJumpToDate={(dateStr) => {
               const targetMonth = dateStr.slice(0, 7);
               setMonthKey(targetMonth);
               setActiveTab('calendar');
-              setEditingDateStr(dateStr);
+              if (selectedCalendar) {
+                const activeTeacher = viewTeacherIdByCal[selectedCalendar.id];
+                setEditorTarget({
+                  calendarId: selectedCalendar.id,
+                  dateStr,
+                  initialTeacherId:
+                    activeTeacher && activeTeacher !== '__shared__'
+                      ? activeTeacher
+                      : activeTeacher === '__shared__'
+                      ? 'shared'
+                      : undefined,
+                });
+              }
             }}
           />
         ) : effectiveTab === 'compare' ? (
@@ -780,20 +1334,49 @@ function PacingWorkspace() {
             availableSchoolYears={availableSchoolYears}
             defaultYearA={activeSchoolYear}
             defaultCalendarIdA={selectedCalendarId}
+            yearConfig={activeYearConfig}
+            calendars={calendars}
+            entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
+            initialMode={comparisonInitialMode}
+            onJumpToCalendarDate={(calId, targetMonthKey, dateStr, targetTeacherId) => {
+              handleSelectCourse(calId, 'calendar');
+              setMonthKey(targetMonthKey);
+              if (targetTeacherId) {
+                setViewTeacherIdByCal((prev) => ({
+                  ...prev,
+                  [calId]:
+                    targetTeacherId === 'shared' ? '__shared__' : targetTeacherId,
+                }));
+              }
+              if (dateStr) {
+                setEditorTarget({
+                  calendarId: calId,
+                  dateStr,
+                  initialTeacherId: targetTeacherId,
+                });
+              }
+            }}
             onOpenNewYearSettings={() => setActiveTab('settings')}
           />
         ) : (
           <SettingsView
             user={user}
             isAdmin={isAdmin}
+            canEditLabEquipment={canEditLabEquipment}
             activeSchoolYear={activeSchoolYear}
             availableSchoolYears={availableSchoolYears}
             yearConfig={activeYearConfig}
             calendars={calendars}
             standards={standards}
             entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
+            labEquipment={labEquipment}
             admins={admins}
             adminEmails={adminEmails}
+            scienceTeacherEmails={scienceTeacherEmails}
             staffProfiles={staffProfiles}
             onChangeSchoolYear={handleChangeSchoolYear}
             onSaveYearConfig={(cfg) =>
@@ -861,6 +1444,9 @@ function PacingWorkspace() {
                 setSelectedCalendarId(null);
               }
             }}
+            onOpenCourseTeachersModal={(calendarId) =>
+              setTeacherModalCalendarId(calendarId)
+            }
             onGrantAdmin={(email, matchedUid) =>
               runWithSync(() => grantAdminAccess(user, email, matchedUid), {
                 inlineErrorHandling: true,
@@ -876,39 +1462,98 @@ function PacingWorkspace() {
                 inlineErrorHandling: true,
               })
             }
+            onGrantScienceTeacher={(email) =>
+              runWithSync(() => grantScienceTeacherAccess(user, email), {
+                inlineErrorHandling: true,
+              })
+            }
+            onRevokeScienceTeacher={(email) =>
+              runWithSync(() => revokeScienceTeacherByEmail(email), {
+                inlineErrorHandling: true,
+              })
+            }
             onDownloadBackup={handleDownloadBackup}
             onImportBackup={(payload, mode) =>
               runWithSync(() => importFullBackupPayload(user, payload, mode), {
                 inlineErrorHandling: true,
               })
             }
+            onCreateLabEquipment={(data) =>
+              runWithSync(() => createLabEquipmentItem(user, data), {
+                inlineErrorHandling: true,
+              })
+            }
+            onUpdateLabEquipment={(itemId, data) =>
+              runWithSync(() => updateLabEquipmentItem(user, itemId, data), {
+                inlineErrorHandling: true,
+              })
+            }
+            onDeleteLabEquipment={(itemId) =>
+              runWithSync(() => deleteLabEquipmentItem(itemId), {
+                inlineErrorHandling: true,
+              })
+            }
+            onSeedStarterLabEquipment={(labRoom: LabRoomId) =>
+              runWithSync(
+                () => seedStarterLabEquipmentItems(user, labRoom, labEquipment),
+                { inlineErrorHandling: true }
+              )
+            }
           />
         )}
       </main>
 
       <DayEditorDrawer
-        dateStr={editingDateStr}
-        calendar={selectedCalendar}
+        dateStr={editorTarget ? editorTarget.dateStr : null}
+        calendar={editingCalendar}
+        calendars={calendars}
         yearConfig={activeYearConfig}
         entry={activeEditingEntry}
         entries={entries}
+        courseTeachers={courseTeachers}
+        teacherEntries={teacherEntries}
+        initialTargetTeacherId={editorTarget?.initialTeacherId}
         standards={standards}
+        labEquipment={labEquipment}
+        canEditLabEquipment={canEditLabEquipment}
         ngssFilter={ngssFilter}
-        onClose={() => setEditingDateStr(null)}
-        onUpdateCalendarTeachers={(teachers) =>
-          selectedCalendar
-            ? runWithSync(
-                () => updateCalendarTeachers(user, selectedCalendar.id, teachers),
-                { inlineErrorHandling: true }
-              )
-            : Promise.resolve()
+        onClose={() => setEditorTarget(null)}
+        onCreateLabEquipment={(data) =>
+          runWithSync(() => createLabEquipmentItem(user, data), {
+            inlineErrorHandling: true,
+          })
         }
-        onSaveSingleDay={(date, topic, notes, dayTag, standardIds, pacingDecisions) =>
-          selectedCalendar
+        onUpdateLabEquipment={(itemId, data) =>
+          runWithSync(() => updateLabEquipmentItem(user, itemId, data), {
+            inlineErrorHandling: true,
+          })
+        }
+        onDeleteLabEquipment={(itemId) =>
+          runWithSync(() => deleteLabEquipmentItem(itemId), {
+            inlineErrorHandling: true,
+          })
+        }
+        onSeedStarterLabEquipment={(labRoom: LabRoomId) =>
+          runWithSync(
+            () => seedStarterLabEquipmentItems(user, labRoom, labEquipment),
+            { inlineErrorHandling: true }
+          )
+        }
+        onSaveSingleDay={(
+          date,
+          topic,
+          notes,
+          dayTag,
+          standardIds,
+          lab?: EntryLabSelection,
+          dateLocked?: boolean,
+          links?: LessonLink[]
+        ) =>
+          editingCalendar
             ? runWithSync(() =>
                 saveEntry(
                   user,
-                  selectedCalendar.id,
+                  editingCalendar.id,
                   date,
                   topic,
                   notes,
@@ -917,13 +1562,18 @@ function PacingWorkspace() {
                   activeSchoolYear,
                   {
                     calendarEntries: entries.filter(
-                      (e) => e.calendarId === selectedCalendar.id
+                      (e) => e.calendarId === editingCalendar.id
+                    ),
+                    calendarTeacherEntries: teacherEntries.filter(
+                      (te) => te.calendarId === editingCalendar.id
                     ),
                     calendarStandards: standards.filter(
-                      (s) => s.calendarId === selectedCalendar.id
+                      (s) => s.calendarId === editingCalendar.id
                     ),
-                    pacingDecisions,
-                  }
+                  },
+                  lab,
+                  dateLocked,
+                  links
                 )
               )
             : Promise.resolve()
@@ -934,14 +1584,16 @@ function PacingWorkspace() {
           notes,
           dayTag,
           standardIds,
-          pacingDecisions,
-          clearDates
+          clearDates,
+          lab?: EntryLabSelection,
+          dateLocked?: boolean,
+          links?: LessonLink[]
         ) =>
-          selectedCalendar
+          editingCalendar
             ? runWithSync(() =>
                 applyEntryToDateRange(
                   user,
-                  selectedCalendar.id,
+                  editingCalendar.id,
                   dates,
                   topic,
                   notes,
@@ -950,68 +1602,219 @@ function PacingWorkspace() {
                   activeSchoolYear,
                   {
                     calendarEntries: entries.filter(
-                      (e) => e.calendarId === selectedCalendar.id
+                      (e) => e.calendarId === editingCalendar.id
+                    ),
+                    calendarTeacherEntries: teacherEntries.filter(
+                      (te) => te.calendarId === editingCalendar.id
                     ),
                     calendarStandards: standards.filter(
-                      (s) => s.calendarId === selectedCalendar.id
+                      (s) => s.calendarId === editingCalendar.id
                     ),
-                    pacingDecisions,
                   },
-                  clearDates
+                  clearDates,
+                  lab,
+                  dateLocked,
+                  links
                 )
               )
             : Promise.resolve()
         }
-        onApplyBatchOps={(ops: BatchEntryOperation[], pacingDecisions) =>
-          selectedCalendar
+        onDeleteDay={(date) =>
+          editingCalendar
             ? runWithSync(() =>
-                applyBatchEntryOperations(
+                deleteEntry(editingCalendar.id, date, user, {
+                  calendarEntries: entries.filter(
+                    (e) => e.calendarId === editingCalendar.id
+                  ),
+                  calendarTeacherEntries: teacherEntries.filter(
+                    (te) => te.calendarId === editingCalendar.id
+                  ),
+                  calendarStandards: standards.filter(
+                    (s) => s.calendarId === editingCalendar.id
+                  ),
+                })
+              )
+            : Promise.resolve()
+        }
+        onDeleteSeries={(dates) =>
+          editingCalendar
+            ? runWithSync(() =>
+                deleteEntriesRange(editingCalendar.id, dates, user, {
+                  calendarEntries: entries.filter(
+                    (e) => e.calendarId === editingCalendar.id
+                  ),
+                  calendarTeacherEntries: teacherEntries.filter(
+                    (te) => te.calendarId === editingCalendar.id
+                  ),
+                  calendarStandards: standards.filter(
+                    (s) => s.calendarId === editingCalendar.id
+                  ),
+                })
+              )
+            : Promise.resolve()
+        }
+        onSaveTeacherSingleDay={(
+          teacherId,
+          date,
+          topic,
+          notes,
+          dayTag,
+          standardIds,
+          lab?: EntryLabSelection,
+          dateLocked?: boolean,
+          links?: LessonLink[]
+        ) =>
+          editingCalendar
+            ? runWithSync(() =>
+                saveTeacherEntry(
                   user,
-                  selectedCalendar.id,
-                  ops,
+                  editingCalendar.id,
+                  teacherId,
+                  date,
+                  topic,
+                  notes,
+                  dayTag,
+                  standardIds,
                   activeSchoolYear,
+                  lab,
+                  dateLocked,
+                  links,
                   {
                     calendarEntries: entries.filter(
-                      (e) => e.calendarId === selectedCalendar.id
+                      (e) => e.calendarId === editingCalendar.id
+                    ),
+                    calendarTeacherEntries: teacherEntries.filter(
+                      (te) => te.calendarId === editingCalendar.id
                     ),
                     calendarStandards: standards.filter(
-                      (s) => s.calendarId === selectedCalendar.id
+                      (s) => s.calendarId === editingCalendar.id
                     ),
-                    pacingDecisions,
                   }
                 )
               )
             : Promise.resolve()
         }
-        onDeleteDay={(date, pacingDecisions) =>
-          selectedCalendar
+        onApplyTeacherRange={(
+          teacherId,
+          dates,
+          topic,
+          notes,
+          dayTag,
+          standardIds,
+          clearDates,
+          lab?: EntryLabSelection,
+          dateLocked?: boolean,
+          links?: LessonLink[]
+        ) =>
+          editingCalendar
             ? runWithSync(() =>
-                deleteEntry(selectedCalendar.id, date, user, {
+                applyTeacherEntryToDateRange(
+                  user,
+                  editingCalendar.id,
+                  teacherId,
+                  dates,
+                  topic,
+                  notes,
+                  dayTag,
+                  standardIds,
+                  activeSchoolYear,
+                  clearDates,
+                  lab,
+                  dateLocked,
+                  links,
+                  {
+                    calendarEntries: entries.filter(
+                      (e) => e.calendarId === editingCalendar.id
+                    ),
+                    calendarTeacherEntries: teacherEntries.filter(
+                      (te) => te.calendarId === editingCalendar.id
+                    ),
+                    calendarStandards: standards.filter(
+                      (s) => s.calendarId === editingCalendar.id
+                    ),
+                  }
+                )
+              )
+            : Promise.resolve()
+        }
+        onDeleteTeacherDay={(teacherId, date) =>
+          editingCalendar
+            ? runWithSync(() =>
+                deleteTeacherEntry(editingCalendar.id, teacherId, date, user, {
                   calendarEntries: entries.filter(
-                    (e) => e.calendarId === selectedCalendar.id
+                    (e) => e.calendarId === editingCalendar.id
+                  ),
+                  calendarTeacherEntries: teacherEntries.filter(
+                    (te) => te.calendarId === editingCalendar.id
                   ),
                   calendarStandards: standards.filter(
-                    (s) => s.calendarId === selectedCalendar.id
+                    (s) => s.calendarId === editingCalendar.id
                   ),
-                  pacingDecisions,
                 })
               )
             : Promise.resolve()
         }
-        onDeleteSeries={(dates, pacingDecisions) =>
-          selectedCalendar
+        onDeleteTeacherSeries={(teacherId, dates) =>
+          editingCalendar
             ? runWithSync(() =>
-                deleteEntriesRange(selectedCalendar.id, dates, user, {
-                  calendarEntries: entries.filter(
-                    (e) => e.calendarId === selectedCalendar.id
-                  ),
-                  calendarStandards: standards.filter(
-                    (s) => s.calendarId === selectedCalendar.id
-                  ),
-                  pacingDecisions,
-                })
+                deleteTeacherEntriesRange(
+                  editingCalendar.id,
+                  teacherId,
+                  dates,
+                  user,
+                  {
+                    calendarEntries: entries.filter(
+                      (e) => e.calendarId === editingCalendar.id
+                    ),
+                    calendarTeacherEntries: teacherEntries.filter(
+                      (te) => te.calendarId === editingCalendar.id
+                    ),
+                    calendarStandards: standards.filter(
+                      (s) => s.calendarId === editingCalendar.id
+                    ),
+                  }
+                )
               )
             : Promise.resolve()
+        }
+      />
+
+      <CourseTeachersModal
+        open={Boolean(teacherModalCalendar)}
+        calendar={teacherModalCalendar}
+        yearConfig={activeYearConfig}
+        courseTeachers={courseTeachers}
+        teacherEntries={teacherEntries}
+        lessonDockItems={lessonDockItems}
+        onClose={() => setTeacherModalCalendarId(null)}
+        onToggleSubCalendars={(enabled) =>
+          teacherModalCalendar
+            ? runWithSync(
+                () =>
+                  toggleCourseTeacherSubCalendars(
+                    user,
+                    teacherModalCalendar.id,
+                    enabled
+                  ),
+                { inlineErrorHandling: true }
+              )
+            : Promise.resolve()
+        }
+        onCreateCourseTeacher={(data) =>
+          runWithSync(() => createCourseTeacher(user, data), {
+            inlineErrorHandling: true,
+          })
+        }
+        onUpdateCourseTeacher={(teacherDocId, data) =>
+          runWithSync(() => updateCourseTeacher(user, teacherDocId, data), {
+            inlineErrorHandling: true,
+          })
+        }
+        onDeleteCourseTeacher={(teacherDocId) =>
+          runWithSync(
+            () => deleteCourseTeacher(teacherDocId, activeSchoolYear),
+            { inlineErrorHandling: true }
+          )
         }
       />
     </div>

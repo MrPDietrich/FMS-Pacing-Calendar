@@ -1,44 +1,88 @@
-import { Clock, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { CheckCircle2, Clock, RotateCcw, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { VALIDATION_LIMITS, type StandardDoc } from '../types/pacing';
-import { computeStandardPacingVariance } from '../utils/calendarUtils';
+import { getStandardVerificationInfo } from '../utils/calendarUtils';
 import { StandardCodePill } from './StandardBadge';
 
 interface EditPacingPlanModalProps {
   standard: StandardDoc | null;
   actualDays: number;
+  allowVerify?: boolean;
   onClose: () => void;
   onSave: (
     standardId: string,
     plannedDays: number | null,
-    pacingNote: string
+    pacingNote: string,
+    verifiedDays?: number | null
   ) => Promise<void>;
 }
 
 export function EditPacingPlanModal({
   standard,
   actualDays,
+  allowVerify = false,
   onClose,
   onSave,
 }: EditPacingPlanModalProps) {
+  const [plannedInput, setPlannedInput] = useState('');
+  const [verifiedInput, setVerifiedInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const lastInitStdIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (standard) {
-      setNoteInput(standard.pacingNote || '');
+    if (!standard) {
+      lastInitStdIdRef.current = null;
+      return;
     }
-  }, [standard]);
+    if (lastInitStdIdRef.current === standard.id) return;
+    lastInitStdIdRef.current = standard.id;
+    setPlannedInput(
+      typeof standard.plannedDays === 'number' && Number.isFinite(standard.plannedDays)
+        ? String(standard.plannedDays)
+        : ''
+    );
+    if (
+      typeof standard.verifiedDays === 'number' &&
+      Number.isFinite(standard.verifiedDays)
+    ) {
+      setVerifiedInput(String(standard.verifiedDays));
+    } else {
+      setVerifiedInput(actualDays > 0 ? String(actualDays) : '');
+    }
+    setNoteInput(standard.pacingNote || '');
+  }, [standard, actualDays]);
+
+  useEffect(() => {
+    if (!standard) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [standard, saving, onClose]);
 
   if (!standard) return null;
 
-  const variance = computeStandardPacingVariance(standard.plannedDays, actualDays);
+  const parseDaysInput = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num < 0) return null;
+    return Math.min(Math.round(num), VALIDATION_LIMITS.STANDARD_PLANNED_DAYS_MAX);
+  };
+
+  const verificationInfo = getStandardVerificationInfo(standard, actualDays);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await onSave(standard.id, variance.planned, noteInput);
+      const nextPlanned = parseDaysInput(plannedInput);
+      const nextVerified = allowVerify ? parseDaysInput(verifiedInput) : undefined;
+      await onSave(standard.id, nextPlanned, noteInput, nextVerified);
       onClose();
     } finally {
       setSaving(false);
@@ -56,14 +100,14 @@ export function EditPacingPlanModal({
         onSubmit={handleSubmit}
         role="dialog"
         aria-modal="true"
-        aria-label={`Pacing Note for ${standard.code}`}
+        aria-label={`Edit plan and verification for ${standard.code}`}
         className="relative z-10 w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Clock className="w-4 h-4 text-indigo-600" />
             <h2 className="text-sm font-bold text-slate-900">
-              Pacing Adjustment Note
+              {allowVerify ? 'Edit Plan & Verify Actual Days' : 'Edit Pacing Plan & Note'}
             </h2>
           </div>
           <button
@@ -79,35 +123,106 @@ export function EditPacingPlanModal({
 
         <div className="p-5 space-y-4">
           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <StandardCodePill code={standard.code} type={standard.type} />
               <span
                 className={`px-2 py-0.5 rounded text-[11px] font-semibold tabular-nums ${
-                  variance.status === 'increased'
-                    ? 'bg-amber-100 text-amber-900'
-                    : variance.status === 'decreased'
-                    ? 'bg-sky-100 text-sky-900'
-                    : variance.status === 'on-plan'
+                  verificationInfo.state === 'verified'
                     ? 'bg-emerald-100 text-emerald-800'
+                    : verificationInfo.state === 'changed'
+                    ? 'bg-amber-100 text-amber-900'
+                    : verificationInfo.state === 'unverified'
+                    ? 'bg-indigo-100 text-indigo-800'
                     : 'bg-slate-200 text-slate-700'
                 }`}
               >
-                {variance.longLabel}
+                {verificationInfo.label}
               </span>
             </div>
             <p className="text-xs text-slate-600 line-clamp-2">{standard.description}</p>
-            <div className="grid grid-cols-2 gap-2 pt-1 text-xs tabular-nums">
-              <div className="bg-white border border-slate-200 rounded px-2.5 py-1.5">
-                <span className="text-slate-500">Initial Calendar Plan: </span>
-                <strong className="text-slate-900">
-                  {variance.planned !== null ? `${variance.planned}d` : '—'}
-                </strong>
-              </div>
-              <div className="bg-white border border-slate-200 rounded px-2.5 py-1.5">
-                <span className="text-slate-500">Current Actual: </span>
-                <strong className="text-slate-900">{actualDays}d</strong>
-              </div>
+            <div className="flex items-center justify-between text-xs tabular-nums bg-white border border-slate-200 rounded px-2.5 py-1.5">
+              <span className="text-slate-500">Currently Scheduled on Calendar:</span>
+              <strong className="text-slate-900">{actualDays}d</strong>
             </div>
+          </div>
+
+          <div className={allowVerify ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : ''}>
+            <div>
+              <label
+                htmlFor="planned-days-input"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Planned Days Target
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="planned-days-input"
+                  type="number"
+                  min={0}
+                  max={VALIDATION_LIMITS.STANDARD_PLANNED_DAYS_MAX}
+                  value={plannedInput}
+                  onChange={(e) => setPlannedInput(e.target.value)}
+                  placeholder="Unset"
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 tabular-nums"
+                />
+                {plannedInput !== '' && (
+                  <button
+                    type="button"
+                    onClick={() => setPlannedInput('')}
+                    title="Clear planned target"
+                    className="p-1.5 text-slate-400 hover:text-red-600 border border-slate-200 rounded-lg cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[10px] text-slate-400 mt-1">
+                Editable initial team pacing target.
+              </p>
+            </div>
+
+            {allowVerify && (
+              <div>
+                <label
+                  htmlFor="verified-days-input"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Verified Actual Days
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="verified-days-input"
+                    type="number"
+                    min={0}
+                    max={VALIDATION_LIMITS.STANDARD_PLANNED_DAYS_MAX}
+                    value={verifiedInput}
+                    onChange={(e) => setVerifiedInput(e.target.value)}
+                    placeholder="Not verified"
+                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600 tabular-nums"
+                  />
+                  {verifiedInput !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => setVerifiedInput('')}
+                      title="Clear verification status"
+                      className="p-1.5 text-slate-400 hover:text-red-600 border border-slate-200 rounded-lg cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                {actualDays > 0 && verifiedInput !== String(actualDays) && (
+                  <button
+                    type="button"
+                    onClick={() => setVerifiedInput(String(actualDays))}
+                    className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    Match scheduled ({actualDays}d)
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div>
@@ -123,7 +238,7 @@ export function EditPacingPlanModal({
               maxLength={VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX}
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
-              placeholder="e.g., Added 2 reteach days after CFA; students mastered faster than expected..."
+              placeholder="e.g., Added 2 reteach days after CFA; assembly shortened period..."
               className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
             />
             <div className="text-right text-[10px] text-slate-400 tabular-nums mt-0.5">
@@ -146,7 +261,11 @@ export function EditPacingPlanModal({
             disabled={saving}
             className="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
           >
-            {saving ? 'Saving...' : 'Save Note'}
+            {saving
+              ? 'Saving...'
+              : allowVerify && parseDaysInput(verifiedInput) !== null
+              ? 'Save & Verify'
+              : 'Save Changes'}
           </button>
         </div>
       </form>

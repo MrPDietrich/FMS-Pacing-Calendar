@@ -1,6 +1,11 @@
 import type {
   CalendarDoc,
+  CourseTeacherDoc,
+  CourseUnitDoc,
   EntryDoc,
+  LabEquipmentDoc,
+  LabRoomId,
+  LessonLink,
   NgssFilter,
   NgssModel,
   NonStudentDay,
@@ -8,6 +13,8 @@ import type {
   SchoolYearConfigDoc,
   SchoolYearQuarters,
   StandardDoc,
+  TeacherColorKey,
+  TeacherEntryDoc,
 } from '../types/pacing';
 
 export interface SchoolMonth {
@@ -211,13 +218,10 @@ export interface ParsedPeTeacherTopics {
 }
 
 export function isPeSharedTeachersCourse(
-  cal: Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category'> | undefined | null
+  _cal: Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category'> | undefined | null
 ): boolean {
-  if (!cal) return false;
-  const key = getCourseKey(cal);
-  if (key === '7-8-grade-pe') return true;
-  if (cal.category !== 'PE') return false;
-  return /(?:^|\b)(?:7\s*[-–/&]\s*8|7th\s*[-–/&]\s*8th|7th\s+and\s+8th)(?:\b|$)/i.test(cal.name);
+  // All subjects—including 7th-8th Grade PE—now use the universal Teacher Sub-Calendar model.
+  return false;
 }
 
 export function formatPeTeacherShortLabel(name: string, fallback: string): string {
@@ -565,7 +569,9 @@ export function formatShortDate(dateStr: string): string {
   });
 }
 
-export function getSchoolYearDateBounds(config: SchoolYearConfigDoc | undefined): {
+export function getSchoolYearDateBounds(
+  config: Pick<SchoolYearConfigDoc, 'startMonth' | 'endMonth'> | undefined
+): {
   minDate: string;
   maxDate: string;
 } {
@@ -635,9 +641,13 @@ export interface CopiedEntryPayload {
   topic: string;
   notes: string;
   dayTag: string;
+  links?: LessonLink[];
   standardIds: string[];
   johnsonStandardIds?: string[];
   sancenStandardIds?: string[];
+  labRoom?: LabRoomId;
+  labEquipmentIds?: string[];
+  dateLocked?: boolean;
 }
 
 /**
@@ -658,6 +668,7 @@ export function buildInstructionalCopyPlan(
         e.topic.trim() ||
         e.notes.trim() ||
         (e.dayTag || '').trim() ||
+        (e.links?.length || 0) > 0 ||
         e.standardIds.length > 0
     )
     .sort((a, b) => a.date.localeCompare(b.date));
@@ -731,14 +742,23 @@ export function buildInstructionalCopyPlan(
       ? mapIdList(entry.sancenStandardIds)
       : undefined;
 
+    const cleanLinks = sanitizeLessonLinks(entry.links);
     results.push({
       date: targetDate,
       topic: entry.topic || '',
       notes: entry.notes || '',
       dayTag: entry.dayTag || '',
+      ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
       standardIds: mappedStandardIds,
       ...(mappedJohnsonIds !== undefined ? { johnsonStandardIds: mappedJohnsonIds } : {}),
       ...(mappedSancenIds !== undefined ? { sancenStandardIds: mappedSancenIds } : {}),
+      ...(entry.labRoom ? { labRoom: entry.labRoom } : {}),
+      ...(Array.isArray(entry.labEquipmentIds) && entry.labEquipmentIds.length > 0
+        ? { labEquipmentIds: Array.from(new Set(entry.labEquipmentIds)) }
+        : {}),
+      ...(entry.dateLocked && hasLockableAssessmentTag(entry.dayTag)
+        ? { dateLocked: true }
+        : {}),
     });
   }
 
@@ -835,31 +855,55 @@ export interface EntrySeriesInfo {
 function getEntrySeriesSignature(
   entry: Pick<
     EntryDoc,
-    'topic' | 'notes' | 'dayTag' | 'standardIds' | 'johnsonStandardIds' | 'sancenStandardIds'
+    | 'topic'
+    | 'notes'
+    | 'dayTag'
+    | 'links'
+    | 'standardIds'
+    | 'johnsonStandardIds'
+    | 'sancenStandardIds'
+    | 'labRoom'
+    | 'labEquipmentIds'
+    | 'dateLocked'
   >
 ): string {
   const topic = (entry.topic || '').trim();
   const notes = (entry.notes || '').trim();
   const dayTag = (entry.dayTag || '').trim();
+  const linksKey = sanitizeLessonLinks(entry.links)
+    .map((l) => `${l.label}::${l.url}`)
+    .join('|');
   const sortedIds = [...(entry.standardIds || [])].sort().join('|');
   const sortedJIds = [...(entry.johnsonStandardIds || [])].sort().join('|');
   const sortedSIds = [...(entry.sancenStandardIds || [])].sort().join('|');
-  return `${topic}\u0000${notes}\u0000${dayTag}\u0000${sortedIds}\u0000${sortedJIds}\u0000${sortedSIds}`;
+  const labRoom = entry.labRoom || '';
+  const sortedLabIds = [...(entry.labEquipmentIds || [])].sort().join('|');
+  const locked = entry.dateLocked && hasLockableAssessmentTag(entry.dayTag) ? '1' : '0';
+  return `${topic}\u0000${notes}\u0000${dayTag}\u0000${linksKey}\u0000${sortedIds}\u0000${sortedJIds}\u0000${sortedSIds}\u0000${labRoom}\u0000${sortedLabIds}\u0000${locked}`;
 }
 
 function hasEntrySeriesContent(
   entry: Pick<
     EntryDoc,
-    'topic' | 'notes' | 'dayTag' | 'standardIds' | 'johnsonStandardIds' | 'sancenStandardIds'
+    | 'topic'
+    | 'notes'
+    | 'dayTag'
+    | 'links'
+    | 'standardIds'
+    | 'johnsonStandardIds'
+    | 'sancenStandardIds'
+    | 'labEquipmentIds'
   >
 ): boolean {
   return Boolean(
     entry.topic?.trim() ||
       entry.notes?.trim() ||
       entry.dayTag?.trim() ||
+      (entry.links?.length || 0) > 0 ||
       entry.standardIds.length > 0 ||
       (entry.johnsonStandardIds?.length || 0) > 0 ||
-      (entry.sancenStandardIds?.length || 0) > 0
+      (entry.sancenStandardIds?.length || 0) > 0 ||
+      (entry.labEquipmentIds?.length || 0) > 0
   );
 }
 
@@ -1331,3 +1375,646 @@ export function parseStandardsImport(rawText: string): {
 
   return { rows, error: null };
 }
+
+export const LAB_ROOM_LABELS: Record<LabRoomId, string> = {
+  '6th-lab': '6th Grade Lab',
+  '7-8-lab': '7th/8th Grade Lab',
+};
+
+export const LAB_ROOM_SHORT_LABELS: Record<LabRoomId, string> = {
+  '6th-lab': '6th Lab',
+  '7-8-lab': '7/8 Lab',
+};
+
+export function hasLabDayTag(dayTag: string | undefined): boolean {
+  if (!dayTag) return false;
+  return dayTag
+    .split(/\s*[+,]\s*/)
+    .some((part) => part.trim().toUpperCase() === 'LAB');
+}
+
+export function getLockableAssessmentTags(dayTag: string | undefined): string[] {
+  if (!dayTag) return [];
+  const tags: string[] = [];
+  for (const part of dayTag.split(/\s*[+,]\s*/)) {
+    const clean = part.trim();
+    if (!clean) continue;
+    const upper = clean.toUpperCase();
+    if (upper === 'CA' || upper.startsWith('BM') || upper.startsWith('PM')) {
+      tags.push(clean);
+    }
+  }
+  return tags;
+}
+
+export function hasLockableAssessmentTag(dayTag: string | undefined): boolean {
+  return getLockableAssessmentTags(dayTag).length > 0;
+}
+
+export function isEntryDateLocked(
+  entry: Pick<EntryDoc, 'dateLocked' | 'dayTag'> | undefined | null
+): boolean {
+  return Boolean(entry?.dateLocked && hasLockableAssessmentTag(entry.dayTag));
+}
+
+export function getAllowedLabRoomsForCalendar(
+  cal:
+    | Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category' | 'isScience' | 'isCombo' | 'comboGrades'>
+    | undefined
+    | null
+): LabRoomId[] {
+  if (!cal || !cal.isScience) return [];
+  const combo = getEffectiveComboInfo(cal);
+  if (combo.isCombo || cal.category === 'SDC') {
+    const grades = combo.comboGrades || cal.name;
+    const has6 = /\b6(?:th)?\b/i.test(grades);
+    const has78 = /\b(?:7|8)(?:th)?\b/i.test(grades);
+    if (has6 && has78) return ['6th-lab', '7-8-lab'];
+    if (has6) return ['6th-lab'];
+    if (has78) return ['7-8-lab'];
+    return ['6th-lab', '7-8-lab'];
+  }
+  if (cal.category === '6th Grade Core' || (/\b6(?:th)?\b/i.test(cal.name) && !/\b(?:7|8)\b/i.test(cal.name))) {
+    return ['6th-lab'];
+  }
+  if (cal.category === '7th Grade Core' || cal.category === '8th Grade Core' || /\b(?:7|8)(?:th)?\b/i.test(cal.name)) {
+    return ['7-8-lab'];
+  }
+  return ['6th-lab', '7-8-lab'];
+}
+
+export function getDefaultLabRoomForCalendar(
+  cal:
+    | Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category' | 'isScience' | 'isCombo' | 'comboGrades'>
+    | undefined
+    | null
+): LabRoomId {
+  const allowed = getAllowedLabRoomsForCalendar(cal);
+  return allowed[0] || '7-8-lab';
+}
+
+export function resolveEntryLabRoom(
+  entry: Pick<EntryDoc, 'labRoom'> | undefined | null,
+  cal:
+    | Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category' | 'isScience' | 'isCombo' | 'comboGrades'>
+    | undefined
+    | null
+): LabRoomId {
+  const allowed = getAllowedLabRoomsForCalendar(cal);
+  if (entry?.labRoom && (allowed.length === 0 || allowed.includes(entry.labRoom))) {
+    return entry.labRoom;
+  }
+  return getDefaultLabRoomForCalendar(cal);
+}
+
+// -----------------------------------------------------------------------------
+// Teacher Sub-Calendar Helpers (Multi-Teacher Courses & Teacher Workspace)
+// -----------------------------------------------------------------------------
+
+export interface TeacherColorTheme {
+  label: string;
+  badgeBg: string;
+  badgeText: string;
+  badgeBorder: string;
+  dotBg: string;
+  cardBg: string;
+  cardBorder: string;
+  cardHoverBorder: string;
+  tabActive: string;
+  headerBg: string;
+}
+
+export const TEACHER_COLOR_THEMES: Record<TeacherColorKey, TeacherColorTheme> = {
+  sky: {
+    label: 'Sky Blue',
+    badgeBg: 'bg-sky-100',
+    badgeText: 'text-sky-900',
+    badgeBorder: 'border-sky-200',
+    dotBg: 'bg-sky-500',
+    cardBg: 'bg-sky-50/70',
+    cardBorder: 'border-sky-200',
+    cardHoverBorder: 'hover:border-sky-400',
+    tabActive: 'bg-sky-600 text-white border-sky-600',
+    headerBg: 'bg-sky-50/90',
+  },
+  emerald: {
+    label: 'Emerald',
+    badgeBg: 'bg-emerald-100',
+    badgeText: 'text-emerald-900',
+    badgeBorder: 'border-emerald-200',
+    dotBg: 'bg-emerald-500',
+    cardBg: 'bg-emerald-50/70',
+    cardBorder: 'border-emerald-200',
+    cardHoverBorder: 'hover:border-emerald-400',
+    tabActive: 'bg-emerald-600 text-white border-emerald-600',
+    headerBg: 'bg-emerald-50/90',
+  },
+  violet: {
+    label: 'Violet',
+    badgeBg: 'bg-violet-100',
+    badgeText: 'text-violet-900',
+    badgeBorder: 'border-violet-200',
+    dotBg: 'bg-violet-500',
+    cardBg: 'bg-violet-50/70',
+    cardBorder: 'border-violet-200',
+    cardHoverBorder: 'hover:border-violet-400',
+    tabActive: 'bg-violet-600 text-white border-violet-600',
+    headerBg: 'bg-violet-50/90',
+  },
+  amber: {
+    label: 'Amber',
+    badgeBg: 'bg-amber-100',
+    badgeText: 'text-amber-950',
+    badgeBorder: 'border-amber-200',
+    dotBg: 'bg-amber-500',
+    cardBg: 'bg-amber-50/70',
+    cardBorder: 'border-amber-200',
+    cardHoverBorder: 'hover:border-amber-400',
+    tabActive: 'bg-amber-600 text-white border-amber-600',
+    headerBg: 'bg-amber-50/90',
+  },
+  rose: {
+    label: 'Rose',
+    badgeBg: 'bg-rose-100',
+    badgeText: 'text-rose-900',
+    badgeBorder: 'border-rose-200',
+    dotBg: 'bg-rose-500',
+    cardBg: 'bg-rose-50/70',
+    cardBorder: 'border-rose-200',
+    cardHoverBorder: 'hover:border-rose-400',
+    tabActive: 'bg-rose-600 text-white border-rose-600',
+    headerBg: 'bg-rose-50/90',
+  },
+  teal: {
+    label: 'Teal',
+    badgeBg: 'bg-teal-100',
+    badgeText: 'text-teal-900',
+    badgeBorder: 'border-teal-200',
+    dotBg: 'bg-teal-500',
+    cardBg: 'bg-teal-50/70',
+    cardBorder: 'border-teal-200',
+    cardHoverBorder: 'hover:border-teal-400',
+    tabActive: 'bg-teal-600 text-white border-teal-600',
+    headerBg: 'bg-teal-50/90',
+  },
+  indigo: {
+    label: 'Indigo',
+    badgeBg: 'bg-indigo-100',
+    badgeText: 'text-indigo-900',
+    badgeBorder: 'border-indigo-200',
+    dotBg: 'bg-indigo-500',
+    cardBg: 'bg-indigo-50/70',
+    cardBorder: 'border-indigo-200',
+    cardHoverBorder: 'hover:border-indigo-400',
+    tabActive: 'bg-indigo-600 text-white border-indigo-600',
+    headerBg: 'bg-indigo-50/90',
+  },
+  orange: {
+    label: 'Orange',
+    badgeBg: 'bg-orange-100',
+    badgeText: 'text-orange-950',
+    badgeBorder: 'border-orange-200',
+    dotBg: 'bg-orange-500',
+    cardBg: 'bg-orange-50/70',
+    cardBorder: 'border-orange-200',
+    cardHoverBorder: 'hover:border-orange-400',
+    tabActive: 'bg-orange-600 text-white border-orange-600',
+    headerBg: 'bg-orange-50/90',
+  },
+};
+
+export function normalizeTeacherKey(displayName: string): string {
+  const cleaned = displayName
+    .toLowerCase()
+    .replace(/['’.]/g, '')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return cleaned || 'teacher';
+}
+
+export function resolveTeacherShortLabel(
+  displayName: string,
+  customShortLabel?: string
+): string {
+  const custom = (customShortLabel || '').replace(/:/g, '').trim().slice(0, 16);
+  if (custom) return custom;
+  return formatPeTeacherShortLabel(displayName, 'Teacher');
+}
+
+export function isCourseUsingTeacherSubCalendars(
+  cal: Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category' | 'useTeacherSubCalendars'> | undefined | null,
+  courseTeachersForCal?: CourseTeacherDoc[]
+): boolean {
+  if (!cal) return false;
+  if (cal.useTeacherSubCalendars === true) return true;
+  if (cal.useTeacherSubCalendars === false) return false;
+  return Boolean(courseTeachersForCal && courseTeachersForCal.length > 0);
+}
+
+export function entryHasAnyContent(
+  entry:
+    | Pick<
+        EntryDoc,
+        | 'topic'
+        | 'notes'
+        | 'dayTag'
+        | 'links'
+        | 'standardIds'
+        | 'johnsonStandardIds'
+        | 'sancenStandardIds'
+        | 'labEquipmentIds'
+      >
+    | undefined
+    | null
+): boolean {
+  if (!entry) return false;
+  return Boolean(
+    entry.topic?.trim() ||
+      entry.notes?.trim() ||
+      entry.dayTag?.trim() ||
+      (entry.links?.length || 0) > 0 ||
+      (entry.standardIds?.length || 0) > 0 ||
+      (entry.johnsonStandardIds?.length || 0) > 0 ||
+      (entry.sancenStandardIds?.length || 0) > 0 ||
+      (entry.labEquipmentIds?.length || 0) > 0
+  );
+}
+
+export function isValidHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  return /^https?:\/\/\S+/i.test(trimmed);
+}
+
+export function sanitizeLessonLinks(
+  links: LessonLink[] | undefined | null
+): LessonLink[] {
+  if (!Array.isArray(links)) return [];
+  const cleaned: LessonLink[] = [];
+  const seenUrls = new Set<string>();
+  for (const item of links) {
+    if (!item) continue;
+    const rawUrl = String(item.url || '').trim().slice(0, 500);
+    if (!isValidHttpUrl(rawUrl)) continue;
+    const normUrl = rawUrl.toLowerCase();
+    if (seenUrls.has(normUrl)) continue;
+    seenUrls.add(normUrl);
+    const rawLabel = String(item.label || '').trim().slice(0, 60) || 'Lesson Resource';
+    cleaned.push({ label: rawLabel, url: rawUrl });
+    if (cleaned.length >= 8) break;
+  }
+  return cleaned;
+}
+
+export function mergeLessonLinks(
+  ...groups: (LessonLink[] | undefined | null)[]
+): LessonLink[] {
+  const merged: LessonLink[] = [];
+  const seenUrls = new Set<string>();
+  for (const grp of groups) {
+    if (!Array.isArray(grp)) continue;
+    for (const item of grp) {
+      if (!item || !isValidHttpUrl(item.url)) continue;
+      const key = item.url.trim().toLowerCase();
+      if (seenUrls.has(key)) continue;
+      seenUrls.add(key);
+      merged.push({ label: item.label.trim().slice(0, 60) || 'Link', url: item.url.trim().slice(0, 500) });
+      if (merged.length >= 8) return merged;
+    }
+  }
+  return merged;
+}
+
+export function teacherEntryToEntryDoc(tEntry: TeacherEntryDoc): EntryDoc {
+  return {
+    id: tEntry.id,
+    calendarId: tEntry.calendarId,
+    date: tEntry.date,
+    topic: tEntry.topic,
+    notes: tEntry.notes,
+    dayTag: tEntry.dayTag,
+    links: tEntry.links ? [...tEntry.links] : undefined,
+    standardIds: [...(tEntry.standardIds || [])],
+    labRoom: tEntry.labRoom,
+    labEquipmentIds: tEntry.labEquipmentIds ? [...tEntry.labEquipmentIds] : undefined,
+    dateLocked: tEntry.dateLocked,
+    schoolYear: tEntry.schoolYear,
+    updatedBy: tEntry.updatedBy,
+    updatedByUid: tEntry.updatedByUid,
+    updatedAt: tEntry.updatedAt,
+  };
+}
+
+export function findContiguousTeacherEntrySeries(
+  calendarId: string,
+  teacherId: string,
+  dateStr: string,
+  teacherEntries: TeacherEntryDoc[],
+  nonStudentDays: NonStudentDay[] = []
+): EntrySeriesInfo {
+  const asEntries = teacherEntries
+    .filter((e) => e.calendarId === calendarId && e.teacherId === teacherId)
+    .map(teacherEntryToEntryDoc);
+  return findContiguousEntrySeries(calendarId, dateStr, asEntries, nonStudentDays);
+}
+
+export function buildEffectiveEntriesForTeacher(
+  calendarId: string,
+  teacherId: string,
+  sharedEntries: EntryDoc[],
+  teacherEntries: TeacherEntryDoc[]
+): EntryDoc[] {
+  const byDate = new Map<string, EntryDoc>();
+  for (const se of sharedEntries) {
+    if (se.calendarId === calendarId && entryHasAnyContent(se)) {
+      byDate.set(se.date, {
+        ...se,
+        links: se.links ? [...se.links] : undefined,
+        standardIds: [...(se.standardIds || [])],
+      });
+    }
+  }
+  for (const te of teacherEntries) {
+    if (te.calendarId !== calendarId || te.teacherId !== teacherId) continue;
+    const existing = byDate.get(te.date);
+    if (!existing) {
+      byDate.set(te.date, teacherEntryToEntryDoc(te));
+    } else {
+      const mergedStdIds = Array.from(
+        new Set([...(existing.standardIds || []), ...(te.standardIds || [])])
+      );
+      const mergedTopics = [te.topic?.trim(), existing.topic?.trim()]
+        .filter(Boolean)
+        .join(' · ');
+      const mergedTags = [existing.dayTag?.trim(), te.dayTag?.trim()]
+        .filter(Boolean)
+        .join(' + ');
+      const mergedLinks = mergeLessonLinks(te.links, existing.links);
+      byDate.set(te.date, {
+        ...existing,
+        topic: mergedTopics || existing.topic || te.topic,
+        notes: [te.notes?.trim(), existing.notes?.trim()].filter(Boolean).join('\n'),
+        dayTag: mergedTags || undefined,
+        links: mergedLinks.length > 0 ? mergedLinks : undefined,
+        standardIds: mergedStdIds,
+        labRoom: te.labRoom || existing.labRoom,
+        labEquipmentIds: Array.from(
+          new Set([...(existing.labEquipmentIds || []), ...(te.labEquipmentIds || [])])
+        ),
+        dateLocked: Boolean(existing.dateLocked || te.dateLocked),
+      });
+    }
+  }
+  return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+}
+
+// -----------------------------------------------------------------------------
+// Subject-Specific Day Type Tags
+// -----------------------------------------------------------------------------
+
+export type SubjectDayTagMode =
+  | 'flex'
+  | 'activity'
+  | 'reteach'
+  | 'review'
+  | 'cfa'
+  | 'pm'
+  | 'bm'
+  | 'ca'
+  | 'lab';
+
+export interface SubjectDayTagOption {
+  mode: SubjectDayTagMode;
+  label: string;
+  title: string;
+}
+
+export function getAllowedDayTagOptionsForCalendar(
+  cal: Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category' | 'isScience'> | undefined | null
+): SubjectDayTagOption[] {
+  if (!cal) {
+    return [
+      { mode: 'pm', label: 'PM', title: 'Progress Monitoring' },
+      { mode: 'ca', label: 'CA', title: 'Common Assessment' },
+    ];
+  }
+
+  const key = getCourseKey(cal).toLowerCase();
+  const nameLower = cal.name.toLowerCase();
+
+  const isMath = key.includes('math') || /\bmath\b/i.test(nameLower);
+  const isEla =
+    key.includes('ela') ||
+    key.includes('language-arts') ||
+    /\b(ela|english|language arts)\b/i.test(nameLower);
+  const isSocialStudies =
+    key.includes('social-studies') || /\b(social studies|history)\b/i.test(nameLower);
+  const isScience = Boolean(cal.isScience);
+
+  const hasMathOrEla = isMath || isEla;
+  const needsCa = isSocialStudies || isScience || !hasMathOrEla;
+
+  const options: SubjectDayTagOption[] = [];
+
+  if (hasMathOrEla) {
+    options.push(
+      { mode: 'flex', label: 'Flex Day', title: 'Toggle Flex Day' },
+      { mode: 'activity', label: 'Activity', title: 'Mark as Activity' },
+      { mode: 'reteach', label: 'Reteach', title: 'Mark as Reteach' },
+      { mode: 'review', label: 'Review', title: 'Mark as Review' },
+      { mode: 'cfa', label: 'CFA', title: 'Common Formative Assessment' },
+      { mode: 'pm', label: 'PM', title: 'Progress Monitoring' },
+      { mode: 'bm', label: 'BM', title: 'Benchmark Assessment' }
+    );
+  } else {
+    options.push({ mode: 'pm', label: 'PM', title: 'Progress Monitoring' });
+  }
+
+  if (needsCa) {
+    const caTitle =
+      isMath && isScience
+        ? 'Common Assessment (Science)'
+        : isEla && isSocialStudies
+        ? 'Common Assessment (Social Studies)'
+        : 'Common Assessment';
+    options.push({ mode: 'ca', label: 'CA', title: caTitle });
+  }
+
+  if (isScience) {
+    options.push({
+      mode: 'lab',
+      label: 'Lab',
+      title: 'Science Lab & Shared Equipment',
+    });
+  }
+
+  return options;
+}
+
+// -----------------------------------------------------------------------------
+// Lab Double-Booking Conflict Detector
+// -----------------------------------------------------------------------------
+
+export interface LabBookingConflict {
+  sourceLabel: string; // e.g. "7th Grade Science (Mr. Smith)" or "6th Grade Science"
+  calendarId: string;
+  teacherId?: string;
+  labRoom: LabRoomId;
+  overlappingEquipmentIds: string[];
+  overlappingEquipmentNames: string[];
+  topic?: string;
+}
+
+export function findLabBookingConflicts(params: {
+  dateStr: string;
+  labRoom: LabRoomId;
+  labEquipmentIds: string[];
+  currentCalendarId: string;
+  currentTeacherId?: string | null; // undefined/null when checking shared entry
+  calendars: CalendarDoc[];
+  entries: EntryDoc[];
+  courseTeachers: CourseTeacherDoc[];
+  teacherEntries: TeacherEntryDoc[];
+  labEquipment: LabEquipmentDoc[];
+}): LabBookingConflict[] {
+  const {
+    dateStr,
+    labRoom,
+    labEquipmentIds,
+    currentCalendarId,
+    currentTeacherId,
+    calendars,
+    entries,
+    courseTeachers,
+    teacherEntries,
+    labEquipment,
+  } = params;
+
+  const calById = new Map(calendars.map((c) => [c.id, c]));
+  const teacherById = new Map(courseTeachers.map((t) => [t.id, t]));
+  const eqById = new Map(labEquipment.map((e) => [e.id, e]));
+  const selectedEqSet = new Set(labEquipmentIds);
+  const conflicts: LabBookingConflict[] = [];
+
+  for (const e of entries) {
+    if (e.date !== dateStr) continue;
+    if (e.calendarId === currentCalendarId && !currentTeacherId) continue;
+    const cal = calById.get(e.calendarId);
+    if (!cal || !cal.isScience || !hasLabDayTag(e.dayTag)) continue;
+    const otherRoom = resolveEntryLabRoom(e, cal);
+    if (otherRoom !== labRoom) continue;
+    const overlappingIds = (e.labEquipmentIds || []).filter((id) => selectedEqSet.has(id));
+    conflicts.push({
+      sourceLabel: cal.name,
+      calendarId: cal.id,
+      labRoom: otherRoom,
+      overlappingEquipmentIds: overlappingIds,
+      overlappingEquipmentNames: overlappingIds
+        .map((id) => eqById.get(id)?.name || '')
+        .filter(Boolean),
+      topic: e.topic,
+    });
+  }
+
+  for (const te of teacherEntries) {
+    if (te.date !== dateStr) continue;
+    if (te.calendarId === currentCalendarId && currentTeacherId === te.teacherId) continue;
+    const cal = calById.get(te.calendarId);
+    if (!cal || !cal.isScience || !hasLabDayTag(te.dayTag)) continue;
+    const teacher = teacherById.get(te.teacherId);
+    const otherRoom = resolveEntryLabRoom(te, cal);
+    if (otherRoom !== labRoom) continue;
+    const overlappingIds = (te.labEquipmentIds || []).filter((id) => selectedEqSet.has(id));
+    conflicts.push({
+      sourceLabel: teacher ? `${cal.name} (${teacher.displayName})` : cal.name,
+      calendarId: cal.id,
+      teacherId: te.teacherId,
+      labRoom: otherRoom,
+      overlappingEquipmentIds: overlappingIds,
+      overlappingEquipmentNames: overlappingIds
+        .map((id) => eqById.get(id)?.name || '')
+        .filter(Boolean),
+      topic: te.topic,
+    });
+  }
+
+  return conflicts;
+}
+
+// -----------------------------------------------------------------------------
+// Standard Verification Status Helpers (Background Tracking + Verify/Finalize)
+// -----------------------------------------------------------------------------
+
+export type StandardVerificationState =
+  | 'unscheduled'
+  | 'verified'
+  | 'changed'
+  | 'unverified';
+
+export interface StandardVerificationInfo {
+  state: StandardVerificationState;
+  actualDays: number;
+  verifiedDays: number | null;
+  deltaFromVerified: number | null;
+  label: string;
+}
+
+export function getStandardVerificationInfo(
+  std: Pick<StandardDoc, 'verifiedDays'>,
+  actualDays: number
+): StandardVerificationInfo {
+  const verified =
+    typeof std.verifiedDays === 'number' && Number.isFinite(std.verifiedDays)
+      ? std.verifiedDays
+      : null;
+
+  if (actualDays === 0 && verified === null) {
+    return {
+      state: 'unscheduled',
+      actualDays: 0,
+      verifiedDays: null,
+      deltaFromVerified: null,
+      label: 'Not scheduled',
+    };
+  }
+
+  if (verified !== null && verified === actualDays) {
+    return {
+      state: 'verified',
+      actualDays,
+      verifiedDays: verified,
+      deltaFromVerified: 0,
+      label: `Verified: ${verified}d`,
+    };
+  }
+
+  if (verified !== null && verified !== actualDays) {
+    const diff = actualDays - verified;
+    const sign = diff > 0 ? `+${diff}d` : `${diff}d`;
+    return {
+      state: 'changed',
+      actualDays,
+      verifiedDays: verified,
+      deltaFromVerified: diff,
+      label: `${verified}d → ${actualDays}d (${sign})`,
+    };
+  }
+
+  return {
+    state: 'unverified',
+    actualDays,
+    verifiedDays: null,
+    deltaFromVerified: null,
+    label: `Pending (${actualDays}d)`,
+  };
+}
+
+export function getUnitsForDate(
+  dateStr: string,
+  units: CourseUnitDoc[]
+): CourseUnitDoc[] {
+  return units.filter((u) => dateStr >= u.startDate && dateStr <= u.endDate);
+}
+
+

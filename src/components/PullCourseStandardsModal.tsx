@@ -191,6 +191,17 @@ export function PullCourseStandardsModal({
     }
   }, [open, targetCalendar.id, recommendedPresetId, sourceCalendars]);
 
+  useEffect(() => {
+    if (!open) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !importing) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [open, importing, onClose]);
+
   // Available grades inside currently selected source courses
   const availableSourceGrades = useMemo(() => {
     const selectedSet = new Set(selectedSourceIds);

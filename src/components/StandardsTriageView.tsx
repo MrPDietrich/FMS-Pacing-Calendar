@@ -12,20 +12,23 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   VALIDATION_LIMITS,
   type CalendarDoc,
+  type CourseTeacherDoc,
   type EntryDoc,
   type NgssFilter,
   type NgssModel,
   type StandardDoc,
   type StandardType,
   type SyncState,
+  type TeacherEntryDoc,
 } from '../types/pacing';
 import {
-  computeStandardPacingVariance,
   getEffectiveComboInfo,
+  getStandardVerificationInfo,
+  isCourseUsingTeacherSubCalendars,
   matchesNgssFilter,
   type ParsedStandardImportRow,
 } from '../utils/calendarUtils';
@@ -41,6 +44,8 @@ interface StandardsTriageViewProps {
   calendars: CalendarDoc[];
   standards: StandardDoc[];
   entries: EntryDoc[];
+  courseTeachers?: CourseTeacherDoc[];
+  teacherEntries?: TeacherEntryDoc[];
   ngssFilter: NgssFilter;
   onChangeNgssFilter: (next: NgssFilter) => void;
   syncState: SyncState;
@@ -118,6 +123,8 @@ export function StandardsTriageView({
   calendars,
   standards,
   entries,
+  courseTeachers = [],
+  teacherEntries = [],
   ngssFilter,
   onChangeNgssFilter,
   syncState,
@@ -152,17 +159,53 @@ export function StandardsTriageView({
   const [formNgss, setFormNgss] = useState<NgssModel>('none');
   const [formSaving, setFormSaving] = useState(false);
 
+  useEffect(() => {
+    if (!editorOpen && !clearConfirmOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editorOpen && !formSaving) setEditorOpen(false);
+      if (clearConfirmOpen && !clearingAll) setClearConfirmOpen(false);
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [editorOpen, formSaving, clearConfirmOpen, clearingAll]);
+
   const actualDaysByStandard = useMemo(() => {
     const countsMap = new Map<string, number>();
     if (!calendar) return countsMap;
+    const datesByStd = new Map<string, Set<string>>();
+    const addDate = (stdId: string, date: string) => {
+      let set = datesByStd.get(stdId);
+      if (!set) {
+        set = new Set<string>();
+        datesByStd.set(stdId, set);
+      }
+      set.add(date);
+    };
+
     for (const entry of entries) {
       if (entry.calendarId !== calendar.id) continue;
       for (const stdId of entry.standardIds) {
-        countsMap.set(stdId, (countsMap.get(stdId) || 0) + 1);
+        addDate(stdId, entry.date);
       }
     }
+
+    const calTeachers = courseTeachers.filter((t) => t.calendarId === calendar.id);
+    if (isCourseUsingTeacherSubCalendars(calendar, calTeachers)) {
+      const activeTeacherIds = new Set(calTeachers.map((t) => t.id));
+      for (const te of teacherEntries) {
+        if (te.calendarId !== calendar.id || !activeTeacherIds.has(te.teacherId)) continue;
+        for (const stdId of te.standardIds) {
+          addDate(stdId, te.date);
+        }
+      }
+    }
+
+    for (const [stdId, dates] of datesByStd.entries()) {
+      countsMap.set(stdId, dates.size);
+    }
     return countsMap;
-  }, [entries, calendar]);
+  }, [entries, calendar, courseTeachers, teacherEntries]);
 
   const allCalendarStandards = useMemo(() => {
     if (!calendar) return [];
@@ -211,10 +254,14 @@ export function StandardsTriageView({
   }, [courseStandards]);
 
   const openAddModal = () => {
+    const inferredGrade =
+      calendar?.comboGrades?.trim() ||
+      calendar?.name.match(/\b(6|7|8)\b/)?.[1] ||
+      '6-8';
     setEditingStd(null);
     setFormCode('');
     setFormDesc('');
-    setFormGrade('7');
+    setFormGrade(inferredGrade);
     setFormDomain('');
     setFormType('essential');
     setFormNgss(calendar?.isScience ? 'integrated' : 'none');
@@ -365,10 +412,10 @@ export function StandardsTriageView({
       <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl px-4 py-2.5 flex items-start gap-2.5 text-xs text-indigo-950">
         <Info className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
-          <span className="font-semibold">Automatic Pacing Tracking:</span> No manual setup needed—when
-          you place a standard on the calendar, the system automatically saves that initial plan and
-          tracks any days added (<span className="font-semibold">+Nd</span>) or removed (
-          <span className="font-semibold">−Nd</span>) in Year Overview.
+          <span className="font-semibold">Automatic Schedule Tracking:</span> Scheduled days
+          update automatically in the background as teachers tag standards on the calendar. When
+          ready, teams can edit initial plans and verify/finalize actual instructional days in{' '}
+          <span className="font-semibold">Year Overview</span>.
         </p>
       </div>
 
@@ -469,7 +516,11 @@ export function StandardsTriageView({
       <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden">
         {filtered.map((std) => {
           const actualDays = actualDaysByStandard.get(std.id) || 0;
-          const variance = computeStandardPacingVariance(std.plannedDays, actualDays);
+          const verification = getStandardVerificationInfo(std, actualDays);
+          const hasScheduleOrPlan =
+            actualDays > 0 ||
+            (typeof std.plannedDays === 'number' && Number.isFinite(std.plannedDays)) ||
+            verification.verifiedDays !== null;
           return (
             <div
               key={std.id}
@@ -494,32 +545,38 @@ export function StandardsTriageView({
                     )}
                   </span>
 
-                  {variance.status !== 'unset' && (
+                  {hasScheduleOrPlan && (
                     <button
                       type="button"
                       onClick={() => setPacingPlanStd(std)}
-                      title="View pacing summary or add a reflection note"
+                      title="Edit initial plan or add a reflection note"
                       className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-[11px] font-medium text-slate-700 transition-colors tabular-nums cursor-pointer"
                     >
                       <Clock className="w-3 h-3 text-slate-500" />
+                      {typeof std.plannedDays === 'number' && (
+                        <>
+                          <span>
+                            Plan: <strong className="text-slate-900">{std.plannedDays}d</strong>
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                        </>
+                      )}
                       <span>
-                        Plan: <strong className="text-slate-900">{variance.planned}d</strong>
+                        Scheduled: <strong className="text-slate-900">{actualDays}d</strong>
                       </span>
-                      <span aria-hidden="true" className="text-slate-300">·</span>
-                      <span>
-                        Actual: <strong className="text-slate-900">{actualDays}d</strong>
-                      </span>
-                      <span
-                        className={`ml-0.5 px-1.5 py-0.2 rounded font-semibold ${
-                          variance.status === 'increased'
-                            ? 'bg-amber-100 text-amber-900'
-                            : variance.status === 'decreased'
-                            ? 'bg-sky-100 text-sky-900'
-                            : 'bg-emerald-100 text-emerald-800'
-                        }`}
-                      >
-                        {variance.shortLabel}
-                      </span>
+                      {verification.state !== 'unscheduled' && (
+                        <span
+                          className={`ml-0.5 px-1.5 py-0.5 rounded font-semibold ${
+                            verification.state === 'verified'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : verification.state === 'changed'
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-indigo-100 text-indigo-800'
+                          }`}
+                        >
+                          {verification.label}
+                        </span>
+                      )}
                     </button>
                   )}
                 </div>
@@ -637,7 +694,7 @@ export function StandardsTriageView({
         <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             className="fixed inset-0 bg-slate-900/40"
-            onClick={() => setEditorOpen(false)}
+            onClick={() => !formSaving && setEditorOpen(false)}
             aria-hidden="true"
           />
           <form
@@ -650,6 +707,7 @@ export function StandardsTriageView({
               </h2>
               <button
                 type="button"
+                disabled={formSaving}
                 onClick={() => setEditorOpen(false)}
                 className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
               >

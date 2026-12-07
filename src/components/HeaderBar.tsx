@@ -1,5 +1,5 @@
 import type { User } from 'firebase/auth';
-import { ChevronDown, LayoutGrid, LogOut, Settings } from 'lucide-react';
+import { ChevronDown, LayoutGrid, LogOut, Settings, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   CALENDAR_CATEGORIES,
@@ -171,7 +171,8 @@ export function HeaderBar({
                                     cal.id,
                                     activeTab === 'home' ||
                                       activeTab === 'settings' ||
-                                      activeTab === 'compare'
+                                      activeTab === 'compare' ||
+                                      activeTab === 'teacher'
                                       ? 'calendar'
                                       : activeTab
                                   );
@@ -223,6 +224,19 @@ export function HeaderBar({
             }`}
           >
             Departments
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectTab('teacher')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'teacher'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Teacher View</span>
           </button>
 
           {courseTabs.map((tab) => {
@@ -309,6 +323,18 @@ export function HeaderBar({
           }`}
         >
           Departments
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectTab('teacher')}
+          className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'teacher'
+              ? 'bg-white text-slate-900 border border-slate-200'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5" />
+          <span>Teacher View</span>
         </button>
         {courseTabs.map((tab) => {
           const active = activeTab === tab.id;

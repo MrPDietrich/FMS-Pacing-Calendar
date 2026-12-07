@@ -127,6 +127,10 @@
           "maxLength": 60,
           "description": "Optional configurable display name for Teacher 2 in shared combo courses (defaults to Mr. Sancen)."
         },
+        "useTeacherSubCalendars": {
+          "type": "boolean",
+          "description": "Optional toggle enabling individual per-teacher sub-calendars and course roll-up view for this course."
+        },
         "order": {
           "type": "integer",
           "description": "Display sort order within the calendar switcher."
@@ -223,11 +227,32 @@
           "type": "integer",
           "description": "Optional anticipated instructional days (0-365) planned for this standard."
         },
+        "verifiedDays": {
+          "type": "integer",
+          "description": "Teacher-verified actual instructional days (0-365) confirmed on Year Overview."
+        },
+        "verifiedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name or email of the staff member who verified actual days."
+        },
+        "verifiedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the staff member who verified actual days."
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when actual days were verified."
+        },
         "pacingNote": {
           "type": "string",
           "minLength": 0,
           "maxLength": 500,
-          "description": "Optional staff reflection note explaining why actual days increased or decreased."
+          "description": "Optional staff reflection note for this standard."
         },
         "schoolYear": {
           "type": "string",
@@ -295,13 +320,17 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 2000,
-          "description": "Optional brief details, PLC notes, or resource links."
+          "description": "Optional brief details or PLC notes."
         },
         "dayTag": {
           "type": "string",
           "minLength": 0,
           "maxLength": 32,
-          "description": "Optional day type or assessment indicator (Flex Day, Activity, Reteach, Review, CFA, PM1, BM1, CA, etc.)."
+          "description": "Optional day type or assessment indicator (Flex Day, Activity, Reteach, Review, CFA, PM1, BM1, CA, Lab, etc.)."
+        },
+        "links": {
+          "type": "array",
+          "description": "Optional array of up to 8 labeled HTTP/HTTPS lesson resource links (slides, lab sheet, video)."
         },
         "standardIds": {
           "type": "array",
@@ -309,11 +338,24 @@
         },
         "johnsonStandardIds": {
           "type": "array",
-          "description": "Optional array of standard document IDs tagged specifically for Teacher 1 (default Mr. Johnson) in the PE combo course (max 30)."
+          "description": "Legacy PE Teacher 1 standard IDs retained for backward compatibility (max 30)."
         },
         "sancenStandardIds": {
           "type": "array",
-          "description": "Optional array of standard document IDs tagged specifically for Teacher 2 (default Mr. Sancen) in the PE combo course (max 30)."
+          "description": "Legacy PE Teacher 2 standard IDs retained for backward compatibility (max 30)."
+        },
+        "labRoom": {
+          "type": "string",
+          "enum": ["6th-lab", "7-8-lab"],
+          "description": "Optional Science lab inventory identifier used on a Lab day."
+        },
+        "labEquipmentIds": {
+          "type": "array",
+          "description": "Optional array of shared LabEquipment document IDs reserved for this Lab day (max 30)."
+        },
+        "dateLocked": {
+          "type": "boolean",
+          "description": "When true on a BM, PM, or CA assessment entry, prevents Arrange Mode from moving or overwriting this date."
         },
         "schoolYear": {
           "type": "string",
@@ -407,6 +449,31 @@
       },
       "required": ["email", "grantedBy", "createdAt"]
     },
+    "ScienceTeacherEmail": {
+      "title": "ScienceTeacherEmail",
+      "description": "Designated Science teacher email record granted write access to shared Lab Equipment.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Lowercase district email address granted Science lab equipment edit access."
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Email or name of the admin who granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when Science teacher access was granted."
+        }
+      },
+      "required": ["email", "grantedBy", "createdAt"]
+    },
     "StaffProfile": {
       "title": "StaffProfile",
       "description": "Self-registered staff profile used by administrators to assign roles without looking up UIDs.",
@@ -438,6 +505,456 @@
         }
       },
       "required": ["uid", "email", "displayName", "lastSeenAt"]
+    },
+    "LabEquipment": {
+      "title": "LabEquipment",
+      "description": "Shared science lab equipment inventory item belonging to either the 6th Grade Lab or 7th/8th Grade Lab.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the lab equipment item."
+        },
+        "labRoom": {
+          "type": "string",
+          "enum": ["6th-lab", "7-8-lab"],
+          "description": "Lab room inventory owning this equipment item (6th-lab or 7-8-lab)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Name of the shared lab equipment item (e.g., Compound Microscopes)."
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "Optional available quantity (1-999)."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240,
+          "description": "Optional storage location or usage notes."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the staff member who added this equipment item."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name or email of the staff member who last updated this item."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the staff member who last updated this item."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "id",
+        "labRoom",
+        "name",
+        "notes",
+        "createdByUid",
+        "updatedBy",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "LessonDockItem": {
+      "title": "LessonDockItem",
+      "description": "A temporarily parked single-day lesson or multi-day instructional block in the Arrange Mode Lesson Dock.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the docked lesson item."
+        },
+        "calendarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent calendar document."
+        },
+        "schoolYear": {
+          "type": "string",
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
+          "description": "Academic school year."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Display title shown in the Lesson Dock."
+        },
+        "teacherScope": {
+          "type": "string",
+          "enum": ["all", "johnson", "sancen"],
+          "description": "Whether this docked item represents the full entry or a teacher slice."
+        },
+        "teacherId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional CourseTeacher document ID when docked from an individual teacher sub-calendar."
+        },
+        "sourceStartDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+          "description": "Optional original start date (YYYY-MM-DD) before parking."
+        },
+        "days": {
+          "type": "array",
+          "description": "Ordered list of 1 to 60 instructional day payloads preserved in this Lesson Dock item."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the staff member who docked this item."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name or email of the staff member who last updated this item."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the staff member who last updated this item."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "id",
+        "calendarId",
+        "schoolYear",
+        "title",
+        "teacherScope",
+        "days",
+        "createdByUid",
+        "updatedBy",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "CourseTeacher": {
+      "title": "CourseTeacher",
+      "description": "An individual teacher sub-calendar assignment for a course in a given school year, linked across grades via teacherKey.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the course teacher assignment."
+        },
+        "calendarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent course calendar."
+        },
+        "teacherKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_\\-]+$",
+          "description": "Normalized slug linking the same teacher across multiple courses in a school year."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name such as Mr. Smith or Ms. Jones."
+        },
+        "shortLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Compact badge label such as Smith or Jones."
+        },
+        "colorKey": {
+          "type": "string",
+          "enum": ["sky", "emerald", "violet", "amber", "rose", "teal", "indigo", "orange"],
+          "description": "Color badge identifier used on the course roll-up calendar."
+        },
+        "order": {
+          "type": "integer",
+          "description": "Sort order among teachers assigned to this course (0-100)."
+        },
+        "schoolYear": {
+          "type": "string",
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
+          "description": "Academic school year."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the staff member who added this teacher."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name or email of the user who last updated this assignment."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the user who last updated this assignment."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "id",
+        "calendarId",
+        "teacherKey",
+        "displayName",
+        "shortLabel",
+        "colorKey",
+        "order",
+        "schoolYear",
+        "createdByUid",
+        "updatedBy",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "TeacherEntry": {
+      "title": "TeacherEntry",
+      "description": "A daily pacing entry belonging to an individual teacher sub-calendar for a specific course and date.",
+      "type": "object",
+      "properties": {
+        "calendarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent course calendar."
+        },
+        "teacherId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent CourseTeacher document."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+          "description": "ISO date string in YYYY-MM-DD format."
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Short lesson or pacing topic title."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000,
+          "description": "Optional details or notes."
+        },
+        "dayTag": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Optional day type or assessment indicator."
+        },
+        "links": {
+          "type": "array",
+          "description": "Optional array of up to 8 labeled HTTP/HTTPS lesson resource links."
+        },
+        "standardIds": {
+          "type": "array",
+          "description": "Array of tagged standard document IDs (max 30)."
+        },
+        "labRoom": {
+          "type": "string",
+          "enum": ["6th-lab", "7-8-lab"],
+          "description": "Optional Science lab inventory identifier used on a Lab day."
+        },
+        "labEquipmentIds": {
+          "type": "array",
+          "description": "Optional array of shared LabEquipment document IDs reserved for this Lab day (max 30)."
+        },
+        "dateLocked": {
+          "type": "boolean",
+          "description": "When true on a BM, PM, or CA assessment entry, prevents Arrange Mode from moving or overwriting this date."
+        },
+        "schoolYear": {
+          "type": "string",
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
+          "description": "Academic school year."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name or email of the user who last edited this entry."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the user who last updated this entry."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "calendarId",
+        "teacherId",
+        "date",
+        "topic",
+        "notes",
+        "standardIds",
+        "schoolYear",
+        "updatedBy",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "CourseUnit": {
+      "title": "CourseUnit",
+      "description": "Color-coded instructional unit container spanning a date range on a course or teacher calendar.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the unit container."
+        },
+        "calendarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent course calendar."
+        },
+        "teacherId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional CourseTeacher ID when scoped to an individual teacher sub-calendar."
+        },
+        "schoolYear": {
+          "type": "string",
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
+          "description": "Academic school year."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Unit container title such as Unit 1: Proportional Relationships."
+        },
+        "colorKey": {
+          "type": "string",
+          "enum": ["sky", "emerald", "violet", "amber", "rose", "teal", "indigo", "orange"],
+          "description": "Color band identifier rendered across covered calendar days."
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+          "description": "Inclusive unit start date (YYYY-MM-DD)."
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+          "description": "Inclusive unit end date (YYYY-MM-DD)."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Optional unit summary or essential question."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the staff member who created this unit."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name or email of the user who last updated this unit."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the user who last updated this unit."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "id",
+        "calendarId",
+        "schoolYear",
+        "title",
+        "colorKey",
+        "startDate",
+        "endDate",
+        "createdByUid",
+        "updatedBy",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -455,7 +972,27 @@
     },
     "/entries/{entryId}": {
       "schema": { "$ref": "#/entities/Entry" },
-      "description": "Daily pacing entries keyed deterministically as {calendarId}__{YYYY-MM-DD}."
+      "description": "Daily pacing entries (and subject-wide shared events) keyed deterministically as {calendarId}__{YYYY-MM-DD}."
+    },
+    "/courseTeachers/{teacherDocId}": {
+      "schema": { "$ref": "#/entities/CourseTeacher" },
+      "description": "Teacher sub-calendar assignments per course."
+    },
+    "/teacherEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/TeacherEntry" },
+      "description": "Individual teacher sub-calendar pacing entries keyed deterministically as {calendarId}__{teacherId}__{YYYY-MM-DD}."
+    },
+    "/courseUnits/{unitId}": {
+      "schema": { "$ref": "#/entities/CourseUnit" },
+      "description": "Color-coded instructional unit date-range containers for courses and teacher sub-calendars."
+    },
+    "/labEquipment/{itemId}": {
+      "schema": { "$ref": "#/entities/LabEquipment" },
+      "description": "Shared science lab equipment inventory items partitioned by 6th-lab and 7-8-lab."
+    },
+    "/lessonDockItems/{itemId}": {
+      "schema": { "$ref": "#/entities/LessonDockItem" },
+      "description": "Parked lesson cards and multi-day blocks held in Arrange Mode Lesson Dock."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
@@ -464,6 +1001,10 @@
     "/adminEmails/{email}": {
       "schema": { "$ref": "#/entities/AdminEmail" },
       "description": "Admin role grants keyed by lowercase email so admins can be added without UIDs."
+    },
+    "/scienceTeacherEmails/{email}": {
+      "schema": { "$ref": "#/entities/ScienceTeacherEmail" },
+      "description": "Designated Science teacher email grants permitted to edit shared Lab Equipment."
     },
     "/staffProfiles/{uid}": {
       "schema": { "$ref": "#/entities/StaffProfile" },
