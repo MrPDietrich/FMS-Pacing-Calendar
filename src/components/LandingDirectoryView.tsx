@@ -8,7 +8,6 @@ import {
   Flame,
   Layers,
   Search,
-  Settings,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -63,7 +62,6 @@ interface LandingDirectoryViewProps {
     dateStr: string,
     targetTeacherId?: string | 'shared'
   ) => void;
-  onOpenSettings: () => void;
   onOpenCompare: () => void;
   onOpenHeatMap?: () => void;
 }
@@ -240,7 +238,6 @@ export function LandingDirectoryView({
   labEquipment = [],
   onSelectCourse,
   onJumpToCourseDate,
-  onOpenSettings,
   onOpenCompare,
   onOpenHeatMap,
 }: LandingDirectoryViewProps) {
@@ -805,15 +802,6 @@ export function LandingDirectoryView({
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
               Compare Years
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Settings className="w-3.5 h-3.5" />
-              Manage & Settings
             </button>
           </div>
         </div>

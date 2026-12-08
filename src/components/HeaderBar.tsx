@@ -1,5 +1,5 @@
 import type { User } from 'firebase/auth';
-import { ChevronDown, LayoutGrid, LogOut, Settings, Users } from 'lucide-react';
+import { ChevronDown, LayoutGrid, LogOut, Search, Settings, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   CALENDAR_CATEGORIES,
@@ -25,6 +25,7 @@ interface HeaderBarProps {
   onSelectCalendar: (id: string | null, targetTab?: ViewTab) => void;
   activeTab: ViewTab;
   onSelectTab: (tab: ViewTab) => void;
+  onOpenGlobalSearch: () => void;
   onSignOut: () => void;
 }
 
@@ -38,6 +39,7 @@ export function HeaderBar({
   onSelectCalendar,
   activeTab,
   onSelectTab,
+  onOpenGlobalSearch,
   onSignOut,
 }: HeaderBarProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -221,8 +223,19 @@ export function HeaderBar({
           </div>
         </div>
 
-        {/* Right: Settings + Staff Profile / Sign Out */}
+        {/* Right: Global Search + Settings + Staff Profile / Sign Out */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenGlobalSearch}
+            title="Search courses, standards, lessons & dates (⌘K / Ctrl+K)"
+            aria-label="Global Search"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Search className="w-3.5 h-3.5 text-slate-500" />
+            <span className="hidden sm:inline">Search</span>
+          </button>
+
           <button
             type="button"
             onClick={() => onSelectTab('settings')}

@@ -22,6 +22,7 @@ import { CourseTeachersModal } from './components/CourseTeachersModal';
 import { CoverageSummaryView } from './components/CoverageSummaryView';
 import { DayEditorDrawer } from './components/DayEditorDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { HeaderBar } from './components/HeaderBar';
 import { LandingDirectoryView } from './components/LandingDirectoryView';
 import { SettingsView } from './components/SettingsView';
@@ -167,6 +168,7 @@ function PacingWorkspace() {
     dateStr: string;
     initialTeacherId?: string | 'shared';
   } | null>(null);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [syncState, setSyncState] = useState<SyncState>('idle');
 
   const syncTimerRef = useRef<number | null>(null);
@@ -217,6 +219,21 @@ function PacingWorkspace() {
     },
     [markSaved]
   );
+
+  useEffect(() => {
+    if (!user) {
+      setGlobalSearchOpen(false);
+      return;
+    }
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setGlobalSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [user]);
 
   // Auth listener
   useEffect(() => {
@@ -988,6 +1005,7 @@ function PacingWorkspace() {
           }
           setActiveTab(tab);
         }}
+        onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
         onSignOut={handleSignOut}
       />
 
@@ -1031,7 +1049,6 @@ function PacingWorkspace() {
                 initialTeacherId: targetTeacherId,
               });
             }}
-            onOpenSettings={() => setActiveTab('settings')}
             onOpenCompare={() => {
               setComparisonInitialMode('compare');
               setActiveTab('compare');
@@ -1824,6 +1841,41 @@ function PacingWorkspace() {
             { inlineErrorHandling: true }
           )
         }
+      />
+
+      <GlobalSearchModal
+        open={globalSearchOpen}
+        onClose={() => setGlobalSearchOpen(false)}
+        yearConfig={activeYearConfig}
+        calendars={calendars}
+        standards={standards}
+        entries={entries}
+        courseTeachers={courseTeachers}
+        teacherEntries={teacherEntries}
+        onSelectCourseTab={(calId, tab) => {
+          setEditorTarget(null);
+          handleSelectCourse(calId, tab);
+        }}
+        onJumpToDay={(calId, dateStr, targetTeacherId) => {
+          handleSelectCourse(calId, 'calendar');
+          setMonthKey(dateStr.slice(0, 7));
+          if (targetTeacherId && targetTeacherId !== 'shared') {
+            setViewTeacherIdByCal((prev) => ({
+              ...prev,
+              [calId]: targetTeacherId,
+            }));
+          } else if (targetTeacherId === 'shared') {
+            setViewTeacherIdByCal((prev) => ({
+              ...prev,
+              [calId]: '__shared__',
+            }));
+          }
+          setEditorTarget({
+            calendarId: calId,
+            dateStr,
+            initialTeacherId: targetTeacherId,
+          });
+        }}
       />
     </div>
   );

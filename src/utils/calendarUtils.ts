@@ -549,6 +549,78 @@ export function buildMonthGrid(
   return weeks;
 }
 
+export function getMondayOfWeek(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!y || !m || !d) return dateStr;
+  const date = new Date(y, m - 1, d);
+  const startOffset = (date.getDay() + 6) % 7; // Mon=0 .. Sun=6
+  date.setDate(date.getDate() - startOffset);
+  const ry = date.getFullYear();
+  const rm = String(date.getMonth() + 1).padStart(2, '0');
+  const rd = String(date.getDate()).padStart(2, '0');
+  return `${ry}-${rm}-${rd}`;
+}
+
+export function shiftWeekDate(dateStr: string, deltaWeeks: number): string {
+  const monday = getMondayOfWeek(dateStr);
+  const [y, m, d] = monday.split('-').map(Number);
+  if (!y || !m || !d) return dateStr;
+  const date = new Date(y, m - 1, d + deltaWeeks * 7);
+  const ry = date.getFullYear();
+  const rm = String(date.getMonth() + 1).padStart(2, '0');
+  const rd = String(date.getDate()).padStart(2, '0');
+  return `${ry}-${rm}-${rd}`;
+}
+
+export function buildWeekCells(
+  anchorDateStr: string,
+  showWeekends: boolean,
+  activeMonthKey?: string
+): CalendarCell[] {
+  const monday = getMondayOfWeek(anchorDateStr);
+  const [y, m, d] = monday.split('-').map(Number);
+  if (!y || !m || !d) return [];
+  const start = new Date(y, m - 1, d);
+  const cells: CalendarCell[] = [];
+
+  for (let i = 0; i < 7; i++) {
+    const cellDate = new Date(start);
+    cellDate.setDate(start.getDate() + i);
+    const dayOfWeek = cellDate.getDay();
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+    if (!showWeekends && isWeekend) continue;
+    const cy = cellDate.getFullYear();
+    const cm = String(cellDate.getMonth() + 1).padStart(2, '0');
+    const cd = String(cellDate.getDate()).padStart(2, '0');
+    const dateStr = `${cy}-${cm}-${cd}`;
+    cells.push({
+      dateStr,
+      dayNumber: cellDate.getDate(),
+      isCurrentMonth: activeMonthKey ? dateStr.slice(0, 7) === activeMonthKey : true,
+      isWeekend,
+      dayOfWeek,
+    });
+  }
+  return cells;
+}
+
+export function getDefaultWeekStartForMonth(
+  monthKey: string,
+  todayIso: string
+): string {
+  if (todayIso.slice(0, 7) === monthKey) {
+    return getMondayOfWeek(todayIso);
+  }
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return `${monthKey}-01`;
+  const grid = buildMonthGrid(y, m - 1, true);
+  const firstSchoolWeek =
+    grid.find((week) =>
+      week.some((c) => c.isCurrentMonth && !c.isWeekend)
+    ) || grid[0];
+  return firstSchoolWeek?.[0]?.dateStr || `${monthKey}-01`;
+}
+
 export function formatLongDate(dateStr: string): string {
   const [y, m, d] = dateStr.split('-').map(Number);
   const date = new Date(y, m - 1, d);
@@ -1504,13 +1576,178 @@ function parseCsvLines(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell.length > 0));
 }
 
-export function parseStandardsImport(rawText: string): {
+export interface StandardsImportOptions {
+  defaultType?: ParsedStandardImportRow['type'];
+  defaultGradeLevel?: string;
+  defaultDomain?: string;
+  defaultNgssModel?: NgssModel;
+}
+
+function stripStandardCodePrefix(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:CA\.)?CCSS\.(?:ELA-Literacy|Math\.Content|Math\.Practice)\./i, '')
+    .replace(/\*+$/, '')
+    .trim();
+}
+
+function looksLikeStandardCode(rawToken: string): boolean {
+  const cleaned = stripStandardCodePrefix(rawToken).replace(/[*.,;:]+$/, '');
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 40) return false;
+  if (/\s/.test(cleaned)) return false;
+  if (!/\d/.test(cleaned) || !/[A-Za-z]/.test(cleaned)) return false;
+  // Standard patterns like L.7.1.a, 7.EE.B.4, MS-ESS3-3, CA.HSS.7.1, WL.CM1.N, VA:Cr1.1.7a
+  return /^[A-Za-z0-9]+(?:[.:-][A-Za-z0-9()]+)+$/.test(cleaned);
+}
+
+export function inferGradeFromStandardCode(code: string): string | null {
+  const clean = stripStandardCodePrefix(code);
+  const elaMatch = clean.match(/^(?:RL|RI|RF|W|SL|L|RH|RST|WHST)\.([K0-9-]+)(?:\.|$)/i);
+  if (elaMatch) return elaMatch[1].toUpperCase();
+
+  const mathMatch = clean.match(/^([K]|[1-8])\.(?:RP|NS|EE|F|G|SP|NBT|NF|OA|MD)(?:\.|$)/i);
+  if (mathMatch) return mathMatch[1].toUpperCase();
+
+  const hssMatch = clean.match(/^(?:CA\.)?HSS\.([678])\./i);
+  if (hssMatch) return hssMatch[1];
+
+  const peMatch = clean.match(/^PE\.([678])\./i);
+  if (peMatch) return peMatch[1];
+
+  const vapaMatch = clean.match(/^[A-Z]{2}:[A-Za-z0-9.]+\.([678])[a-z]?$/i);
+  if (vapaMatch) return vapaMatch[1];
+
+  if (/^MS-(?:PS|LS|ESS|ETS)/i.test(clean)) return '6-8';
+  return null;
+}
+
+export function inferDomainFromStandardCode(code: string): string | null {
+  const clean = stripStandardCodePrefix(code).toUpperCase();
+  if (/^RL\./.test(clean)) return 'Reading Literature';
+  if (/^RI\./.test(clean)) return 'Reading Informational Text';
+  if (/^RF\./.test(clean)) return 'Foundational Reading';
+  if (/^(?:W|WHST)\./.test(clean)) return 'Writing';
+  if (/^SL\./.test(clean)) return 'Speaking & Listening';
+  if (/^L\./.test(clean)) return 'Language';
+  if (/^RH\./.test(clean)) return 'Reading History/Social Studies';
+  if (/^RST\./.test(clean)) return 'Reading Science & Technical';
+
+  if (/^(?:[K1-8]\.)?RP\./.test(clean) || /^[K1-8]\.RP$/.test(clean)) {
+    return 'Ratios & Proportional Relationships';
+  }
+  if (/^(?:[K1-8]\.)?NS\./.test(clean)) return 'The Number System';
+  if (/^(?:[K1-8]\.)?EE\./.test(clean)) return 'Expressions & Equations';
+  if (/^(?:[K1-8]\.)?F\./.test(clean)) return 'Functions';
+  if (/^(?:[K1-8]\.)?G\./.test(clean)) return 'Geometry';
+  if (/^(?:[K1-8]\.)?SP\./.test(clean)) return 'Statistics & Probability';
+  if (/^(?:[K1-8]\.)?NBT\./.test(clean)) return 'Number & Operations in Base Ten';
+  if (/^(?:[K1-8]\.)?NF\./.test(clean)) return 'Number & Operations—Fractions';
+  if (/^(?:[K1-8]\.)?OA\./.test(clean)) return 'Operations & Algebraic Thinking';
+  if (/^(?:[K1-8]\.)?MD\./.test(clean)) return 'Measurement & Data';
+
+  if (/^MS-PS/.test(clean)) return 'Physical Science';
+  if (/^MS-LS/.test(clean)) return 'Life Science';
+  if (/^MS-ESS/.test(clean)) return 'Earth & Space Science';
+  if (/^MS-ETS/.test(clean)) return 'Engineering Design';
+
+  return null;
+}
+
+function parsePlainTextStandards(
+  rawText: string,
+  options?: StandardsImportOptions
+): ParsedStandardImportRow[] {
+  const fallbackType = options?.defaultType || 'unassigned';
+  const fallbackGrade = options?.defaultGradeLevel?.trim() || '6-8';
+  const fallbackDomain = options?.defaultDomain?.trim() || 'General';
+  const fallbackNgss = options?.defaultNgssModel || 'none';
+
+  const lines = rawText.split(/\r?\n/);
+  const entries: Array<{ code: string; descParts: string[] }> = [];
+  let current: { code: string; descParts: string[] } | null = null;
+
+  const flushCurrent = () => {
+    if (!current) return;
+    const desc = current.descParts.join(' ').replace(/\s+/g, ' ').trim();
+    if (current.code && desc) {
+      entries.push({ code: current.code, descParts: [desc] });
+    }
+    current = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushCurrent();
+      continue;
+    }
+
+    // 1. Standalone standard code line (e.g. "CCSS.ELA-Literacy.W.7.1.a" or "L.7.4.a")
+    if (looksLikeStandardCode(line)) {
+      flushCurrent();
+      current = {
+        code: normalizeStandardCode(stripStandardCodePrefix(line)).slice(0, 40),
+        descParts: [],
+      };
+      continue;
+    }
+
+    // 2. Single-line "CODE: Description", "CODE - Description", "CODE — Description", or "CODE\tDescription"
+    const inlineMatch = line.match(
+      /^(\S+)\s*(?:\t|[—–]|:\s+|\s+-\s+|\s{2,})(.+)$/
+    );
+    if (inlineMatch && looksLikeStandardCode(inlineMatch[1])) {
+      flushCurrent();
+      const code = normalizeStandardCode(stripStandardCodePrefix(inlineMatch[1])).slice(0, 40);
+      const rest = inlineMatch[2].trim();
+      current = {
+        code,
+        descParts: rest ? [rest] : [],
+      };
+      continue;
+    }
+
+    // 3. Description line belonging to the current code
+    if (current) {
+      current.descParts.push(line);
+    }
+  }
+  flushCurrent();
+
+  return entries.map((item) => {
+    const inferredGrade = inferGradeFromStandardCode(item.code) || fallbackGrade;
+    const inferredDomain = inferDomainFromStandardCode(item.code) || fallbackDomain;
+    const inferredNgss: NgssModel = /^MS-(?:PS|LS|ESS|ETS)/i.test(item.code)
+      ? fallbackNgss !== 'none'
+        ? fallbackNgss
+        : 'integrated'
+      : fallbackNgss;
+
+    return {
+      code: item.code,
+      description: item.descParts[0].slice(0, 1500),
+      gradeLevel: inferredGrade.slice(0, 16),
+      domain: inferredDomain.slice(0, 120),
+      type: fallbackType,
+      ngssModel: inferredNgss,
+    };
+  });
+}
+
+export function parseStandardsImport(
+  rawText: string,
+  options?: StandardsImportOptions
+): {
   rows: ParsedStandardImportRow[];
   error: string | null;
+  detectedFormat?: 'json' | 'csv' | 'text';
 } {
   const trimmed = rawText.trim();
   if (!trimmed) {
-    return { rows: [], error: 'Paste JSON or CSV data, or upload a file.' };
+    return {
+      rows: [],
+      error: 'Paste JSON, CSV, or plain-text standards (e.g., CCSS/NGSS code + description), or upload a file.',
+    };
   }
 
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
@@ -1520,7 +1757,9 @@ export function parseStandardsImport(rawText: string): {
       const rows: ParsedStandardImportRow[] = [];
       for (const item of list) {
         if (!item || typeof item !== 'object') continue;
-        const code = normalizeStandardCode(String(item.code || ''));
+        const code = normalizeStandardCode(
+          stripStandardCodePrefix(String(item.code || ''))
+        );
         const description = String(item.description || '').trim();
         if (!code || !description) continue;
         const plannedDays = normalizePlannedDays(item.plannedDays);
@@ -1531,10 +1770,28 @@ export function parseStandardsImport(rawText: string): {
         rows.push({
           code: code.slice(0, 40),
           description: description.slice(0, 1500),
-          gradeLevel: String(item.gradeLevel || '6-8').trim().slice(0, 16) || '6-8',
-          domain: String(item.domain || 'General').trim().slice(0, 120) || 'General',
-          type: normalizeType(item.type),
-          ngssModel: normalizeNgss(item.ngssModel),
+          gradeLevel:
+            String(
+              item.gradeLevel ||
+                inferGradeFromStandardCode(code) ||
+                options?.defaultGradeLevel ||
+                '6-8'
+            )
+              .trim()
+              .slice(0, 16) || '6-8',
+          domain:
+            String(
+              item.domain ||
+                inferDomainFromStandardCode(code) ||
+                options?.defaultDomain ||
+                'General'
+            )
+              .trim()
+              .slice(0, 120) || 'General',
+          type: item.type ? normalizeType(item.type) : options?.defaultType || 'unassigned',
+          ngssModel: item.ngssModel
+            ? normalizeNgss(item.ngssModel)
+            : options?.defaultNgssModel || 'none',
           ...(plannedDays !== undefined ? { plannedDays } : {}),
           ...(pacingNote ? { pacingNote } : {}),
         });
@@ -1545,77 +1802,102 @@ export function parseStandardsImport(rawText: string): {
           error: 'No valid standard objects found. Each object needs at least "code" and "description".',
         };
       }
-      return { rows, error: null };
+      return { rows, error: null, detectedFormat: 'json' };
     } catch {
       return { rows: [], error: 'Invalid JSON syntax. Please check brackets and quotes.' };
     }
   }
 
+  // Detect CSV vs Plain-Text Standard List
   const csvRows = parseCsvLines(trimmed);
-  if (csvRows.length === 0) {
-    return { rows: [], error: 'No rows found in CSV input.' };
-  }
+  const firstRowLower = (csvRows[0] || []).map((h) => h.toLowerCase());
+  const hasCsvHeader =
+    firstRowLower.includes('code') &&
+    (firstRowLower.includes('description') || firstRowLower.includes('desc'));
+  const looksLikeHeaderlessCsv =
+    !hasCsvHeader &&
+    csvRows.length > 0 &&
+    csvRows[0].length >= 3 &&
+    looksLikeStandardCode(csvRows[0][0] || '');
 
-  const headerRow = csvRows[0].map((h) => h.toLowerCase());
-  const hasHeader =
-    headerRow.includes('code') && (headerRow.includes('description') || headerRow.includes('desc'));
-
-  const dataRows = hasHeader ? csvRows.slice(1) : csvRows;
-  const colIdx = {
-    code: hasHeader ? headerRow.indexOf('code') : 0,
-    description: hasHeader
-      ? headerRow.indexOf('description') !== -1
-        ? headerRow.indexOf('description')
-        : headerRow.indexOf('desc')
-      : 1,
-    gradeLevel: hasHeader ? headerRow.indexOf('gradelevel') : 2,
-    domain: hasHeader ? headerRow.indexOf('domain') : 3,
-    type: hasHeader ? headerRow.indexOf('type') : 4,
-    ngssModel: hasHeader ? headerRow.indexOf('ngssmodel') : 5,
-    plannedDays: hasHeader
-      ? headerRow.indexOf('planneddays') !== -1
-        ? headerRow.indexOf('planneddays')
-        : headerRow.indexOf('planned_days')
-      : 6,
-    pacingNote: hasHeader
-      ? headerRow.indexOf('pacingnote') !== -1
-        ? headerRow.indexOf('pacingnote')
-        : headerRow.indexOf('pacing_note')
-      : 7,
-  };
-
-  const rows: ParsedStandardImportRow[] = [];
-  for (const r of dataRows) {
-    const code = normalizeStandardCode(r[colIdx.code] || '');
-    const description = (r[colIdx.description] || '').trim();
-    if (!code || !description) continue;
-    const plannedDays =
-      colIdx.plannedDays >= 0 ? normalizePlannedDays(r[colIdx.plannedDays]) : undefined;
-    const pacingNoteRaw =
-      colIdx.pacingNote >= 0 ? (r[colIdx.pacingNote] || '').trim().slice(0, 500) : '';
-    rows.push({
-      code: code.slice(0, 40),
-      description: description.slice(0, 1500),
-      gradeLevel:
-        (colIdx.gradeLevel >= 0 ? r[colIdx.gradeLevel] : '')?.trim().slice(0, 16) || '6-8',
-      domain:
-        (colIdx.domain >= 0 ? r[colIdx.domain] : '')?.trim().slice(0, 120) || 'General',
-      type: normalizeType(colIdx.type >= 0 ? r[colIdx.type] : undefined),
-      ngssModel: normalizeNgss(colIdx.ngssModel >= 0 ? r[colIdx.ngssModel] : undefined),
-      ...(plannedDays !== undefined ? { plannedDays } : {}),
-      ...(pacingNoteRaw ? { pacingNote: pacingNoteRaw } : {}),
-    });
-  }
-
-  if (rows.length === 0) {
-    return {
-      rows: [],
-      error:
-        'No valid CSV rows found. Expected columns: code,description,gradeLevel,domain,type,ngssModel',
+  if (hasCsvHeader || looksLikeHeaderlessCsv) {
+    const dataRows = hasCsvHeader ? csvRows.slice(1) : csvRows;
+    const colIdx = {
+      code: hasCsvHeader ? firstRowLower.indexOf('code') : 0,
+      description: hasCsvHeader
+        ? firstRowLower.indexOf('description') !== -1
+          ? firstRowLower.indexOf('description')
+          : firstRowLower.indexOf('desc')
+        : 1,
+      gradeLevel: hasCsvHeader ? firstRowLower.indexOf('gradelevel') : 2,
+      domain: hasCsvHeader ? firstRowLower.indexOf('domain') : 3,
+      type: hasCsvHeader ? firstRowLower.indexOf('type') : 4,
+      ngssModel: hasCsvHeader ? firstRowLower.indexOf('ngssmodel') : 5,
+      plannedDays: hasCsvHeader
+        ? firstRowLower.indexOf('planneddays') !== -1
+          ? firstRowLower.indexOf('planneddays')
+          : firstRowLower.indexOf('planned_days')
+        : 6,
+      pacingNote: hasCsvHeader
+        ? firstRowLower.indexOf('pacingnote') !== -1
+          ? firstRowLower.indexOf('pacingnote')
+          : firstRowLower.indexOf('pacing_note')
+        : 7,
     };
+
+    const rows: ParsedStandardImportRow[] = [];
+    for (const r of dataRows) {
+      const code = normalizeStandardCode(
+        stripStandardCodePrefix(r[colIdx.code] || '')
+      );
+      const description = (r[colIdx.description] || '').trim();
+      if (!code || !description) continue;
+      const plannedDays =
+        colIdx.plannedDays >= 0 ? normalizePlannedDays(r[colIdx.plannedDays]) : undefined;
+      const pacingNoteRaw =
+        colIdx.pacingNote >= 0 ? (r[colIdx.pacingNote] || '').trim().slice(0, 500) : '';
+      rows.push({
+        code: code.slice(0, 40),
+        description: description.slice(0, 1500),
+        gradeLevel:
+          (colIdx.gradeLevel >= 0 ? r[colIdx.gradeLevel] : '')?.trim().slice(0, 16) ||
+          inferGradeFromStandardCode(code) ||
+          options?.defaultGradeLevel ||
+          '6-8',
+        domain:
+          (colIdx.domain >= 0 ? r[colIdx.domain] : '')?.trim().slice(0, 120) ||
+          inferDomainFromStandardCode(code) ||
+          options?.defaultDomain ||
+          'General',
+        type:
+          colIdx.type >= 0 && r[colIdx.type]?.trim()
+            ? normalizeType(r[colIdx.type])
+            : options?.defaultType || 'unassigned',
+        ngssModel:
+          colIdx.ngssModel >= 0 && r[colIdx.ngssModel]?.trim()
+            ? normalizeNgss(r[colIdx.ngssModel])
+            : options?.defaultNgssModel || 'none',
+        ...(plannedDays !== undefined ? { plannedDays } : {}),
+        ...(pacingNoteRaw ? { pacingNote: pacingNoteRaw } : {}),
+      });
+    }
+
+    if (rows.length > 0) {
+      return { rows, error: null, detectedFormat: 'csv' };
+    }
   }
 
-  return { rows, error: null };
+  // Fallback to Plain-Text Standards Parser
+  const textRows = parsePlainTextStandards(trimmed, options);
+  if (textRows.length > 0) {
+    return { rows: textRows, error: null, detectedFormat: 'text' };
+  }
+
+  return {
+    rows: [],
+    error:
+      'Could not detect standards. Paste JSON, CSV (code,description,...), or plain text with a standard code followed by its description (e.g., CCSS.ELA-Literacy.L.7.1.a on one line and the text below it).',
+  };
 }
 
 export const LAB_ROOM_LABELS: Record<LabRoomId, string> = {
@@ -1885,8 +2167,15 @@ export function entryHasAnyContent(
 
 export function isValidHttpUrl(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 500) return false;
+  if (trimmed.length < 8 || trimmed.length > 500) return false;
   return /^https?:\/\/\S+/i.test(trimmed);
+}
+
+function normalizeHttpUrl(raw: string): string {
+  return raw
+    .trim()
+    .slice(0, 500)
+    .replace(/^https?:\/\//i, (match) => match.toLowerCase());
 }
 
 export function sanitizeLessonLinks(
@@ -1897,7 +2186,7 @@ export function sanitizeLessonLinks(
   const seenUrls = new Set<string>();
   for (const item of links) {
     if (!item) continue;
-    const rawUrl = String(item.url || '').trim().slice(0, 500);
+    const rawUrl = normalizeHttpUrl(String(item.url || ''));
     if (!isValidHttpUrl(rawUrl)) continue;
     const normUrl = rawUrl.toLowerCase();
     if (seenUrls.has(normUrl)) continue;
@@ -1917,11 +2206,16 @@ export function mergeLessonLinks(
   for (const grp of groups) {
     if (!Array.isArray(grp)) continue;
     for (const item of grp) {
-      if (!item || !isValidHttpUrl(item.url)) continue;
-      const key = item.url.trim().toLowerCase();
+      if (!item) continue;
+      const cleanUrl = normalizeHttpUrl(String(item.url || ''));
+      if (!isValidHttpUrl(cleanUrl)) continue;
+      const key = cleanUrl.toLowerCase();
       if (seenUrls.has(key)) continue;
       seenUrls.add(key);
-      merged.push({ label: item.label.trim().slice(0, 60) || 'Link', url: item.url.trim().slice(0, 500) });
+      merged.push({
+        label: String(item.label || '').trim().slice(0, 60) || 'Link',
+        url: cleanUrl,
+      });
       if (merged.length >= 8) return merged;
     }
   }

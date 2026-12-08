@@ -2944,23 +2944,26 @@ export async function updateStandard(
 ): Promise<void> {
   const path = `standards/${standardId}`;
   try {
-    const cleanPlanned = sanitizePlannedDays(data.plannedDays);
-    const cleanNote = (data.pacingNote || '')
-      .trim()
-      .slice(0, VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX);
-    await updateDoc(doc(db, 'standards', standardId), {
+    const payload: Record<string, unknown> = {
       code: normalizeStandardCode(data.code).slice(0, VALIDATION_LIMITS.STANDARD_CODE_MAX),
       description: data.description.trim().slice(0, VALIDATION_LIMITS.STANDARD_DESC_MAX),
       gradeLevel: data.gradeLevel.trim().slice(0, VALIDATION_LIMITS.STANDARD_GRADE_MAX) || '6-8',
       domain: data.domain.trim().slice(0, VALIDATION_LIMITS.STANDARD_DOMAIN_MAX) || 'General',
       type: data.type,
       ngssModel: data.ngssModel,
-      plannedDays: cleanPlanned,
-      pacingNote: cleanNote,
       updatedBy: getStaffAttribution(user),
       updatedByUid: user.uid,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (data.plannedDays !== undefined) {
+      payload.plannedDays = sanitizePlannedDays(data.plannedDays);
+    }
+    if (data.pacingNote !== undefined) {
+      payload.pacingNote = data.pacingNote
+        .trim()
+        .slice(0, VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX);
+    }
+    await updateDoc(doc(db, 'standards', standardId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

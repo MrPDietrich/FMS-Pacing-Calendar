@@ -67,7 +67,9 @@ import {
   formatSchoolYearLabel,
   formatShortDate,
   getDefaultLabRoomForCalendar,
+  getDefaultWeekStartForMonth,
   getLockableAssessmentTags,
+  getMondayOfWeek,
   getQuarterForDate,
   getTodayIso,
   getUnitsForDate,
@@ -95,6 +97,7 @@ import { LabEquipmentManagerModal } from './LabEquipmentManagerModal';
 import { LessonDockPanel } from './LessonDockPanel';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
+import { WeekAgendaView } from './WeekAgendaView';
 
 interface CalendarViewProps {
   user: User;
@@ -241,6 +244,44 @@ export function CalendarView({
   const monthIdx = months.findIndex((m) => m.key === monthKey);
   const currentMonth = months[monthIdx >= 0 ? monthIdx : 0];
   const todayIso = getTodayIso();
+
+  const [viewMode, setViewMode] = useState<'month' | 'week'>('month');
+  const [weekAnchorDate, setWeekAnchorDate] = useState<string>(() =>
+    getDefaultWeekStartForMonth(currentMonth.key, todayIso)
+  );
+  const lastWeekSyncMonthRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (lastWeekSyncMonthRef.current === currentMonth.key) {
+      lastWeekSyncMonthRef.current = null;
+      return;
+    }
+    setWeekAnchorDate(getDefaultWeekStartForMonth(currentMonth.key, todayIso));
+  }, [currentMonth.key, todayIso]);
+
+  const handleWeekAnchorChange = useCallback(
+    (nextDateStr: string) => {
+      const nextMonday = getMondayOfWeek(nextDateStr);
+      setWeekAnchorDate(nextMonday);
+
+      // Keep parent month dropdown in sync when navigating across month boundaries
+      const [y, m, d] = nextMonday.split('-').map(Number);
+      const wedDate = new Date(y, (m || 1) - 1, (d || 1) + 2);
+      const wedMonthKey = `${wedDate.getFullYear()}-${String(wedDate.getMonth() + 1).padStart(2, '0')}`;
+      const mondayMonthKey = nextMonday.slice(0, 7);
+      const targetMonthKey = months.some((mo) => mo.key === wedMonthKey)
+        ? wedMonthKey
+        : months.some((mo) => mo.key === mondayMonthKey)
+        ? mondayMonthKey
+        : null;
+
+      if (targetMonthKey && targetMonthKey !== currentMonth.key) {
+        lastWeekSyncMonthRef.current = targetMonthKey;
+        onChangeMonth(targetMonthKey);
+      }
+    },
+    [months, currentMonth.key, onChangeMonth]
+  );
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
@@ -1128,33 +1169,35 @@ export function CalendarView({
 
   return (
     <div className="space-y-4">
-      {/* Print-Only PLC Header */}
-      <div className="hidden print-only mb-3 border-b border-slate-300 pb-2">
-        <div className="flex items-baseline justify-between">
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-xl font-bold text-slate-900">
-                {calendar?.name || 'Course'} — {currentMonth.label}
-              </h1>
-              <CourseComboBadge calendar={calendar} compact />
+      {/* Print-Only PLC Header (Month Mode) */}
+      {viewMode === 'month' && (
+        <div className="hidden print-only mb-3 border-b border-slate-300 pb-2">
+          <div className="flex items-baseline justify-between">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xl font-bold text-slate-900">
+                  {calendar?.name || 'Course'} — {currentMonth.label}
+                </h1>
+                <CourseComboBadge calendar={calendar} compact />
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {yearConfig.label} Middle School Pacing Calendar · {calendar?.category}
+              </p>
             </div>
-            <p className="text-xs text-slate-600 mt-0.5">
-              {yearConfig.label} Middle School Pacing Calendar · {calendar?.category}
-            </p>
-          </div>
-          <div className="flex items-center gap-3 text-[11px] text-slate-700">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-xs bg-indigo-600 inline-block" /> Essential
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-xs border border-slate-400 bg-white inline-block" /> Supporting
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-xs bg-amber-200 border border-amber-400 inline-block" /> Prerequisite
-            </span>
+            <div className="flex items-center gap-3 text-[11px] text-slate-700">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-indigo-600 inline-block" /> Essential
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs border border-slate-400 bg-white inline-block" /> Supporting
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-amber-200 border border-amber-400 inline-block" /> Prerequisite
+              </span>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Empty New-Year Course Copy Banner */}
       {courseHasZeroEntries && otherYears.length > 0 && (
@@ -1368,7 +1411,44 @@ export function CalendarView({
             Weekends
           </label>
 
-          {canUseArrangeMode && (
+          {/* Month vs Week / Sub-Plan Toggle */}
+          <div
+            role="group"
+            aria-label="Calendar view mode"
+            className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('month')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'month'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Month
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('week');
+                setArrangeMode(false);
+                setDragSource(null);
+                setPickedSource(null);
+                setDragOverDate(null);
+                setDockDropOver(false);
+              }}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'week'
+                  ? 'bg-white text-indigo-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Week / Sub Plan
+            </button>
+          </div>
+
+          {viewMode === 'month' && canUseArrangeMode && (
             <button
               type="button"
               onClick={() => {
@@ -1456,14 +1536,16 @@ export function CalendarView({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Print
-          </button>
+          {viewMode === 'month' && (
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print
+            </button>
+          )}
         </div>
       </div>
 
@@ -1613,8 +1695,8 @@ export function CalendarView({
         </div>
       )}
 
-      {/* Arrange Mode Control Strip */}
-      {arrangeMode && calendar && (
+      {/* Arrange Mode Control Strip (Month Mode Only) */}
+      {viewMode === 'month' && arrangeMode && calendar && (
         <div className="no-print bg-indigo-50/80 border border-indigo-200 rounded-xl px-4 py-3 space-y-2.5">
           {arrangeDisabledInRollUp ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">
@@ -1804,16 +1886,41 @@ export function CalendarView({
         </div>
       )}
 
-      {/* Calendar Grid + Optional Lesson Dock / Colleague Split Workspace */}
-      <div
-        className={
-          arrangeMode && !arrangeDisabledInRollUp && calendar
-            ? 'flex flex-col lg:flex-row gap-4 items-start'
-            : activeTeacher && compareColleague && !arrangeMode
-            ? 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'
-            : ''
-        }
-      >
+      {viewMode === 'week' ? (
+        <WeekAgendaView
+          mode="course"
+          yearConfig={yearConfig}
+          weekAnchorDate={weekAnchorDate}
+          onChangeWeekAnchorDate={handleWeekAnchorChange}
+          showWeekends={showWeekends}
+          ngssFilter={ngssFilter}
+          calendars={calendars}
+          entries={entries}
+          courseTeachers={courseTeachers}
+          teacherEntries={teacherEntries}
+          standards={standards}
+          labEquipment={labEquipment}
+          courseUnits={courseUnits}
+          calendar={calendar}
+          resolvedViewTeacherId={resolvedViewTeacherId}
+          activeTeacher={activeTeacher}
+          isRollUpMode={isRollUpMode}
+          overlayShowShared={overlayShowShared}
+          overlayColleagueIds={overlayColleagueIds}
+          onSelectDate={onSelectDate}
+        />
+      ) : (
+        <>
+          {/* Calendar Grid + Optional Lesson Dock / Colleague Split Workspace */}
+          <div
+            className={
+              arrangeMode && !arrangeDisabledInRollUp && calendar
+                ? 'flex flex-col lg:flex-row gap-4 items-start'
+                : activeTeacher && compareColleague && !arrangeMode
+                ? 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'
+                : ''
+            }
+          >
         {/* Calendar Grid */}
         <div
           className={`${
@@ -2867,6 +2974,8 @@ export function CalendarView({
           />
         )}
       </div>
+        </>
+      )}
 
       {/* Copy Pacing Modal */}
       {copyModalOpen && (

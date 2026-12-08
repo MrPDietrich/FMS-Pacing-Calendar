@@ -17,7 +17,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CalendarDoc,
   CourseTeacherDoc,
@@ -38,6 +38,8 @@ import {
   entryHasAnyContent,
   findLabBookingConflicts,
   formatLongDate,
+  getDefaultWeekStartForMonth,
+  getMondayOfWeek,
   getQuarterForDate,
   getTodayIso,
   getUnitsForDate,
@@ -56,6 +58,7 @@ import { CourseUnitsModal } from './CourseUnitsModal';
 import { DayTagBadge, getDayTagTheme } from './DayTagBadge';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
+import { WeekAgendaView } from './WeekAgendaView';
 
 interface TeacherAssignment {
   teacherDoc: CourseTeacherDoc;
@@ -370,6 +373,43 @@ export function TeacherWorkspaceView({
   const canPrev = monthIdx > 0;
   const canNext = monthIdx < months.length - 1;
   const todayIso = getTodayIso();
+
+  const [viewMode, setViewMode] = useState<'month' | 'week'>('month');
+  const [weekAnchorDate, setWeekAnchorDate] = useState<string>(() =>
+    getDefaultWeekStartForMonth(currentMonth.key, todayIso)
+  );
+  const lastWeekSyncMonthRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (lastWeekSyncMonthRef.current === currentMonth.key) {
+      lastWeekSyncMonthRef.current = null;
+      return;
+    }
+    setWeekAnchorDate(getDefaultWeekStartForMonth(currentMonth.key, todayIso));
+  }, [currentMonth.key, todayIso]);
+
+  const handleWeekAnchorChange = useCallback(
+    (nextDateStr: string) => {
+      const nextMonday = getMondayOfWeek(nextDateStr);
+      setWeekAnchorDate(nextMonday);
+
+      const [y, m, d] = nextMonday.split('-').map(Number);
+      const wedDate = new Date(y, (m || 1) - 1, (d || 1) + 2);
+      const wedMonthKey = `${wedDate.getFullYear()}-${String(wedDate.getMonth() + 1).padStart(2, '0')}`;
+      const mondayMonthKey = nextMonday.slice(0, 7);
+      const targetMonthKey = months.some((mo) => mo.key === wedMonthKey)
+        ? wedMonthKey
+        : months.some((mo) => mo.key === mondayMonthKey)
+        ? mondayMonthKey
+        : null;
+
+      if (targetMonthKey && targetMonthKey !== currentMonth.key) {
+        lastWeekSyncMonthRef.current = targetMonthKey;
+        onChangeMonth(targetMonthKey);
+      }
+    },
+    [months, currentMonth.key, onChangeMonth]
+  );
 
   const weeks = useMemo(
     () => buildMonthGrid(currentMonth.year, currentMonth.monthIndex, showWeekends),
@@ -867,6 +907,38 @@ export function TeacherWorkspaceView({
               Weekends
             </label>
 
+            <div
+              role="group"
+              aria-label="Teacher calendar view mode"
+              className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('month')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  viewMode === 'month' && !isSplitCompare
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Month
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCompareColleagueOpen(false);
+                  setViewMode('week');
+                }}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  viewMode === 'week' && !isSplitCompare
+                    ? 'bg-white text-indigo-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Week / Sub Plan
+              </button>
+            </div>
+
             <div className="w-16 flex justify-end">
               {syncState === 'saving' && (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
@@ -996,7 +1068,7 @@ export function TeacherWorkspaceView({
         )}
       </div>
 
-      {/* Main Grid: Synchronized Side-by-Side Comparison OR Unified Multi-Course Teacher Grid */}
+      {/* Main Grid: Synchronized Side-by-Side Comparison, Weekly Sub Plan, OR Unified Multi-Course Teacher Grid */}
       {isSplitCompare && activeCompareAssignment && activeColleague ? (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {[
@@ -1222,6 +1294,40 @@ export function TeacherWorkspaceView({
             </div>
           ))}
         </div>
+      ) : viewMode === 'week' ? (
+        <WeekAgendaView
+          mode="teacher"
+          yearConfig={yearConfig}
+          weekAnchorDate={weekAnchorDate}
+          onChangeWeekAnchorDate={handleWeekAnchorChange}
+          showWeekends={showWeekends}
+          ngssFilter={ngssFilter}
+          calendars={calendars}
+          entries={entries}
+          courseTeachers={courseTeachers}
+          teacherEntries={teacherEntries}
+          standards={standards}
+          labEquipment={labEquipment}
+          courseUnits={courseUnits}
+          teacherDisplayName={activeGroup.displayName}
+          teacherAssignments={visibleAssignments}
+          showSharedOverlay={showSharedOverlay}
+          teacherColleagueOverlays={visibleColleagueOptions
+            .filter((opt) => overlayColleagueKeySet.has(opt.key))
+            .map((opt) => ({
+              calendar: opt.calendar,
+              colleague: opt.colleague,
+            }))}
+          onOpenTeacherDay={onOpenDayEditor}
+          onOpenEmptyTeacherDay={(dateStr) => {
+            if (visibleAssignments.length === 1) {
+              const only = visibleAssignments[0];
+              onOpenDayEditor(only.calendar.id, dateStr, only.teacherDoc.id);
+            } else if (visibleAssignments.length > 1) {
+              setDayCoursePickerDate(dateStr);
+            }
+          }}
+        />
       ) : (
         /* Unified Multi-Course Calendar for Active Teacher */
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
