@@ -29,6 +29,19 @@ export interface DayHoverPreviewData {
   items: DayHoverItem[];
 }
 
+function hasTruncatedTitleOrLabel(anchorEl: HTMLElement): boolean {
+  const targets = anchorEl.querySelectorAll<HTMLElement>('[data-hover-truncate]');
+  for (const el of targets) {
+    if (
+      el.scrollHeight > el.clientHeight + 1 ||
+      el.scrollWidth > el.clientWidth + 1
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function useDayHoverPreview(disabled = false) {
   const [preview, setPreview] = useState<DayHoverPreviewData | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -62,11 +75,9 @@ export function useDayHoverPreview(disabled = false) {
           setPreview(null);
           return;
         }
-        const hasAnything =
-          payload.items.length > 0 ||
-          Boolean(payload.nonStudentLabel) ||
-          Boolean(payload.unitTitles && payload.unitTitles.length > 0);
-        if (!hasAnything) {
+        const hasNotes = payload.items.some((item) => Boolean(item.notes?.trim()));
+        const isTruncated = hasTruncatedTitleOrLabel(anchorEl);
+        if (!hasNotes && !isTruncated) {
           setPreview(null);
           return;
         }

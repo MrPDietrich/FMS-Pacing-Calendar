@@ -2524,6 +2524,7 @@ export function CalendarView({
                             return (
                               <div
                                 key={u.id}
+                                data-hover-truncate="true"
                                 title={`${u.title} (${formatShortDate(u.startDate)} – ${formatShortDate(u.endDate)})`}
                                 className={`px-1.5 py-0.5 rounded border text-[10px] font-bold truncate ${uTheme.badgeBg} ${uTheme.badgeText} ${uTheme.badgeBorder}`}
                               >
@@ -2561,7 +2562,10 @@ export function CalendarView({
                             </div>
                           </div>
                           {sharedEntry.topic && (
-                            <p className="text-[11px] font-medium leading-snug line-clamp-1">
+                            <p
+                              data-hover-truncate="true"
+                              className="text-[11px] font-medium leading-snug line-clamp-1"
+                            >
                               {sharedEntry.topic}
                             </p>
                           )}
@@ -2589,7 +2593,10 @@ export function CalendarView({
                                 )}
                               </div>
                               {sharedEntry.topic && (
-                                <p className="text-[11px] font-semibold text-slate-900 leading-snug line-clamp-2">
+                                <p
+                                  data-hover-truncate="true"
+                                  className="text-[11px] font-semibold text-slate-900 leading-snug line-clamp-2"
+                                >
                                   {sharedEntry.topic}
                                 </p>
                               )}
@@ -2696,7 +2703,10 @@ export function CalendarView({
                                   </div>
                                 </div>
                                 {tEntry.topic && (
-                                  <p className="text-[11px] font-medium text-slate-900 leading-snug line-clamp-2">
+                                  <p
+                                    data-hover-truncate="true"
+                                    className="text-[11px] font-medium text-slate-900 leading-snug line-clamp-2"
+                                  >
                                     {tEntry.topic}
                                   </p>
                                 )}
@@ -2741,7 +2751,10 @@ export function CalendarView({
                       ) : (
                         <>
                           {entry?.topic && (
-                            <p className="text-xs font-medium text-slate-900 leading-snug line-clamp-2">
+                            <p
+                              data-hover-truncate="true"
+                              className="text-xs font-medium text-slate-900 leading-snug line-clamp-2"
+                            >
                               {entry.topic}
                             </p>
                           )}
@@ -2819,7 +2832,10 @@ export function CalendarView({
                                         )}
                                       </div>
                                       {ovE.topic && (
-                                        <p className="text-[11px] font-medium text-slate-800 leading-snug line-clamp-1">
+                                        <p
+                                          data-hover-truncate="true"
+                                          className="text-[11px] font-medium text-slate-800 leading-snug line-clamp-1"
+                                        >
                                           {ovE.topic}
                                         </p>
                                       )}
@@ -3076,13 +3092,19 @@ export function CalendarView({
                           )}
 
                           {sharedHasContent && sharedEntry && (
-                            <div className="rounded bg-slate-900/85 text-white px-1.5 py-0.5 text-[10px] truncate">
+                            <div
+                              data-hover-truncate="true"
+                              className="rounded bg-slate-900/85 text-white px-1.5 py-0.5 text-[10px] truncate"
+                            >
                               Shared: {sharedEntry.topic || sharedEntry.dayTag || 'Event'}
                             </div>
                           )}
 
                           {colEntry?.topic && (
-                            <p className="text-xs font-medium text-slate-900 leading-snug line-clamp-2">
+                            <p
+                              data-hover-truncate="true"
+                              className="text-xs font-medium text-slate-900 leading-snug line-clamp-2"
+                            >
                               {colEntry.topic}
                             </p>
                           )}

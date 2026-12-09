@@ -1304,7 +1304,10 @@ export function TeacherWorkspaceView({
                             </div>
 
                             {nonStudent && (
-                              <p className="text-[10px] font-semibold text-slate-600 line-clamp-1">
+                              <p
+                                data-hover-truncate="true"
+                                className="text-[10px] font-semibold text-slate-600 line-clamp-1"
+                              >
                                 {nonStudent.label}
                               </p>
                             )}
@@ -1323,7 +1326,10 @@ export function TeacherWorkspaceView({
                                   )}
                                 </div>
                                 {sharedEntry.topic && (
-                                  <p className="text-[11px] font-semibold text-slate-800 line-clamp-1">
+                                  <p
+                                    data-hover-truncate="true"
+                                    className="text-[11px] font-semibold text-slate-800 line-clamp-1"
+                                  >
                                     {sharedEntry.topic}
                                   </p>
                                 )}
@@ -1342,7 +1348,10 @@ export function TeacherWorkspaceView({
                             )}
 
                             {personalEntry?.topic && (
-                              <p className="text-[11px] font-medium text-slate-900 leading-snug line-clamp-2">
+                              <p
+                                data-hover-truncate="true"
+                                className="text-[11px] font-medium text-slate-900 leading-snug line-clamp-2"
+                              >
                                 {personalEntry.topic}
                               </p>
                             )}
@@ -1633,6 +1642,7 @@ export function TeacherWorkspaceView({
                               return (
                                 <div
                                   key={u.id}
+                                  data-hover-truncate="true"
                                   title={`${u.title} (${u.startDate} – ${u.endDate})`}
                                   className={`px-1.5 py-0.5 rounded border text-[10px] font-bold truncate ${uTheme.badgeBg} ${uTheme.badgeText} ${uTheme.badgeBorder}`}
                                 >
@@ -1682,7 +1692,10 @@ export function TeacherWorkspaceView({
                                 </div>
                               </div>
                               {se.topic && (
-                                <p className="text-[11px] font-semibold text-slate-900 line-clamp-2 leading-snug">
+                                <p
+                                  data-hover-truncate="true"
+                                  className="text-[11px] font-semibold text-slate-900 line-clamp-2 leading-snug"
+                                >
                                   {se.topic}
                                 </p>
                               )}
@@ -1809,7 +1822,10 @@ export function TeacherWorkspaceView({
                                 </div>
                               </div>
                               {te.topic && (
-                                <p className="text-xs font-medium text-slate-900 leading-snug line-clamp-2">
+                                <p
+                                  data-hover-truncate="true"
+                                  className="text-xs font-medium text-slate-900 leading-snug line-clamp-2"
+                                >
                                   {te.topic}
                                 </p>
                               )}
@@ -1901,7 +1917,10 @@ export function TeacherWorkspaceView({
                                 </div>
                               </div>
                               {ov.entry.topic && (
-                                <p className="text-[11px] font-medium text-slate-800 leading-snug line-clamp-2">
+                                <p
+                                  data-hover-truncate="true"
+                                  className="text-[11px] font-medium text-slate-800 leading-snug line-clamp-2"
+                                >
                                   {ov.entry.topic}
                                 </p>
                               )}
