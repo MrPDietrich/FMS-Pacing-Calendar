@@ -76,6 +76,7 @@ import {
   grantScienceTeacherAccess,
   importFullBackupPayload,
   migrateLegacyPeComboEntriesToSubCalendars,
+  moveCalendarEntriesBetweenLayers,
   OWNER_SHARED_SENTINEL,
   OWNER_UNASSIGNED_SENTINEL,
   resetStandardPacingAndEntries,
@@ -2011,6 +2012,47 @@ function PacingWorkspace() {
                       ),
                     }
                   ),
+                { inlineErrorHandling: true }
+              )
+            : Promise.resolve()
+        }
+        onMoveEntryLayer={({ source, destination, days }) =>
+          editingCalendar
+            ? runWithSync(
+                () =>
+                  moveCalendarEntriesBetweenLayers({
+                    user,
+                    calendarId: editingCalendar.id,
+                    schoolYear: activeSchoolYear,
+                    source:
+                      source === 'shared'
+                        ? { kind: 'shared' }
+                        : {
+                            kind: 'teacher',
+                            teacherId: source,
+                            ownerEmail: courseTeacherOwnerById.get(source),
+                          },
+                    destination:
+                      destination === 'shared'
+                        ? { kind: 'shared' }
+                        : {
+                            kind: 'teacher',
+                            teacherId: destination,
+                            ownerEmail: courseTeacherOwnerById.get(destination),
+                          },
+                    days,
+                    context: {
+                      calendarEntries: entries.filter(
+                        (e) => e.calendarId === editingCalendar.id
+                      ),
+                      calendarTeacherEntries: teacherEntries.filter(
+                        (te) => te.calendarId === editingCalendar.id
+                      ),
+                      calendarStandards: standards.filter(
+                        (s) => s.calendarId === editingCalendar.id
+                      ),
+                    },
+                  }),
                 { inlineErrorHandling: true }
               )
             : Promise.resolve()

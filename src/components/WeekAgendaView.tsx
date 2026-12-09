@@ -417,11 +417,7 @@ export function WeekAgendaView({
 
   const handleEmptyDayClick = (dateStr: string) => {
     if (mode === 'course') {
-      const targetTeacher =
-        resolvedViewTeacherId === '__shared__'
-          ? 'shared'
-          : activeTeacher?.id;
-      onSelectDate?.(dateStr, targetTeacher);
+      onSelectDate?.(dateStr, activeTeacher ? activeTeacher.id : 'shared');
     } else {
       onOpenEmptyTeacherDay?.(dateStr);
     }

@@ -5059,6 +5059,203 @@ export async function deleteTeacherEntriesRange(
   }
 }
 
+export type EntryLayerTarget =
+  | { kind: 'shared' }
+  | { kind: 'teacher'; teacherId: string; ownerEmail?: string };
+
+export interface MoveCalendarEntryDayPayload {
+  date: string;
+  topic: string;
+  notes: string;
+  dayTag: string;
+  links?: LessonLink[];
+  standardIds: string[];
+  lab?: EntryLabSelection;
+  dateLocked?: boolean;
+}
+
+export async function moveCalendarEntriesBetweenLayers(params: {
+  user: User;
+  calendarId: string;
+  schoolYear: string;
+  source: EntryLayerTarget;
+  destination: EntryLayerTarget;
+  days: MoveCalendarEntryDayPayload[];
+  context?: CalendarEntryMutationContext;
+}): Promise<void> {
+  const { user, calendarId, schoolYear, source, destination, days, context } = params;
+  if (days.length === 0) return;
+  if (source.kind === 'shared' && destination.kind === 'shared') return;
+  if (
+    source.kind === 'teacher' &&
+    destination.kind === 'teacher' &&
+    source.teacherId === destination.teacherId
+  ) {
+    return;
+  }
+
+  const dedupedByDate = new Map<string, MoveCalendarEntryDayPayload>();
+  for (const day of days) {
+    if (day.date) {
+      dedupedByDate.set(day.date, day);
+    }
+  }
+  const finalDays = Array.from(dedupedByDate.values());
+  if (finalDays.length === 0) return;
+
+  const path = destination.kind === 'shared' ? 'entries' : 'teacherEntries';
+  try {
+    const updatedBy = getStaffAttribution(user);
+    const destOwnerEmail =
+      destination.kind === 'teacher'
+        ? await resolveTeacherOwnerScopeEmail(
+            destination.teacherId,
+            destination.ownerEmail
+          )
+        : null;
+
+    for (let i = 0; i < finalDays.length; i += 8) {
+      const chunk = finalDays.slice(i, i + 8);
+      const batch = writeBatch(db);
+      for (const day of chunk) {
+        const cleanIds = Array.from(new Set(day.standardIds)).slice(
+          0,
+          VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+        );
+        const cleanDayTag = day.dayTag
+          .trim()
+          .slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+        const cleanDateLocked = Boolean(
+          day.dateLocked && hasLockableAssessmentTag(cleanDayTag)
+        );
+        const cleanLinks = sanitizeLessonLinks(day.links);
+        const labFields = buildLabFieldsPayload(day.lab);
+
+        const destId =
+          destination.kind === 'shared'
+            ? `${calendarId}__${day.date}`
+            : `${calendarId}__${destination.teacherId}__${day.date}`;
+        const srcId =
+          source.kind === 'shared'
+            ? `${calendarId}__${day.date}`
+            : `${calendarId}__${source.teacherId}__${day.date}`;
+
+        if (
+          destId.length > VALIDATION_LIMITS.ID_MAX ||
+          srcId.length > VALIDATION_LIMITS.ID_MAX
+        ) {
+          throw new Error('Unable to move event: document ID exceeds 128 characters.');
+        }
+
+        if (destination.kind === 'shared') {
+          batch.set(doc(db, 'entries', destId), {
+            calendarId,
+            date: day.date,
+            topic: day.topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+            notes: day.notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+            dayTag: cleanDayTag,
+            ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+            standardIds: cleanIds,
+            ...labFields,
+            dateLocked: cleanDateLocked,
+            schoolYear,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(doc(db, 'teacherEntries', destId), {
+            calendarId,
+            teacherId: destination.teacherId,
+            ownerEmail: destOwnerEmail,
+            date: day.date,
+            topic: day.topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+            notes: day.notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+            dayTag: cleanDayTag,
+            ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+            standardIds: cleanIds,
+            ...labFields,
+            dateLocked: cleanDateLocked,
+            schoolYear,
+            updatedBy,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (source.kind === 'shared') {
+          batch.delete(doc(db, 'entries', srcId));
+        } else {
+          batch.delete(doc(db, 'teacherEntries', srcId));
+        }
+      }
+      await batch.commit();
+    }
+
+    if (context) {
+      const simulatedShared = new Map<string, string[]>();
+      for (const e of context.calendarEntries) {
+        if (e.calendarId !== calendarId) continue;
+        simulatedShared.set(e.date, e.standardIds);
+      }
+
+      const simulatedTeacher = new Map<
+        string,
+        { date: string; standardIds: string[] }
+      >();
+      for (const te of context.calendarTeacherEntries || []) {
+        if (te.calendarId !== calendarId) continue;
+        simulatedTeacher.set(`${te.teacherId}__${te.date}`, {
+          date: te.date,
+          standardIds: te.standardIds,
+        });
+      }
+
+      const touched = new Set<string>();
+      for (const day of finalDays) {
+        const cleanIds = Array.from(new Set(day.standardIds)).slice(
+          0,
+          VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+        );
+        cleanIds.forEach((id) => touched.add(id));
+
+        if (source.kind === 'shared') {
+          const prevIds = simulatedShared.get(day.date) || [];
+          prevIds.forEach((id) => touched.add(id));
+          simulatedShared.delete(day.date);
+        } else {
+          const srcKey = `${source.teacherId}__${day.date}`;
+          const prevIds = simulatedTeacher.get(srcKey)?.standardIds || [];
+          prevIds.forEach((id) => touched.add(id));
+          simulatedTeacher.delete(srcKey);
+        }
+
+        if (destination.kind === 'shared') {
+          const prevDestIds = simulatedShared.get(day.date) || [];
+          prevDestIds.forEach((id) => touched.add(id));
+          simulatedShared.set(day.date, cleanIds);
+        } else {
+          const destKey = `${destination.teacherId}__${day.date}`;
+          const prevDestIds = simulatedTeacher.get(destKey)?.standardIds || [];
+          prevDestIds.forEach((id) => touched.add(id));
+          simulatedTeacher.set(destKey, { date: day.date, standardIds: cleanIds });
+        }
+      }
+
+      await syncAutoPlannedBaselines(
+        user,
+        calendarId,
+        simulatedShared,
+        simulatedTeacher,
+        touched,
+        context
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Course Unit Containers CRUD
 // -----------------------------------------------------------------------------

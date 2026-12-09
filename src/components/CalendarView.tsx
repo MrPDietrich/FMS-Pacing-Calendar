@@ -2127,10 +2127,8 @@ export function CalendarView({
                   if (!arrangeMode) {
                     if (activeTeacher) {
                       onSelectDate(cell.dateStr, activeTeacher.id);
-                    } else if (resolvedViewTeacherId === '__shared__') {
-                      onSelectDate(cell.dateStr, 'shared');
                     } else {
-                      onSelectDate(cell.dateStr);
+                      onSelectDate(cell.dateStr, 'shared');
                     }
                     return;
                   }

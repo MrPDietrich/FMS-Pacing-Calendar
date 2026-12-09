@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowRightLeft,
   CalendarRange,
   Check,
   ExternalLink,
@@ -15,7 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { EntryLabSelection } from '../services/pacingService';
+import type {
+  EntryLabSelection,
+  MoveCalendarEntryDayPayload,
+} from '../services/pacingService';
 import {
   VALIDATION_LIMITS,
   type CalendarDoc,
@@ -138,6 +142,34 @@ interface DayEditorDrawerProps {
   ) => Promise<void>;
   onDeleteTeacherDay?: (teacherId: string, date: string) => Promise<void>;
   onDeleteTeacherSeries?: (teacherId: string, dates: string[]) => Promise<void>;
+  onMoveEntryLayer?: (params: {
+    source: 'shared' | string;
+    destination: 'shared' | string;
+    days: MoveCalendarEntryDayPayload[];
+  }) => Promise<void>;
+}
+
+interface PendingSwitchOffer {
+  fromMode: 'shared' | string;
+  fromLabel: string;
+  toMode: 'shared' | string;
+  toLabel: string;
+  topicSummary: string;
+  seriesDates: string[];
+}
+
+interface PendingMovePlan {
+  source: 'shared' | string;
+  sourceLabel: string;
+  destination: 'shared' | string;
+  destinationLabel: string;
+  allDates: string[];
+  anchorDate: string;
+  usesFormDraft: boolean;
+  hasMultiDaySeries: boolean;
+  conflictAllDates: string[];
+  conflictSingleDates: string[];
+  topicSummary: string;
 }
 
 const GROUP_META: { type: StandardType; heading: string }[] = [
@@ -174,6 +206,7 @@ export function DayEditorDrawer({
   onApplyTeacherRange,
   onDeleteTeacherDay,
   onDeleteTeacherSeries,
+  onMoveEntryLayer,
 }: DayEditorDrawerProps) {
   const [topic, setTopic] = useState('');
   const [notes, setNotes] = useState('');
@@ -227,16 +260,31 @@ export function DayEditorDrawer({
   );
 
   const [targetMode, setTargetMode] = useState<'shared' | string>('shared');
+  const [moveTargetTeacherId, setMoveTargetTeacherId] = useState<string>('');
+  const [pendingSwitchOffer, setPendingSwitchOffer] =
+    useState<PendingSwitchOffer | null>(null);
+  const [pendingMovePlan, setPendingMovePlan] =
+    useState<PendingMovePlan | null>(null);
+  const [moveSuccessNotice, setMoveSuccessNotice] = useState<string | null>(null);
   const lastTargetOpenKeyRef = useRef<string>('');
 
   useEffect(() => {
     if (!dateStr || !calendar) {
       lastTargetOpenKeyRef.current = '';
+      setPendingSwitchOffer(null);
+      setPendingMovePlan(null);
+      setMoveSuccessNotice(null);
+      setMoveTargetTeacherId('');
       return;
     }
     const openKey = `${calendar.id}::${dateStr}::${initialTargetTeacherId ?? ''}`;
     if (lastTargetOpenKeyRef.current === openKey) return;
     lastTargetOpenKeyRef.current = openKey;
+
+    setPendingSwitchOffer(null);
+    setPendingMovePlan(null);
+    setMoveSuccessNotice(null);
+    setMoveTargetTeacherId('');
 
     if (!usesSubCalendars) {
       setTargetMode('shared');
@@ -253,40 +301,33 @@ export function DayEditorDrawer({
       setTargetMode(initialTargetTeacherId);
       return;
     }
-    const firstTeacherWithContent = calCourseTeachers.find((ct) =>
-      teacherEntries.some(
-        (te) =>
-          te.calendarId === calendar.id &&
-          te.teacherId === ct.id &&
-          te.date === dateStr &&
-          entryHasAnyContent(te)
-      )
-    );
-    if (firstTeacherWithContent) {
-      setTargetMode(firstTeacherWithContent.id);
-      return;
-    }
-    if (entry && entryHasAnyContent(entry)) {
-      setTargetMode('shared');
-      return;
-    }
-    setTargetMode(calCourseTeachers[0]?.id || 'shared');
+    setTargetMode('shared');
   }, [
     dateStr,
     calendar,
     initialTargetTeacherId,
     usesSubCalendars,
     calCourseTeachers,
-    entry,
-    teacherEntries,
   ]);
 
   const resolvedTargetMode = useMemo(() => {
     if (!usesSubCalendars) return 'shared' as const;
     if (targetMode === 'shared') return 'shared' as const;
     if (calCourseTeachers.some((t) => t.id === targetMode)) return targetMode;
-    return calCourseTeachers[0]?.id || ('shared' as const);
+    return 'shared' as const;
   }, [usesSubCalendars, targetMode, calCourseTeachers]);
+
+  const availableDestinationTeachers = useMemo(
+    () => calCourseTeachers.filter((ct) => ct.id !== resolvedTargetMode),
+    [calCourseTeachers, resolvedTargetMode]
+  );
+
+  const effectiveMoveTeacherId = useMemo(() => {
+    if (availableDestinationTeachers.some((ct) => ct.id === moveTargetTeacherId)) {
+      return moveTargetTeacherId;
+    }
+    return availableDestinationTeachers[0]?.id ?? '';
+  }, [availableDestinationTeachers, moveTargetTeacherId]);
 
   const isEditingPersonalTeacher = Boolean(
     usesSubCalendars && resolvedTargetMode !== 'shared'
@@ -616,6 +657,49 @@ export function DayEditorDrawer({
   const nonStudentInfo = yearConfig.nonStudentDays.find((d) => d.date === dateStr);
   const isLockableTagActive = hasLockableAssessmentTag(dayTag);
 
+  const getTargetLabel = (mode: 'shared' | string): string => {
+    if (mode === 'shared') return 'Shared Calendar';
+    return (
+      calCourseTeachers.find((t) => t.id === mode)?.displayName ||
+      'Teacher Calendar'
+    );
+  };
+
+  const getSavedEntryForLayerDate = (
+    mode: 'shared' | string,
+    targetDate: string
+  ): EntryDoc | undefined => {
+    if (mode === 'shared') {
+      return entries.find(
+        (e) => e.calendarId === calendar.id && e.date === targetDate
+      );
+    }
+    const match = teacherEntries.find(
+      (te) =>
+        te.calendarId === calendar.id &&
+        te.teacherId === mode &&
+        te.date === targetDate
+    );
+    return match ? teacherEntryToEntryDoc(match) : undefined;
+  };
+
+  const getAllEntriesForLayer = (mode: 'shared' | string): EntryDoc[] => {
+    if (mode === 'shared') {
+      return entries;
+    }
+    return teacherEntries
+      .filter((te) => te.calendarId === calendar.id && te.teacherId === mode)
+      .map(teacherEntryToEntryDoc);
+  };
+
+  const hasSavedContentOnLayerDate = (
+    mode: 'shared' | string,
+    targetDate: string
+  ): boolean => {
+    const item = getSavedEntryForLayerDate(mode, targetDate);
+    return Boolean(item && entryHasAnyContent(item));
+  };
+
   const toggleDayTagValue = (tagLabel: string) => {
     const clean = tagLabel.trim();
     if (!clean) return;
@@ -735,28 +819,38 @@ export function DayEditorDrawer({
     }
   };
 
-  const handleSave = async () => {
+  const prepareValidatedDraft = ():
+    | {
+        ok: true;
+        finalTag: string;
+        cleanDateLocked: boolean;
+        cleanLinks: LessonLink[];
+        labSelection: EntryLabSelection | undefined;
+      }
+    | { ok: false } => {
     const finalTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
-    const cleanDateLocked = Boolean(dateLocked && hasLockableAssessmentTag(finalTag));
+    const cleanDateLocked = Boolean(
+      dateLocked && hasLockableAssessmentTag(finalTag)
+    );
 
-    // Include any pending valid link typed into the form if teacher clicked Save directly
+    // Include any pending valid link typed into the form if teacher clicked Save/Move directly
     const draftPendingUrl = newLinkUrl.trim();
     const draftPendingLabel = newLinkLabel.trim();
     if (!draftPendingUrl && draftPendingLabel) {
       setLinkError(
         'Enter an http:// or https:// URL for your pending link, or clear the label.'
       );
-      return;
+      return { ok: false };
     }
     if (draftPendingUrl && !isValidHttpUrl(draftPendingUrl)) {
       setLinkError(
         'Link must start with http:// or https:// (e.g., https://docs.google.com/...).'
       );
-      return;
+      return { ok: false };
     }
     if (draftPendingUrl && links.length >= VALIDATION_LIMITS.ENTRY_LINKS_MAX) {
       setLinkError(`Max ${VALIDATION_LIMITS.ENTRY_LINKS_MAX} links per lesson day.`);
-      return;
+      return { ok: false };
     }
     const candidateLinks = draftPendingUrl
       ? [
@@ -779,6 +873,197 @@ export function DayEditorDrawer({
             labEquipmentIds: activeLabEquipmentIds,
           }
         : undefined;
+
+    return { ok: true, finalTag, cleanDateLocked, cleanLinks, labSelection };
+  };
+
+  const handleSwitchTargetTab = (nextMode: 'shared' | string) => {
+    if (saving || nextMode === resolvedTargetMode) return;
+    setConfirmDelete(false);
+    setSaveError(null);
+    setPendingMovePlan(null);
+    setMoveSuccessNotice(null);
+
+    const currentSaved = effectiveEntry && entryHasAnyContent(effectiveEntry);
+    const nextHasContent = hasSavedContentOnLayerDate(nextMode, dateStr);
+    if (onMoveEntryLayer && currentSaved && effectiveEntry && !nextHasContent) {
+      const summary =
+        effectiveEntry.topic.trim() ||
+        (effectiveEntry.dayTag ?? '').trim() ||
+        (effectiveEntry.standardIds.length > 0
+          ? `${effectiveEntry.standardIds.length} standard(s)`
+          : 'Scheduled event');
+      setPendingSwitchOffer({
+        fromMode: resolvedTargetMode,
+        fromLabel: getTargetLabel(resolvedTargetMode),
+        toMode: nextMode,
+        toLabel: getTargetLabel(nextMode),
+        topicSummary: summary,
+        seriesDates:
+          detectedSeries && detectedSeries.dates.length > 1
+            ? detectedSeries.dates
+            : [dateStr],
+      });
+    } else {
+      setPendingSwitchOffer(null);
+    }
+    setTargetMode(nextMode);
+  };
+
+  const executeLayerMove = async (
+    plan: PendingMovePlan,
+    datesToMove: string[]
+  ) => {
+    if (!onMoveEntryLayer || datesToMove.length === 0) return;
+
+    let days: MoveCalendarEntryDayPayload[] = [];
+    if (plan.usesFormDraft) {
+      const draft = prepareValidatedDraft();
+      if (!draft.ok) return;
+      days = datesToMove.map((d) => ({
+        date: d,
+        topic,
+        notes,
+        dayTag: draft.finalTag,
+        links: draft.cleanLinks,
+        standardIds: activeSelectedIds,
+        lab: draft.labSelection,
+        dateLocked: draft.cleanDateLocked,
+      }));
+    } else {
+      days = datesToMove
+        .map((d) => {
+          const saved = getSavedEntryForLayerDate(plan.source, d);
+          if (!saved) return null;
+          const savedLab =
+            calendar.isScience && hasLabDayTag(saved.dayTag)
+              ? {
+                  labRoom: resolveEntryLabRoom(saved, calendar),
+                  labEquipmentIds: saved.labEquipmentIds ?? [],
+                }
+              : undefined;
+          return {
+            date: d,
+            topic: saved.topic,
+            notes: saved.notes,
+            dayTag: saved.dayTag ?? '',
+            links: sanitizeLessonLinks(saved.links),
+            standardIds: saved.standardIds,
+            lab: savedLab,
+            dateLocked: Boolean(
+              saved.dateLocked && hasLockableAssessmentTag(saved.dayTag)
+            ),
+          } as MoveCalendarEntryDayPayload;
+        })
+        .filter((item): item is MoveCalendarEntryDayPayload => item !== null);
+    }
+
+    if (days.length === 0) return;
+
+    setSaveError(null);
+    setSaving(true);
+    try {
+      await onMoveEntryLayer({
+        source: plan.source,
+        destination: plan.destination,
+        days,
+      });
+      setPendingMovePlan(null);
+      setPendingSwitchOffer(null);
+      setConfirmDelete(false);
+      lastInitKeyRef.current = '';
+      setTargetMode(plan.destination);
+      setMoveSuccessNotice(
+        `Moved ${days.length === 1 ? 'this event' : `${days.length} days`} from ${plan.sourceLabel} to ${plan.destinationLabel}.`
+      );
+    } catch (err) {
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to move calendar event between layers.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const initiateLayerMove = (
+    sourceMode: 'shared' | string,
+    destinationMode: 'shared' | string,
+    usesFormDraft: boolean
+  ) => {
+    if (!onMoveEntryLayer || saving || sourceMode === destinationMode) return;
+
+    if (usesFormDraft) {
+      const draft = prepareValidatedDraft();
+      if (!draft.ok) return;
+    }
+
+    const sourceSeries = usesFormDraft
+      ? detectedSeries
+      : findContiguousEntrySeries(
+          calendar.id,
+          dateStr,
+          getAllEntriesForLayer(sourceMode),
+          yearConfig.nonStudentDays
+        );
+    const allDates =
+      sourceSeries && sourceSeries.dates.length > 1
+        ? sourceSeries.dates
+        : [dateStr];
+
+    const anchorSaved = getSavedEntryForLayerDate(sourceMode, dateStr);
+    const topicSummary = usesFormDraft
+      ? topic.trim() ||
+        dayTag.trim() ||
+        (activeSelectedIds.length > 0
+          ? `${activeSelectedIds.length} standard(s)`
+          : 'Scheduled event')
+      : anchorSaved?.topic.trim() ||
+        (anchorSaved?.dayTag ?? '').trim() ||
+        (anchorSaved && anchorSaved.standardIds.length > 0
+          ? `${anchorSaved.standardIds.length} standard(s)`
+          : 'Scheduled event');
+
+    const conflictAllDates = allDates.filter((d) =>
+      hasSavedContentOnLayerDate(destinationMode, d)
+    );
+    const conflictSingleDates = hasSavedContentOnLayerDate(
+      destinationMode,
+      dateStr
+    )
+      ? [dateStr]
+      : [];
+
+    const plan: PendingMovePlan = {
+      source: sourceMode,
+      sourceLabel: getTargetLabel(sourceMode),
+      destination: destinationMode,
+      destinationLabel: getTargetLabel(destinationMode),
+      allDates,
+      anchorDate: dateStr,
+      usesFormDraft,
+      hasMultiDaySeries: allDates.length > 1,
+      conflictAllDates,
+      conflictSingleDates,
+      topicSummary,
+    };
+
+    setMoveSuccessNotice(null);
+    setSaveError(null);
+
+    if (!plan.hasMultiDaySeries && plan.conflictSingleDates.length === 0) {
+      void executeLayerMove(plan, [dateStr]);
+      return;
+    }
+
+    setPendingMovePlan(plan);
+  };
+
+  const handleSave = async () => {
+    const draft = prepareValidatedDraft();
+    if (!draft.ok) return;
+    const { finalTag, cleanDateLocked, cleanLinks, labSelection } = draft;
 
     setSaveError(null);
     if (applyRangeOpen && rangeDates.length === 0) {
@@ -996,12 +1281,12 @@ export function DayEditorDrawer({
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-                  Editing Calendar Target
+                  Calendar Layer (View / Edit)
                 </span>
                 <span className="text-[11px] text-slate-500">
                   {isEditingPersonalTeacher && activeTargetTeacher
                     ? `Personal pacing for ${activeTargetTeacher.displayName}`
-                    : 'Shown on every teacher’s calendar & roll-up'}
+                    : 'Shown on every teacher’s calendar & main calendar'}
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -1019,12 +1304,9 @@ export function DayEditorDrawer({
                     <button
                       key={ct.id}
                       type="button"
-                      onClick={() => {
-                        setTargetMode(ct.id);
-                        setConfirmDelete(false);
-                        setSaveError(null);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                      disabled={saving}
+                      onClick={() => handleSwitchTargetTab(ct.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
                         active
                           ? theme.tabActive
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -1044,45 +1326,309 @@ export function DayEditorDrawer({
                 })}
                 <button
                   type="button"
-                  onClick={() => {
-                    setTargetMode('shared');
-                    setConfirmDelete(false);
-                    setSaveError(null);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  disabled={saving}
+                  onClick={() => handleSwitchTargetTab('shared')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
                     resolvedTargetMode === 'shared'
                       ? 'bg-slate-900 text-white border-slate-900'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
                   <Users className="w-3.5 h-3.5 shrink-0" />
-                  <span>Subject-Wide Shared Event</span>
+                  <span>Shared Calendar</span>
                   {entry && entryHasAnyContent(entry) && resolvedTargetMode !== 'shared' && (
                     <span className="text-[10px] font-bold opacity-75">•</span>
                   )}
                 </button>
               </div>
 
+              {moveSuccessNotice && (
+                <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>{moveSuccessNotice}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMoveSuccessNotice(null)}
+                    aria-label="Dismiss move confirmation"
+                    className="p-0.5 text-emerald-700 hover:text-emerald-950 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {pendingSwitchOffer &&
+                pendingSwitchOffer.toMode === resolvedTargetMode &&
+                !pendingMovePlan &&
+                onMoveEntryLayer && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-2 text-xs">
+                    <div className="text-amber-950 leading-snug">
+                      <span className="font-bold">
+                        Switching tabs changes which calendar you’re viewing.
+                      </span>{' '}
+                      <span className="font-semibold">
+                        {pendingSwitchOffer.fromLabel}
+                      </span>{' '}
+                      still has &ldquo;{pendingSwitchOffer.topicSummary}&rdquo; on{' '}
+                      {formatShortDate(dateStr)}.
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          initiateLayerMove(
+                            pendingSwitchOffer.fromMode,
+                            pendingSwitchOffer.toMode,
+                            false
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md cursor-pointer disabled:opacity-50"
+                      >
+                        <ArrowRightLeft className="w-3 h-3" />
+                        <span>
+                          Move {pendingSwitchOffer.fromLabel}’s Event to{' '}
+                          {pendingSwitchOffer.toLabel}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setPendingSwitchOffer(null)}
+                        className="px-2 py-1 text-[11px] font-medium text-amber-900 hover:text-amber-950 cursor-pointer"
+                      >
+                        Keep separate
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {onMoveEntryLayer &&
+                effectiveEntry &&
+                entryHasAnyContent(effectiveEntry) &&
+                !pendingMovePlan && (
+                  <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-600 inline-flex items-center gap-1.5">
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Reassign this event:</span>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isEditingPersonalTeacher && activeTargetTeacher ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() =>
+                              initiateLayerMove(resolvedTargetMode, 'shared', true)
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer disabled:opacity-50"
+                          >
+                            <Users className="w-3 h-3" />
+                            <span>Move to Shared Calendar</span>
+                          </button>
+                          {availableDestinationTeachers.length > 0 &&
+                            effectiveMoveTeacherId && (
+                              <div className="inline-flex items-center gap-1">
+                                <select
+                                  value={effectiveMoveTeacherId}
+                                  disabled={saving}
+                                  onChange={(e) =>
+                                    setMoveTargetTeacherId(e.target.value)
+                                  }
+                                  aria-label="Destination teacher calendar"
+                                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-indigo-600"
+                                >
+                                  {availableDestinationTeachers.map((ct) => (
+                                    <option key={ct.id} value={ct.id}>
+                                      {ct.displayName}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() =>
+                                    initiateLayerMove(
+                                      resolvedTargetMode,
+                                      effectiveMoveTeacherId,
+                                      true
+                                    )
+                                  }
+                                  className="px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md cursor-pointer disabled:opacity-50"
+                                >
+                                  Move
+                                </button>
+                              </div>
+                            )}
+                        </>
+                      ) : availableDestinationTeachers.length === 1 ? (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            initiateLayerMove(
+                              'shared',
+                              availableDestinationTeachers[0].id,
+                              true
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          <span>
+                            Move to {availableDestinationTeachers[0].displayName}’s
+                            Calendar
+                          </span>
+                        </button>
+                      ) : (
+                        availableDestinationTeachers.length > 1 &&
+                        effectiveMoveTeacherId && (
+                          <div className="inline-flex items-center gap-1">
+                            <select
+                              value={effectiveMoveTeacherId}
+                              disabled={saving}
+                              onChange={(e) =>
+                                setMoveTargetTeacherId(e.target.value)
+                              }
+                              aria-label="Destination teacher calendar"
+                              className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-indigo-600"
+                            >
+                              {availableDestinationTeachers.map((ct) => (
+                                <option key={ct.id} value={ct.id}>
+                                  {ct.displayName}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() =>
+                                initiateLayerMove(
+                                  'shared',
+                                  effectiveMoveTeacherId,
+                                  true
+                                )
+                              }
+                              className="px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md cursor-pointer disabled:opacity-50"
+                            >
+                              Move to Teacher
+                            </button>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
+
+              {pendingMovePlan && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 space-y-2 text-xs">
+                  <div className="font-bold text-amber-950">
+                    Move &ldquo;{pendingMovePlan.topicSummary}&rdquo; from{' '}
+                    {pendingMovePlan.sourceLabel} to{' '}
+                    {pendingMovePlan.destinationLabel}
+                  </div>
+                  {pendingMovePlan.hasMultiDaySeries && (
+                    <p className="text-amber-900 leading-snug">
+                      This is part of a {pendingMovePlan.allDates.length}-day
+                      series ({formatShortDate(pendingMovePlan.allDates[0])} –{' '}
+                      {formatShortDate(
+                        pendingMovePlan.allDates[
+                          pendingMovePlan.allDates.length - 1
+                        ]
+                      )}
+                      ).
+                    </p>
+                  )}
+                  {(pendingMovePlan.hasMultiDaySeries
+                    ? pendingMovePlan.conflictAllDates.length > 0
+                    : pendingMovePlan.conflictSingleDates.length > 0) && (
+                    <p className="text-red-800 font-medium leading-snug">
+                      {pendingMovePlan.destinationLabel} already has an event on{' '}
+                      {(pendingMovePlan.hasMultiDaySeries
+                        ? pendingMovePlan.conflictAllDates
+                        : pendingMovePlan.conflictSingleDates
+                      )
+                        .map(formatShortDate)
+                        .join(', ')}
+                      . Moving will replace it.
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {pendingMovePlan.hasMultiDaySeries ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            executeLayerMove(
+                              pendingMovePlan,
+                              pendingMovePlan.allDates
+                            )
+                          }
+                          className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          {saving
+                            ? 'Moving...'
+                            : `Move All ${pendingMovePlan.allDates.length} Days`}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            executeLayerMove(pendingMovePlan, [
+                              pendingMovePlan.anchorDate,
+                            ])
+                          }
+                          className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          Move Only {formatShortDate(pendingMovePlan.anchorDate)}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          executeLayerMove(pendingMovePlan, [
+                            pendingMovePlan.anchorDate,
+                          ])
+                        }
+                        className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 rounded-md cursor-pointer disabled:opacity-50"
+                      >
+                        {saving ? 'Moving...' : 'Replace & Move'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setPendingMovePlan(null)}
+                      className="px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:text-slate-950 cursor-pointer ml-auto"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {isEditingPersonalTeacher && entry && entryHasAnyContent(entry) && (
                 <div className="p-2.5 rounded-lg bg-indigo-50/80 border border-indigo-200 flex items-center justify-between gap-2 text-xs">
                   <div className="min-w-0">
                     <div className="font-bold text-indigo-950">
-                      Subject-Wide Shared Milestone on This Day:
+                      Shared Calendar Event on This Day:
                     </div>
                     <div className="text-indigo-900 truncate mt-0.5">
                       {entry.dayTag ? `[${entry.dayTag}] ` : ''}
-                      {entry.topic || 'Shared milestone'}
+                      {entry.topic || 'Shared event'}
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setTargetMode('shared');
-                      setConfirmDelete(false);
-                    }}
-                    className="px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-white border border-indigo-200 rounded-md hover:bg-indigo-100 shrink-0 cursor-pointer"
+                    disabled={saving}
+                    onClick={() => handleSwitchTargetTab('shared')}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-white border border-indigo-200 rounded-md hover:bg-indigo-100 shrink-0 cursor-pointer disabled:opacity-50"
                   >
-                    Edit Shared
+                    View Shared
                   </button>
                 </div>
               )}
