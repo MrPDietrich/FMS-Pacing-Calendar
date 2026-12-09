@@ -93,6 +93,11 @@ import {
 } from './CopyColleagueBlockModal';
 import { CourseComboBadge } from './CourseComboBadge';
 import { CourseUnitsModal } from './CourseUnitsModal';
+import {
+  DayHoverPopover,
+  useDayHoverPreview,
+  type DayHoverItem,
+} from './DayHoverPopover';
 import { DayTagBadge, getDayTagTheme } from './DayTagBadge';
 import { LabEquipmentManagerModal } from './LabEquipmentManagerModal';
 import { LessonDockPanel } from './LessonDockPanel';
@@ -387,6 +392,12 @@ export function CalendarView({
   const [pendingAssessmentPlan, setPendingAssessmentPlan] =
     useState<ArrangeExecutionPlan | null>(null);
   const [undoStack, setUndoStack] = useState<ArrangeUndoSnapshot[]>([]);
+
+  const {
+    preview: dayHoverPreview,
+    schedulePreview: scheduleDayHover,
+    clearPreview: clearDayHover,
+  } = useDayHoverPreview(arrangeMode);
 
   useEffect(() => {
     setLabPopupTarget(null);
@@ -2123,7 +2134,128 @@ export function CalendarView({
                   dragOverDate === cell.dateStr &&
                   !isHighlightedSource;
 
+                const buildMainCellHoverPayload = () => {
+                  const hoverItems: DayHoverItem[] = [];
+                  if (isRollUpMode) {
+                    if (sharedHasContent && sharedEntry) {
+                      hoverItems.push({
+                        key: 'shared',
+                        sourceLabel: 'Shared Calendar',
+                        dotClassName: 'bg-slate-800',
+                        dayTag: sharedEntry.dayTag,
+                        topic: sharedEntry.topic,
+                        notes: sharedEntry.notes,
+                        standardCodes: resolveStdDocs(
+                          sharedEntry.standardIds || []
+                        ).map((s) => s.code),
+                        linkCount: sharedEntry.links?.length ?? 0,
+                        dateLocked: sharedIsLocked,
+                      });
+                    }
+                    for (const { teacher: ct, entry: tEntry } of rollUpTeacherCards) {
+                      const tTheme =
+                        TEACHER_COLOR_THEMES[ct.colorKey] ||
+                        TEACHER_COLOR_THEMES.sky;
+                      hoverItems.push({
+                        key: ct.id,
+                        sourceLabel: ct.displayName,
+                        dotClassName: tTheme.dotBg,
+                        dayTag: tEntry.dayTag,
+                        topic: tEntry.topic,
+                        notes: tEntry.notes,
+                        standardCodes: resolveStdDocs(tEntry.standardIds || []).map(
+                          (s) => s.code
+                        ),
+                        linkCount: tEntry.links?.length ?? 0,
+                        dateLocked: isEntryDateLocked(tEntry),
+                      });
+                    }
+                  } else if (activeTeacher) {
+                    if (overlayShowShared && sharedHasContent && sharedEntry) {
+                      hoverItems.push({
+                        key: 'shared',
+                        sourceLabel: 'Shared Calendar',
+                        dotClassName: 'bg-slate-800',
+                        dayTag: sharedEntry.dayTag,
+                        topic: sharedEntry.topic,
+                        notes: sharedEntry.notes,
+                        standardCodes: resolveStdDocs(
+                          sharedEntry.standardIds || []
+                        ).map((s) => s.code),
+                        linkCount: sharedEntry.links?.length ?? 0,
+                        dateLocked: sharedIsLocked,
+                      });
+                    }
+                    if (entry && entryHasAnyContent(entry)) {
+                      const aTheme =
+                        TEACHER_COLOR_THEMES[activeTeacher.colorKey] ||
+                        TEACHER_COLOR_THEMES.sky;
+                      hoverItems.push({
+                        key: activeTeacher.id,
+                        sourceLabel: activeTeacher.displayName,
+                        dotClassName: aTheme.dotBg,
+                        dayTag: entry.dayTag,
+                        topic: entry.topic,
+                        notes: entry.notes,
+                        standardCodes: taggedStandards.map((s) => s.code),
+                        linkCount: entry.links?.length ?? 0,
+                        dateLocked: personalIsLocked,
+                      });
+                    }
+                    if (isAdmin && activeOverlayColleagues.length > 0) {
+                      for (const { teacher: ovT, entry: ovE } of activeOverlayColleagues) {
+                        const oTheme =
+                          TEACHER_COLOR_THEMES[ovT.colorKey] ||
+                          TEACHER_COLOR_THEMES.emerald;
+                        hoverItems.push({
+                          key: `ov-${ovT.id}`,
+                          sourceLabel: `${ovT.displayName} (Overlay)`,
+                          dotClassName: oTheme.dotBg,
+                          dayTag: ovE.dayTag,
+                          topic: ovE.topic,
+                          notes: ovE.notes,
+                          standardCodes: resolveStdDocs(ovE.standardIds || []).map(
+                            (s) => s.code
+                          ),
+                          linkCount: ovE.links?.length ?? 0,
+                          dateLocked: isEntryDateLocked(ovE),
+                        });
+                      }
+                    }
+                  } else if (entry && entryHasAnyContent(entry)) {
+                    hoverItems.push({
+                      key: 'main',
+                      sourceLabel: usesTeacherSubCalendars
+                        ? 'Shared Calendar'
+                        : calendar?.name || 'Lesson',
+                      dotClassName: 'bg-indigo-600',
+                      dayTag: entry.dayTag,
+                      topic: entry.topic,
+                      notes: entry.notes,
+                      standardCodes: taggedStandards.map((s) => s.code),
+                      linkCount: entry.links?.length ?? 0,
+                      dateLocked: personalIsLocked,
+                    });
+                  }
+
+                  return {
+                    dateStr: cell.dateStr,
+                    nonStudentLabel: nonStudent
+                      ? `${
+                          nonStudent.type === 'pd'
+                            ? 'PD Day'
+                            : nonStudent.type === 'holiday'
+                            ? 'Holiday'
+                            : 'No School'
+                        } · ${nonStudent.label}`
+                      : undefined,
+                    unitTitles: dayUnits.map((u) => u.title),
+                    items: hoverItems,
+                  };
+                };
+
                 const handleCellActivate = () => {
+                  clearDayHover();
                   if (!arrangeMode) {
                     if (activeTeacher) {
                       onSelectDate(cell.dateStr, activeTeacher.id);
@@ -2249,6 +2381,10 @@ export function CalendarView({
                       }
                     }}
                     onClick={handleCellActivate}
+                    onMouseEnter={(e) =>
+                      scheduleDayHover(e.currentTarget, buildMainCellHoverPayload)
+                    }
+                    onMouseLeave={clearDayHover}
                     onKeyDown={(e) => {
                       if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -2815,10 +2951,75 @@ export function CalendarView({
                       ? colTheme.stripeColorClass
                       : null;
 
+                    const buildCompareHoverPayload = () => {
+                      const items: DayHoverItem[] = [];
+                      if (sharedHasContent && sharedEntry) {
+                        items.push({
+                          key: 'shared',
+                          sourceLabel: 'Shared Calendar',
+                          dotClassName: 'bg-slate-800',
+                          dayTag: sharedEntry.dayTag,
+                          topic: sharedEntry.topic,
+                          notes: sharedEntry.notes,
+                          standardCodes: (sharedEntry.standardIds || [])
+                            .map((id) => standardMap.get(id))
+                            .filter((s): s is StandardDoc =>
+                              Boolean(
+                                s &&
+                                  matchesNgssFilter(
+                                    s,
+                                    Boolean(calendar.isScience),
+                                    ngssFilter
+                                  )
+                              )
+                            )
+                            .map((s) => s.code),
+                          linkCount: sharedEntry.links?.length ?? 0,
+                          dateLocked: isEntryDateLocked(sharedEntry),
+                        });
+                      }
+                      if (colEntry && entryHasAnyContent(colEntry)) {
+                        const cTheme =
+                          TEACHER_COLOR_THEMES[compareColleague.colorKey] ||
+                          TEACHER_COLOR_THEMES.emerald;
+                        items.push({
+                          key: compareColleague.id,
+                          sourceLabel: compareColleague.displayName,
+                          dotClassName: cTheme.dotBg,
+                          dayTag: colEntry.dayTag,
+                          topic: colEntry.topic,
+                          notes: colEntry.notes,
+                          standardCodes: colStds.map((s) => s.code),
+                          linkCount: colEntry.links?.length ?? 0,
+                          dateLocked: isEntryDateLocked(colEntry),
+                        });
+                      }
+                      return {
+                        dateStr: cell.dateStr,
+                        nonStudentLabel: nonStudent
+                          ? `${
+                              nonStudent.type === 'pd'
+                                ? 'PD Day'
+                                : nonStudent.type === 'holiday'
+                                ? 'Holiday'
+                                : 'No School'
+                            } · ${nonStudent.label}`
+                          : undefined,
+                        items,
+                      };
+                    };
+
                     return (
                       <div
                         key={`comp-${cell.dateStr}`}
-                        onClick={() => onSelectDate(cell.dateStr, compareColleague.id)}
+                        onClick={() => {
+                          clearDayHover();
+                          onSelectDate(cell.dateStr, compareColleague.id);
+                        }}
+                        onMouseEnter={(e) =>
+                          scheduleDayHover(e.currentTarget, buildCompareHoverPayload)
+                        }
+                        onMouseLeave={clearDayHover}
                         className={`relative min-h-[132px] p-2.5 flex flex-col justify-between cursor-pointer hover:bg-slate-50/80 ${cellSurface} ${
                           !cell.isCurrentMonth ? 'opacity-80' : ''
                         }`}
@@ -3543,6 +3744,8 @@ export function CalendarView({
           onCopy={onCopyColleagueBlock}
         />
       )}
+
+      <DayHoverPopover preview={dayHoverPreview} />
     </div>
   );
 }

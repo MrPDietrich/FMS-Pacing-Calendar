@@ -56,6 +56,11 @@ import {
   type CopyColleagueSourceDay,
 } from './CopyColleagueBlockModal';
 import { CourseUnitsModal } from './CourseUnitsModal';
+import {
+  DayHoverPopover,
+  useDayHoverPreview,
+  type DayHoverItem,
+} from './DayHoverPopover';
 import { DayTagBadge, getDayTagTheme } from './DayTagBadge';
 import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
@@ -263,6 +268,12 @@ export function TeacherWorkspaceView({
     targetTeacher: CourseTeacherDoc;
   } | null>(null);
   const [unitsModalCalendarId, setUnitsModalCalendarId] = useState<string | null>(null);
+
+  const {
+    preview: dayHoverPreview,
+    schedulePreview: scheduleDayHover,
+    clearPreview: clearDayHover,
+  } = useDayHoverPreview(false);
 
   useEffect(() => {
     setOverlayColleagueKeys([]);
@@ -1194,17 +1205,65 @@ export function TeacherWorkspaceView({
                           : 'bg-white hover:bg-slate-50/90'
                         : 'bg-slate-50/90 text-slate-400 hover:bg-slate-100/70';
 
+                      const buildSplitHoverPayload = () => {
+                        const items: DayHoverItem[] = [];
+                        if (sharedEntry && entryHasAnyContent(sharedEntry)) {
+                          items.push({
+                            key: 'shared',
+                            sourceLabel: 'Shared Calendar',
+                            dotClassName: 'bg-slate-800',
+                            dayTag: sharedEntry.dayTag,
+                            topic: sharedEntry.topic,
+                            notes: sharedEntry.notes,
+                            standardCodes: sharedStds.map((s) => s.code),
+                            linkCount: sharedEntry.links?.length ?? 0,
+                            dateLocked: isEntryDateLocked(sharedEntry),
+                          });
+                        }
+                        if (personalEntry && entryHasAnyContent(personalEntry)) {
+                          items.push({
+                            key: pane.key,
+                            sourceLabel: pane.title,
+                            dotClassName: pane.theme.dotBg,
+                            dayTag: personalEntry.dayTag,
+                            topic: personalEntry.topic,
+                            notes: personalEntry.notes,
+                            standardCodes: resolvedStds.map((s) => s.code),
+                            linkCount: personalEntry.links?.length ?? 0,
+                            dateLocked: isEntryDateLocked(personalEntry),
+                          });
+                        }
+                        return {
+                          dateStr: cell.dateStr,
+                          nonStudentLabel: nonStudent
+                            ? `${
+                                nonStudent.type === 'pd'
+                                  ? 'PD Day'
+                                  : nonStudent.type === 'holiday'
+                                  ? 'Holiday'
+                                  : 'No School'
+                              } · ${nonStudent.label}`
+                            : undefined,
+                          items,
+                        };
+                      };
+
                       return (
                         <button
                           key={cell.dateStr}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            clearDayHover();
                             onOpenDayEditor(
                               activeCompareAssignment.calendar.id,
                               cell.dateStr,
                               pane.teacherId
-                            )
+                            );
+                          }}
+                          onMouseEnter={(e) =>
+                            scheduleDayHover(e.currentTarget, buildSplitHoverPayload)
                           }
+                          onMouseLeave={clearDayHover}
                           className={`relative text-left min-h-[112px] p-2 flex flex-col justify-between transition-colors cursor-pointer ${cellClasses} ${
                             !cell.isCurrentMonth ? 'opacity-80' : ''
                           }`}
@@ -1408,16 +1467,121 @@ export function TeacherWorkspaceView({
                       : 'bg-white hover:bg-slate-50/80'
                     : 'bg-slate-50/90 text-slate-400 hover:bg-slate-100/70';
 
+                  const buildUnifiedHoverPayload = () => {
+                    const items: DayHoverItem[] = [];
+                    for (const se of dayShared) {
+                      const cal = calendarById.get(se.calendarId);
+                      if (!cal) continue;
+                      const stdCodes = (se.standardIds || [])
+                        .map((id) => standardById.get(id))
+                        .filter((s): s is StandardDoc =>
+                          Boolean(s && matchesNgssFilter(s, cal.isScience, ngssFilter))
+                        )
+                        .map((s) => s.code);
+                      items.push({
+                        key: `sh-${se.id}`,
+                        sourceLabel: `${cal.name} · Shared`,
+                        dotClassName: 'bg-slate-800',
+                        dayTag: se.dayTag,
+                        topic: se.topic,
+                        notes: se.notes,
+                        standardCodes: stdCodes,
+                        linkCount: se.links?.length ?? 0,
+                        dateLocked: isEntryDateLocked(se),
+                      });
+                    }
+                    for (const te of dayMine) {
+                      const cal = calendarById.get(te.calendarId);
+                      const assignment = assignmentByCalendarId.get(te.calendarId);
+                      if (!cal || !assignment) continue;
+                      const cTheme =
+                        TEACHER_COLOR_THEMES[assignment.teacherDoc.colorKey] ||
+                        TEACHER_COLOR_THEMES.sky;
+                      const stdCodes = (te.standardIds || [])
+                        .map((id) => standardById.get(id))
+                        .filter((s): s is StandardDoc =>
+                          Boolean(s && matchesNgssFilter(s, cal.isScience, ngssFilter))
+                        )
+                        .map((s) => s.code);
+                      items.push({
+                        key: te.id,
+                        sourceLabel: cal.name,
+                        dotClassName: cTheme.dotBg,
+                        dayTag: te.dayTag,
+                        topic: te.topic,
+                        notes: te.notes,
+                        standardCodes: stdCodes,
+                        linkCount: te.links?.length ?? 0,
+                        dateLocked: isEntryDateLocked(te),
+                      });
+                    }
+                    if (isAdmin) {
+                      for (const ov of dayOverlays) {
+                        const oTheme =
+                          TEACHER_COLOR_THEMES[ov.colleague.colorKey] ||
+                          TEACHER_COLOR_THEMES.emerald;
+                        items.push({
+                          key: ov.key,
+                          sourceLabel: `${ov.colleague.displayName} · ${ov.calendar.name} (Overlay)`,
+                          dotClassName: oTheme.dotBg,
+                          dayTag: ov.entry.dayTag,
+                          topic: ov.entry.topic,
+                          notes: ov.entry.notes,
+                          standardCodes: (ov.entry.standardIds || [])
+                            .map((id) => standardById.get(id))
+                            .filter((s): s is StandardDoc =>
+                              Boolean(
+                                s &&
+                                  matchesNgssFilter(
+                                    s,
+                                    ov.calendar.isScience,
+                                    ngssFilter
+                                  )
+                              )
+                            )
+                            .map((s) => s.code),
+                          linkCount: ov.entry.links?.length ?? 0,
+                          dateLocked: isEntryDateLocked(ov.entry),
+                        });
+                      }
+                    }
+                    return {
+                      dateStr: cell.dateStr,
+                      nonStudentLabel: nonStudent
+                        ? `${
+                            nonStudent.type === 'pd'
+                              ? 'PD Day'
+                              : nonStudent.type === 'holiday'
+                              ? 'Holiday'
+                              : 'No School'
+                          } · ${nonStudent.label}`
+                        : undefined,
+                      unitTitles: dayUnits.map((u) => {
+                        const calName = calendarById.get(u.calendarId)?.name;
+                        return calName ? `${calName}: ${u.title}` : u.title;
+                      }),
+                      items,
+                    };
+                  };
+
                   return (
                     <div
                       key={cell.dateStr}
                       role="button"
                       tabIndex={0}
-                      onClick={() => handleEmptyOrMultiCourseDayClick(cell.dateStr)}
+                      onClick={() => {
+                        clearDayHover();
+                        handleEmptyOrMultiCourseDayClick(cell.dateStr);
+                      }}
+                      onMouseEnter={(e) =>
+                        scheduleDayHover(e.currentTarget, buildUnifiedHoverPayload)
+                      }
+                      onMouseLeave={clearDayHover}
                       onKeyDown={(e) => {
                         if (e.target !== e.currentTarget) return;
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
+                          clearDayHover();
                           handleEmptyOrMultiCourseDayClick(cell.dateStr);
                         }
                       }}
@@ -1902,6 +2066,8 @@ export function TeacherWorkspaceView({
           onDeleteUnit={onDeleteCourseUnit}
         />
       )}
+
+      <DayHoverPopover preview={dayHoverPreview} />
     </div>
   );
 }
