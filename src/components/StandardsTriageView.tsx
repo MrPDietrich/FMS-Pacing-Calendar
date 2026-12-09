@@ -161,6 +161,25 @@ export function StandardsTriageView({
   const [formType, setFormType] = useState<StandardType>('essential');
   const [formNgss, setFormNgss] = useState<NgssModel>('none');
   const [formSaving, setFormSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [clearError, setClearError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSearchQuery('');
+    setDomainFilter('all');
+    setGradeFilter('all');
+    setTypeFilter('all');
+    setBulkOpen(false);
+    setPullOpen(false);
+    setPacingPlanStd(null);
+    setClearConfirmOpen(false);
+    setEditorOpen(false);
+    setConfirmDeleteId(null);
+    setFormError(null);
+    setActionError(null);
+    setClearError(null);
+  }, [calendar?.id]);
 
   useEffect(() => {
     if (!editorOpen && !clearConfirmOpen) return;
@@ -290,6 +309,7 @@ export function StandardsTriageView({
     setFormDomain(defaultDomain);
     setFormType('essential');
     setFormNgss(calendar?.isScience ? 'integrated' : 'none');
+    setFormError(null);
     setEditorOpen(true);
   };
 
@@ -301,6 +321,7 @@ export function StandardsTriageView({
     setFormDomain(std.domain || 'General');
     setFormType(std.type);
     setFormNgss(std.ngssModel);
+    setFormError(null);
     setEditorOpen(true);
   };
 
@@ -308,6 +329,7 @@ export function StandardsTriageView({
     e.preventDefault();
     const normalizedCode = normalizeStandardCode(formCode);
     if (!calendar || !normalizedCode || !formDesc.trim()) return;
+    setFormError(null);
     setFormSaving(true);
     try {
       const payload = {
@@ -324,6 +346,10 @@ export function StandardsTriageView({
         await onCreateStandard(calendar.id, payload);
       }
       setEditorOpen(false);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Unable to save standard.'
+      );
     } finally {
       setFormSaving(false);
     }
@@ -373,7 +399,10 @@ export function StandardsTriageView({
           <button
             type="button"
             disabled={allCalendarStandards.length === 0}
-            onClick={() => setClearConfirmOpen(true)}
+            onClick={() => {
+              setClearError(null);
+              setClearConfirmOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -408,6 +437,19 @@ export function StandardsTriageView({
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-2 text-xs font-medium text-red-700">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-red-500 hover:text-red-800 cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Combination Grade Info Banner */}
       {(comboInfo.isCombo || calendar.category === 'SDC') && (
@@ -633,8 +675,18 @@ export function StandardsTriageView({
                       key={opt.type}
                       type="button"
                       title={opt.shortDesc}
-                      onClick={() => {
-                        if (!active) void onQuickClassify(std.id, opt.type);
+                      onClick={async () => {
+                        if (active) return;
+                        setActionError(null);
+                        try {
+                          await onQuickClassify(std.id, opt.type);
+                        } catch (err) {
+                          setActionError(
+                            err instanceof Error
+                              ? err.message
+                              : `Unable to update classification for ${std.code}.`
+                          );
+                        }
                       }}
                       className={`px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
                         active
@@ -662,9 +714,18 @@ export function StandardsTriageView({
                   <div className="inline-flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        void onDeleteStandard(std.id);
-                        setConfirmDeleteId(null);
+                      onClick={async () => {
+                        setActionError(null);
+                        try {
+                          await onDeleteStandard(std.id);
+                          setConfirmDeleteId(null);
+                        } catch (err) {
+                          setActionError(
+                            err instanceof Error
+                              ? err.message
+                              : `Unable to delete ${std.code}.`
+                          );
+                        }
                       }}
                       className="px-2 py-1 text-xs font-semibold text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
                     >
@@ -843,13 +904,19 @@ export function StandardsTriageView({
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
                 />
               </div>
+              {formError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+                  {formError}
+                </div>
+              )}
             </div>
 
             <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2.5">
               <button
                 type="button"
+                disabled={formSaving}
                 onClick={() => setEditorOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -899,6 +966,11 @@ export function StandardsTriageView({
                   </p>
                 </div>
               </div>
+              {clearError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+                  {clearError}
+                </div>
+              )}
             </div>
 
             <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
@@ -914,10 +986,17 @@ export function StandardsTriageView({
                 type="button"
                 disabled={clearingAll}
                 onClick={async () => {
+                  setClearError(null);
                   setClearingAll(true);
                   try {
                     await onClearAllStandards(allCalendarStandards.map((s) => s.id));
                     setClearConfirmOpen(false);
+                  } catch (err) {
+                    setClearError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Unable to clear calendar standards.'
+                    );
                   } finally {
                     setClearingAll(false);
                   }

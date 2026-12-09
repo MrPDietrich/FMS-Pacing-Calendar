@@ -114,6 +114,7 @@ export interface CourseTeacherDoc {
   shortLabel: string;
   colorKey: TeacherColorKey;
   order: number;
+  ownerEmail?: string;
   schoolYear: string;
   createdByUid: string;
   updatedBy: string;
@@ -195,6 +196,7 @@ export interface TeacherEntryDoc {
   labRoom?: LabRoomId;
   labEquipmentIds?: string[];
   dateLocked?: boolean;
+  ownerEmail?: string;
   schoolYear: string;
   updatedBy: string;
   updatedByUid: string;
@@ -205,6 +207,7 @@ export interface CourseUnitDoc {
   id: string;
   calendarId: string;
   teacherId?: string;
+  ownerEmail?: string;
   schoolYear: string;
   title: string;
   colorKey: TeacherColorKey;
@@ -239,6 +242,7 @@ export interface LessonDockItemDoc {
   title: string;
   teacherScope: TeacherScope;
   teacherId?: string;
+  ownerEmail?: string;
   sourceStartDate?: string;
   days: LessonDockDayPayload[];
   createdByUid: string;

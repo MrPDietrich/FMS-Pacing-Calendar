@@ -11,20 +11,13 @@ import {
 import type { BatchEntryOperation } from '../services/pacingService';
 import {
   findContiguousEntrySeries,
-  findContiguousPeTeacherSeries,
-  formatPeTeacherTopics,
   formatShortDate,
   getDatesInRange,
   getLockableAssessmentTags,
   getSchoolYearDateBounds,
   hasLockableAssessmentTag,
   isEntryDateLocked,
-  isPeSharedTeachersCourse,
-  parsePeTeacherTopics,
-  resolvePeSharedTeachers,
-  resolvePeTeacherStandardIds,
   sanitizeLessonLinks,
-  type ResolvedPeTeachers,
 } from './calendarUtils';
 
 export type ArrangeUnitMode = 'single' | 'block';
@@ -96,92 +89,50 @@ export function getArrangeInstructionalDays(
 
 export function entryHasContentForScope(
   entry: EntryDoc | undefined,
-  scope: TeacherScope,
-  peTeachers?: ResolvedPeTeachers
+  _scope: TeacherScope = 'all'
 ): boolean {
   if (!entry) return false;
-  if (scope === 'all') {
-    return Boolean(
-      entry.topic?.trim() ||
-        entry.notes?.trim() ||
-        entry.dayTag?.trim() ||
-        (entry.links?.length || 0) > 0 ||
-        (entry.standardIds?.length || 0) > 0 ||
-        (entry.johnsonStandardIds?.length || 0) > 0 ||
-        (entry.sancenStandardIds?.length || 0) > 0 ||
-        (entry.labEquipmentIds?.length || 0) > 0
-    );
-  }
-  const parsed = parsePeTeacherTopics(entry.topic, peTeachers);
-  const resolved = resolvePeTeacherStandardIds(entry, peTeachers);
-  if (scope === 'johnson') {
-    return Boolean(parsed.johnson.trim() || resolved.johnsonIds.length > 0);
-  }
-  return Boolean(parsed.sancen.trim() || resolved.sancenIds.length > 0);
+  return Boolean(
+    entry.topic?.trim() ||
+      entry.notes?.trim() ||
+      entry.dayTag?.trim() ||
+      (entry.links?.length || 0) > 0 ||
+      (entry.standardIds?.length || 0) > 0 ||
+      (entry.johnsonStandardIds?.length || 0) > 0 ||
+      (entry.sancenStandardIds?.length || 0) > 0 ||
+      (entry.labEquipmentIds?.length || 0) > 0
+  );
 }
 
 export function extractDockPayloadFromEntry(
   entry: EntryDoc,
-  scope: TeacherScope,
-  peTeachers?: ResolvedPeTeachers
+  _scope: TeacherScope = 'all'
 ): LessonDockDayPayload {
-  if (scope === 'all') {
-    const cleanLinks = sanitizeLessonLinks(entry.links);
-    return {
-      topic: entry.topic || '',
-      notes: entry.notes || '',
-      dayTag: entry.dayTag || '',
-      ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
-      standardIds: [...(entry.standardIds || [])],
-      ...(Array.isArray(entry.johnsonStandardIds)
-        ? { johnsonStandardIds: [...entry.johnsonStandardIds] }
-        : {}),
-      ...(Array.isArray(entry.sancenStandardIds)
-        ? { sancenStandardIds: [...entry.sancenStandardIds] }
-        : {}),
-      ...(entry.labRoom ? { labRoom: entry.labRoom } : {}),
-      ...(Array.isArray(entry.labEquipmentIds) && entry.labEquipmentIds.length > 0
-        ? { labEquipmentIds: [...entry.labEquipmentIds] }
-        : {}),
-      ...(isEntryDateLocked(entry) ? { dateLocked: true } : {}),
-    };
-  }
-
-  const parsed = parsePeTeacherTopics(entry.topic, peTeachers);
-  const resolved = resolvePeTeacherStandardIds(entry, peTeachers);
-  const otherScope: TeacherScope = scope === 'johnson' ? 'sancen' : 'johnson';
-  const otherHasContent = entryHasContentForScope(entry, otherScope, peTeachers);
-
+  const cleanLinks = sanitizeLessonLinks(entry.links);
   return {
-    topic: scope === 'johnson' ? parsed.johnson : parsed.sancen,
-    notes: otherHasContent ? '' : entry.notes || '',
-    dayTag: otherHasContent ? '' : entry.dayTag || '',
-    standardIds:
-      scope === 'johnson' ? [...resolved.johnsonIds] : [...resolved.sancenIds],
-    ...( !otherHasContent && isEntryDateLocked(entry) ? { dateLocked: true } : {}),
+    topic: entry.topic || '',
+    notes: entry.notes || '',
+    dayTag: entry.dayTag || '',
+    ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+    standardIds: [...(entry.standardIds || [])],
+    ...(Array.isArray(entry.johnsonStandardIds)
+      ? { johnsonStandardIds: [...entry.johnsonStandardIds] }
+      : {}),
+    ...(Array.isArray(entry.sancenStandardIds)
+      ? { sancenStandardIds: [...entry.sancenStandardIds] }
+      : {}),
+    ...(entry.labRoom ? { labRoom: entry.labRoom } : {}),
+    ...(Array.isArray(entry.labEquipmentIds) && entry.labEquipmentIds.length > 0
+      ? { labEquipmentIds: [...entry.labEquipmentIds] }
+      : {}),
+    ...(isEntryDateLocked(entry) ? { dateLocked: true } : {}),
   };
 }
 
-function makeDockTitle(
-  days: LessonDockDayPayload[],
-  scope: TeacherScope,
-  peTeachers?: ResolvedPeTeachers
-): string {
+function makeDockTitle(days: LessonDockDayPayload[]): string {
   const firstTopic = days.find((d) => d.topic.trim())?.topic.trim();
   const firstTag = days.find((d) => d.dayTag.trim())?.dayTag.trim();
   const base = firstTopic || firstTag || 'Untitled Lesson';
-  if (scope === 'johnson' && peTeachers) {
-    return `${peTeachers.teacher1Short}: ${base}`.slice(
-      0,
-      VALIDATION_LIMITS.LESSON_DOCK_TITLE_MAX
-    );
-  }
-  if (scope === 'sancen' && peTeachers) {
-    return `${peTeachers.teacher2Short}: ${base}`.slice(
-      0,
-      VALIDATION_LIMITS.LESSON_DOCK_TITLE_MAX
-    );
-  }
   return base.slice(0, VALIDATION_LIMITS.LESSON_DOCK_TITLE_MAX);
 }
 
@@ -220,175 +171,44 @@ function entryToWorking(entry: EntryDoc): WorkingEntryData {
   };
 }
 
-function mergeDayTags(a: string, b: string): string {
-  const parts = [...(a ? a.split(/\s*[+,]\s*/) : []), ...(b ? b.split(/\s*[+,]\s*/) : [])]
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const seen = new Set<string>();
-  const unique: string[] = [];
-  for (const p of parts) {
-    const u = p.toUpperCase();
-    if (!seen.has(u)) {
-      seen.add(u);
-      unique.push(p);
-    }
-  }
-  return unique.join(' + ').slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
-}
-
-function clearScopeFromWorking(
-  existing: WorkingEntryData | undefined,
-  scope: TeacherScope,
-  peTeachers?: ResolvedPeTeachers
-): WorkingEntryData | undefined {
-  if (!existing) return undefined;
-  if (scope === 'all') return undefined;
-
-  const parsed = parsePeTeacherTopics(existing.topic, peTeachers);
-  const resolved = resolvePeTeacherStandardIds(
-    {
-      topic: existing.topic,
-      standardIds: existing.standardIds,
-      johnsonStandardIds: existing.johnsonStandardIds,
-      sancenStandardIds: existing.sancenStandardIds,
-    },
-    peTeachers
-  );
-
-  const nextJ = scope === 'johnson' ? '' : parsed.johnson;
-  const nextS = scope === 'sancen' ? '' : parsed.sancen;
-  const nextJIds = scope === 'johnson' ? [] : resolved.johnsonIds;
-  const nextSIds = scope === 'sancen' ? [] : resolved.sancenIds;
-  const nextStandardIds = Array.from(
-    new Set([...nextJIds, ...nextSIds, ...resolved.unassignedSharedIds])
-  ).slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX);
-  const nextTopic = formatPeTeacherTopics(nextJ, nextS, parsed.other, peTeachers).slice(
-    0,
-    VALIDATION_LIMITS.ENTRY_TOPIC_MAX
-  );
-
-  const hasRemaining = Boolean(
-    nextTopic.trim() || nextStandardIds.length > 0
-  );
-  if (!hasRemaining) return undefined;
-
+function applyPayloadToWorking(payload: LessonDockDayPayload): WorkingEntryData {
+  const cleanDayTag = (payload.dayTag || '').slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
+  const cleanLinks = sanitizeLessonLinks(payload.links);
   return {
-    ...existing,
-    topic: nextTopic,
-    standardIds: nextStandardIds,
-    johnsonStandardIds: nextJIds,
-    sancenStandardIds: nextSIds,
-  };
-}
-
-function applyPayloadToWorking(
-  host: WorkingEntryData | undefined,
-  payload: LessonDockDayPayload,
-  scope: TeacherScope,
-  isPeCourse: boolean,
-  peTeachers?: ResolvedPeTeachers
-): WorkingEntryData {
-  if (scope === 'all' || !isPeCourse) {
-    const cleanDayTag = (payload.dayTag || '').slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
-    const cleanLinks = sanitizeLessonLinks(payload.links);
-    return {
-      topic: (payload.topic || '').slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
-      notes: (payload.notes || '').slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
-      dayTag: cleanDayTag,
-      ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
-      standardIds: [...(payload.standardIds || [])].slice(
-        0,
-        VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
-      ),
-      ...(Array.isArray(payload.johnsonStandardIds)
-        ? {
-            johnsonStandardIds: [...payload.johnsonStandardIds].slice(
-              0,
-              VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
-            ),
-          }
-        : {}),
-      ...(Array.isArray(payload.sancenStandardIds)
-        ? {
-            sancenStandardIds: [...payload.sancenStandardIds].slice(
-              0,
-              VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
-            ),
-          }
-        : {}),
-      ...(payload.labRoom ? { labRoom: payload.labRoom } : {}),
-      ...(Array.isArray(payload.labEquipmentIds) && payload.labEquipmentIds.length > 0
-        ? {
-            labEquipmentIds: [...payload.labEquipmentIds].slice(
-              0,
-              VALIDATION_LIMITS.ENTRY_LAB_EQUIPMENT_IDS_MAX
-            ),
-          }
-        : {}),
-      ...(payload.dateLocked && hasLockableAssessmentTag(cleanDayTag)
-        ? { dateLocked: true }
-        : {}),
-    };
-  }
-
-  const parsedHost = parsePeTeacherTopics(host?.topic, peTeachers);
-  const resolvedHost = resolvePeTeacherStandardIds(
-    host
+    topic: (payload.topic || '').slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+    notes: (payload.notes || '').slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+    dayTag: cleanDayTag,
+    ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+    standardIds: [...(payload.standardIds || [])].slice(
+      0,
+      VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+    ),
+    ...(Array.isArray(payload.johnsonStandardIds)
       ? {
-          topic: host.topic,
-          standardIds: host.standardIds,
-          johnsonStandardIds: host.johnsonStandardIds,
-          sancenStandardIds: host.sancenStandardIds,
+          johnsonStandardIds: [...payload.johnsonStandardIds].slice(
+            0,
+            VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+          ),
         }
-      : undefined,
-    peTeachers
-  );
-
-  // Allow placing a full dock item or another single-teacher payload cleanly
-  const cleanPayloadTopic = payload.topic.trim();
-  const nextJ = scope === 'johnson' ? cleanPayloadTopic : parsedHost.johnson;
-  const nextS = scope === 'sancen' ? cleanPayloadTopic : parsedHost.sancen;
-  const nextTopic = formatPeTeacherTopics(nextJ, nextS, parsedHost.other, peTeachers).slice(
-    0,
-    VALIDATION_LIMITS.ENTRY_TOPIC_MAX
-  );
-
-  const nextJIds =
-    scope === 'johnson'
-      ? [...(payload.standardIds || [])]
-      : resolvedHost.johnsonIds;
-  const nextSIds =
-    scope === 'sancen'
-      ? [...(payload.standardIds || [])]
-      : resolvedHost.sancenIds;
-
-  const nextStandardIds = Array.from(
-    new Set([...nextJIds, ...nextSIds, ...resolvedHost.unassignedSharedIds])
-  ).slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX);
-
-  const otherHasContent = Boolean(
-    (scope === 'johnson' ? parsedHost.sancen : parsedHost.johnson).trim() ||
-      parsedHost.other.trim() ||
-      (scope === 'johnson' ? resolvedHost.sancenIds : resolvedHost.johnsonIds).length > 0
-  );
-
-  const nextNotes = otherHasContent
-    ? host?.notes?.trim()
-      ? host.notes
-      : payload.notes
-    : payload.notes;
-  const nextDayTag = otherHasContent
-    ? mergeDayTags(host?.dayTag || '', payload.dayTag || '')
-    : payload.dayTag || '';
-
-  return {
-    topic: nextTopic,
-    notes: (nextNotes || '').slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
-    dayTag: (nextDayTag || '').slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
-    standardIds: nextStandardIds,
-    johnsonStandardIds: nextJIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
-    sancenStandardIds: nextSIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
-    ...(host?.dateLocked && hasLockableAssessmentTag(nextDayTag)
+      : {}),
+    ...(Array.isArray(payload.sancenStandardIds)
+      ? {
+          sancenStandardIds: [...payload.sancenStandardIds].slice(
+            0,
+            VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX
+          ),
+        }
+      : {}),
+    ...(payload.labRoom ? { labRoom: payload.labRoom } : {}),
+    ...(Array.isArray(payload.labEquipmentIds) && payload.labEquipmentIds.length > 0
+      ? {
+          labEquipmentIds: [...payload.labEquipmentIds].slice(
+            0,
+            VALIDATION_LIMITS.ENTRY_LAB_EQUIPMENT_IDS_MAX
+          ),
+        }
+      : {}),
+    ...(payload.dateLocked && hasLockableAssessmentTag(cleanDayTag)
       ? { dateLocked: true }
       : {}),
   };
@@ -432,22 +252,9 @@ export function resolveSourceDatesForArrange(params: {
   unitMode: ArrangeUnitMode;
   teacherScope: TeacherScope;
 }): string[] {
-  const { calendar, anchorDate, entries, yearConfig, unitMode, teacherScope } = params;
+  const { calendar, anchorDate, entries, yearConfig, unitMode } = params;
   if (unitMode === 'single') {
     return [anchorDate];
-  }
-  const isPe = isPeSharedTeachersCourse(calendar);
-  const peTeachers = isPe ? resolvePeSharedTeachers(calendar) : undefined;
-  if (isPe && teacherScope !== 'all') {
-    const series = findContiguousPeTeacherSeries(
-      calendar.id,
-      anchorDate,
-      teacherScope,
-      entries,
-      yearConfig.nonStudentDays,
-      peTeachers
-    );
-    return series.dates;
   }
   const series = findContiguousEntrySeries(
     calendar.id,
@@ -593,7 +400,6 @@ export function computePlaceSequencePlan(params: {
     entries,
     targetStartDate,
     incomingDays,
-    teacherScope,
     teacherId,
     externalLockedEntries = [],
     dropMode,
@@ -603,9 +409,7 @@ export function computePlaceSequencePlan(params: {
     undoLabel,
   } = params;
 
-  const isPe = isPeSharedTeachersCourse(calendar);
-  const effectiveScope: TeacherScope = !teacherId && isPe ? teacherScope : 'all';
-  const peTeachers = !teacherId && isPe ? resolvePeSharedTeachers(calendar) : undefined;
+  const effectiveScope: TeacherScope = 'all';
 
   const originalByDate = new Map<string, EntryDoc>();
   const workingByDate = new Map<string, WorkingEntryData>();
@@ -678,13 +482,7 @@ export function computePlaceSequencePlan(params: {
 
   // 4. Vacate source dates first
   for (const srcDate of vacateSourceDates) {
-    const cur = workingByDate.get(srcDate);
-    const cleared = clearScopeFromWorking(cur, effectiveScope, peTeachers);
-    if (cleared) {
-      workingByDate.set(srcDate, cleared);
-    } else {
-      workingByDate.delete(srcDate);
-    }
+    workingByDate.delete(srcDate);
   }
 
   const dockCreates: DockCreatePayload[] = [];
@@ -712,76 +510,35 @@ export function computePlaceSequencePlan(params: {
   const hasContentAtSlotForScope = (date: string): boolean => {
     const w = workingByDate.get(date);
     if (!w) return false;
-    if (effectiveScope === 'all') {
-      return Boolean(
-        w.topic.trim() ||
-          w.notes.trim() ||
-          w.dayTag.trim() ||
-          (w.links?.length || 0) > 0 ||
-          w.standardIds.length > 0 ||
-          (w.labEquipmentIds?.length || 0) > 0
-      );
-    }
-    const parsed = parsePeTeacherTopics(w.topic, peTeachers);
-    const resolved = resolvePeTeacherStandardIds(
-      {
-        topic: w.topic,
-        standardIds: w.standardIds,
-        johnsonStandardIds: w.johnsonStandardIds,
-        sancenStandardIds: w.sancenStandardIds,
-      },
-      peTeachers
+    return Boolean(
+      w.topic.trim() ||
+        w.notes.trim() ||
+        w.dayTag.trim() ||
+        (w.links?.length || 0) > 0 ||
+        w.standardIds.length > 0 ||
+        (w.labEquipmentIds?.length || 0) > 0
     );
-    return effectiveScope === 'johnson'
-      ? Boolean(parsed.johnson.trim() || resolved.johnsonIds.length > 0)
-      : Boolean(parsed.sancen.trim() || resolved.sancenIds.length > 0);
   };
 
   const extractSliceFromWorking = (w: WorkingEntryData): LessonDockDayPayload => {
-    if (effectiveScope === 'all') {
-      const cleanLinks = sanitizeLessonLinks(w.links);
-      return {
-        topic: w.topic,
-        notes: w.notes,
-        dayTag: w.dayTag,
-        ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
-        standardIds: [...w.standardIds],
-        ...(Array.isArray(w.johnsonStandardIds)
-          ? { johnsonStandardIds: [...w.johnsonStandardIds] }
-          : {}),
-        ...(Array.isArray(w.sancenStandardIds)
-          ? { sancenStandardIds: [...w.sancenStandardIds] }
-          : {}),
-        ...(w.labRoom ? { labRoom: w.labRoom } : {}),
-        ...(Array.isArray(w.labEquipmentIds) && w.labEquipmentIds.length > 0
-          ? { labEquipmentIds: [...w.labEquipmentIds] }
-          : {}),
-        ...(w.dateLocked ? { dateLocked: true } : {}),
-      };
-    }
-    const parsed = parsePeTeacherTopics(w.topic, peTeachers);
-    const resolved = resolvePeTeacherStandardIds(
-      {
-        topic: w.topic,
-        standardIds: w.standardIds,
-        johnsonStandardIds: w.johnsonStandardIds,
-        sancenStandardIds: w.sancenStandardIds,
-      },
-      peTeachers
-    );
-    const otherHasContent =
-      effectiveScope === 'johnson'
-        ? Boolean(parsed.sancen.trim() || resolved.sancenIds.length > 0)
-        : Boolean(parsed.johnson.trim() || resolved.johnsonIds.length > 0);
-
+    const cleanLinks = sanitizeLessonLinks(w.links);
     return {
-      topic: effectiveScope === 'johnson' ? parsed.johnson : parsed.sancen,
-      notes: otherHasContent ? '' : w.notes,
-      dayTag: otherHasContent ? '' : w.dayTag,
-      standardIds:
-        effectiveScope === 'johnson'
-          ? [...resolved.johnsonIds]
-          : [...resolved.sancenIds],
+      topic: w.topic,
+      notes: w.notes,
+      dayTag: w.dayTag,
+      ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+      standardIds: [...w.standardIds],
+      ...(Array.isArray(w.johnsonStandardIds)
+        ? { johnsonStandardIds: [...w.johnsonStandardIds] }
+        : {}),
+      ...(Array.isArray(w.sancenStandardIds)
+        ? { sancenStandardIds: [...w.sancenStandardIds] }
+        : {}),
+      ...(w.labRoom ? { labRoom: w.labRoom } : {}),
+      ...(Array.isArray(w.labEquipmentIds) && w.labEquipmentIds.length > 0
+        ? { labEquipmentIds: [...w.labEquipmentIds] }
+        : {}),
+      ...(w.dateLocked ? { dateLocked: true } : {}),
     };
   };
 
@@ -798,11 +555,7 @@ export function computePlaceSequencePlan(params: {
 
   // 6. Write incoming days onto targetSlots
   targetSlots.forEach((slotDate, idx) => {
-    const existingHost = workingByDate.get(slotDate);
-    workingByDate.set(
-      slotDate,
-      applyPayloadToWorking(existingHost, incomingDays[idx], effectiveScope, isPe, peTeachers)
-    );
+    workingByDate.set(slotDate, applyPayloadToWorking(incomingDays[idx]));
   });
 
   // 7. Handle displaced items according to dropMode ('dock' vs 'bump')
@@ -816,7 +569,7 @@ export function computePlaceSequencePlan(params: {
         id: dockId,
         calendarId: calendar.id,
         schoolYear: calendar.schoolYear,
-        title: makeDockTitle(daysPayload, effectiveScope, peTeachers),
+        title: makeDockTitle(daysPayload),
         teacherScope: effectiveScope,
         ...(teacherId ? { teacherId } : {}),
         sourceStartDate: displaced[0].origDate,
@@ -874,11 +627,7 @@ export function computePlaceSequencePlan(params: {
           });
         }
 
-        const existingHost = workingByDate.get(destDate);
-        workingByDate.set(
-          destDate,
-          applyPayloadToWorking(existingHost, current.slice, effectiveScope, isPe, peTeachers)
-        );
+        workingByDate.set(destDate, applyPayloadToWorking(current.slice));
 
         if (hasLockableAssessmentTag(current.slice.dayTag) && destDate > current.origDate) {
           affectedAssessments.push({
@@ -919,10 +668,8 @@ export function computeSendCalendarToDockPlan(params: {
   teacherScope: TeacherScope;
   teacherId?: string;
 }): ArrangeExecutionPlan {
-  const { calendar, yearConfig, entries, anchorDate, unitMode, teacherScope, teacherId } = params;
-  const isPe = isPeSharedTeachersCourse(calendar);
-  const effectiveScope: TeacherScope = !teacherId && isPe ? teacherScope : 'all';
-  const peTeachers = !teacherId && isPe ? resolvePeSharedTeachers(calendar) : undefined;
+  const { calendar, yearConfig, entries, anchorDate, unitMode, teacherId } = params;
+  const effectiveScope: TeacherScope = 'all';
 
   const originalByDate = new Map<string, EntryDoc>();
   const workingByDate = new Map<string, WorkingEntryData>();
@@ -946,7 +693,7 @@ export function computeSendCalendarToDockPlan(params: {
 
   for (const srcDate of sourceDates) {
     const srcEntry = originalByDate.get(srcDate);
-    if (!srcEntry || !entryHasContentForScope(srcEntry, effectiveScope, peTeachers)) {
+    if (!srcEntry || !entryHasContentForScope(srcEntry, effectiveScope)) {
       continue;
     }
     if (isEntryDateLocked(srcEntry)) {
@@ -956,7 +703,7 @@ export function computeSendCalendarToDockPlan(params: {
         `Cannot dock ${tags} on ${formatShortDate(srcDate)} because its date is locked.`
       );
     }
-    const payload = extractDockPayloadFromEntry(srcEntry, effectiveScope, peTeachers);
+    const payload = extractDockPayloadFromEntry(srcEntry, effectiveScope);
     daysPayload.push(payload);
     if (hasLockableAssessmentTag(payload.dayTag)) {
       affectedAssessments.push({
@@ -967,12 +714,7 @@ export function computeSendCalendarToDockPlan(params: {
       });
     }
 
-    const cleared = clearScopeFromWorking(workingByDate.get(srcDate), effectiveScope, peTeachers);
-    if (cleared) {
-      workingByDate.set(srcDate, cleared);
-    } else {
-      workingByDate.delete(srcDate);
-    }
+    workingByDate.delete(srcDate);
   }
 
   if (daysPayload.length === 0) {
@@ -982,7 +724,7 @@ export function computeSendCalendarToDockPlan(params: {
     );
   }
 
-  const title = makeDockTitle(daysPayload, effectiveScope, peTeachers);
+  const title = makeDockTitle(daysPayload);
   const dockCreate: DockCreatePayload = {
     id: makeDockId(),
     calendarId: calendar.id,
@@ -1031,14 +773,11 @@ export function computeCalendarToCalendarMovePlan(params: {
     targetStartDate,
     unitMode,
     dropMode,
-    teacherScope,
     teacherId,
     externalLockedEntries,
   } = params;
 
-  const isPe = isPeSharedTeachersCourse(calendar);
-  const effectiveScope: TeacherScope = !teacherId && isPe ? teacherScope : 'all';
-  const peTeachers = !teacherId && isPe ? resolvePeSharedTeachers(calendar) : undefined;
+  const effectiveScope: TeacherScope = 'all';
 
   const sourceDates = resolveSourceDatesForArrange({
     calendar,
@@ -1062,9 +801,9 @@ export function computeCalendarToCalendarMovePlan(params: {
   const validSourceDates: string[] = [];
   for (const d of sourceDates) {
     const entry = byDate.get(d);
-    if (!entry || !entryHasContentForScope(entry, effectiveScope, peTeachers)) continue;
+    if (!entry || !entryHasContentForScope(entry, effectiveScope)) continue;
     validSourceDates.push(d);
-    incomingDays.push(extractDockPayloadFromEntry(entry, effectiveScope, peTeachers));
+    incomingDays.push(extractDockPayloadFromEntry(entry, effectiveScope));
   }
 
   if (incomingDays.length === 0) {
@@ -1074,7 +813,7 @@ export function computeCalendarToCalendarMovePlan(params: {
     );
   }
 
-  const label = makeDockTitle(incomingDays, effectiveScope, peTeachers);
+  const label = makeDockTitle(incomingDays);
   return computePlaceSequencePlan({
     calendar,
     yearConfig,
@@ -1114,8 +853,7 @@ export function computeDockToCalendarPlacePlan(params: {
     teacherId,
     externalLockedEntries,
   } = params;
-  const isPe = isPeSharedTeachersCourse(calendar);
-  const effectiveScope: TeacherScope = !teacherId && isPe ? dockItem.teacherScope : 'all';
+  const effectiveScope: TeacherScope = 'all';
 
   return computePlaceSequencePlan({
     calendar,

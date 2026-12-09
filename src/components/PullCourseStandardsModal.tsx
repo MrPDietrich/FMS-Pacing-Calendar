@@ -171,7 +171,7 @@ export function PullCourseStandardsModal({
     const set = new Set<string>();
     for (const s of standards) {
       if (s.calendarId === targetCalendar.id) {
-        set.add(s.code.trim().toLowerCase());
+        set.add(normalizeStandardCode(s.code).toLowerCase());
       }
     }
     return set;
@@ -259,7 +259,7 @@ export function PullCourseStandardsModal({
     let skippedExisting = 0;
 
     for (const s of sorted) {
-      const codeKey = s.code.trim().toLowerCase();
+      const codeKey = normalizeStandardCode(s.code).toLowerCase();
       if (!codeKey) continue;
       if (targetExistingCodes.has(codeKey)) {
         if (!seenInImport.has(codeKey)) {

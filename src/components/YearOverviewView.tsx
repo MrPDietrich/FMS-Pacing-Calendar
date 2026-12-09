@@ -53,6 +53,7 @@ type VerificationFilter =
   | 'unscheduled';
 
 interface YearOverviewViewProps {
+  isAdmin?: boolean;
   calendar: CalendarDoc | undefined;
   yearConfig: SchoolYearConfigDoc;
   standards: StandardDoc[];
@@ -64,7 +65,7 @@ interface YearOverviewViewProps {
   onChangeViewTeacherId?: (teacherId: string | null) => void;
   ngssFilter: NgssFilter;
   onChangeNgssFilter: (next: NgssFilter) => void;
-  onJumpToDate: (dateStr: string) => void;
+  onJumpToDate: (dateStr: string, targetTeacherId?: string) => void;
   onOpenDistrictSettings: () => void;
   onUpdatePacingPlan: (
     standardId: string,
@@ -98,6 +99,7 @@ interface QuarterCellStats {
 }
 
 export function YearOverviewView({
+  isAdmin = false,
   calendar,
   yearConfig,
   standards,
@@ -129,6 +131,20 @@ export function YearOverviewView({
   const [resettingBusy, setResettingBusy] = useState(false);
   const [verifyingStdId, setVerifyingStdId] = useState<string | null>(null);
   const [batchVerifying, setBatchVerifying] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTypeFilter('all');
+    setGradeFilter('all');
+    setVerificationFilter('all');
+    setUnitFilter('all');
+    setSearchQuery('');
+    setEditingPlanStd(null);
+    setResettingStd(null);
+    setActionError(null);
+    setResetError(null);
+  }, [calendar?.id]);
 
   useEffect(() => {
     if (!resettingStd) return;
@@ -566,10 +582,12 @@ export function YearOverviewView({
     setResettingStd(std);
     setResetMode('clear_all');
     setDeleteSoloDayEntries(true);
+    setResetError(null);
   };
 
   const handleConfirmReset = async () => {
     if (!resettingStd) return;
+    setResetError(null);
     setResettingBusy(true);
     try {
       await onResetStandardRecord(resettingStd.id, {
@@ -579,6 +597,10 @@ export function YearOverviewView({
         teacherScope: usesSubCalendars ? effectiveScope : null,
       });
       setResettingStd(null);
+    } catch (err) {
+      setResetError(
+        err instanceof Error ? err.message : 'Unable to reset standard record.'
+      );
     } finally {
       setResettingBusy(false);
     }
@@ -655,7 +677,7 @@ export function YearOverviewView({
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
-              All Teachers (Combined)
+              {isAdmin ? 'All Teachers (Combined)' : 'Combined (Shared + Mine)'}
             </button>
             {calCourseTeachers.map((teacher) => {
               const tTheme =
@@ -778,9 +800,16 @@ export function YearOverviewView({
               type="button"
               disabled={batchVerifying}
               onClick={async () => {
+                setActionError(null);
                 setBatchVerifying(true);
                 try {
                   await onBatchVerifyStandards(pendingVerifyItems);
+                } catch (err) {
+                  setActionError(
+                    err instanceof Error
+                      ? err.message
+                      : 'Unable to verify scheduled standards.'
+                  );
                 } finally {
                   setBatchVerifying(false);
                 }
@@ -794,6 +823,19 @@ export function YearOverviewView({
             </button>
           )}
         </div>
+
+        {actionError && (
+          <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 flex items-center justify-between gap-2 text-xs font-medium text-red-700">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-red-500 hover:text-red-800 cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <button
@@ -1062,7 +1104,14 @@ export function YearOverviewView({
                     <div className="space-y-1">
                       <button
                         type="button"
-                        onClick={() => onJumpToDate(first)}
+                        onClick={() =>
+                          onJumpToDate(
+                            first,
+                            effectiveScope === '__shared__'
+                              ? 'shared'
+                              : effectiveScope ?? undefined
+                          )
+                        }
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 font-medium text-slate-800 transition-colors cursor-pointer"
                         title="Jump to first scheduled date in this quarter"
                       >
@@ -1214,9 +1263,16 @@ export function YearOverviewView({
                               type="button"
                               disabled={verifyingStdId === std.id}
                               onClick={async () => {
+                                setActionError(null);
                                 setVerifyingStdId(std.id);
                                 try {
                                   await onVerifyStandardActualDays(std.id, totalDays);
+                                } catch (err) {
+                                  setActionError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : `Unable to verify ${std.code}.`
+                                  );
                                 } finally {
                                   setVerifyingStdId(null);
                                 }
@@ -1413,6 +1469,11 @@ export function YearOverviewView({
                   This will clear the saved plan, verification status, and reflection note for{' '}
                   <span className="font-semibold text-slate-800">{resettingStd.code}</span>.
                 </p>
+              )}
+              {resetError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+                  {resetError}
+                </div>
               )}
             </div>
 

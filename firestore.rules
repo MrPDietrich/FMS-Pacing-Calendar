@@ -25,6 +25,25 @@ service cloud.firestore {
         id.matches('^[a-z0-9._%+\\-]+@gonzales\\.k12\\.ca\\.us$');
     }
 
+    function currentUserEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidOwnerScopeEmail(email) {
+      return email is string && (
+        email == '__shared__' ||
+        email == '__unassigned__' ||
+        isValidEmailId(email)
+      );
+    }
+
+    function isValidPersonalOwnerEmail(email) {
+      return email is string && (
+        email == '__unassigned__' ||
+        isValidEmailId(email)
+      );
+    }
+
     function isValidSchoolYear(sy) {
       return sy is string && sy.size() == 9 && sy.matches('^20[2-4][0-9]-20[2-4][0-9]$');
     }
@@ -338,12 +357,12 @@ service cloud.firestore {
 
     function isValidLessonDockItem(data, itemId) {
       return data.keys().hasAll([
-          'id', 'calendarId', 'schoolYear', 'title', 'teacherScope', 'days',
+          'id', 'calendarId', 'schoolYear', 'title', 'teacherScope', 'ownerEmail', 'days',
           'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'calendarId', 'schoolYear', 'title', 'teacherScope', 'teacherId', 'sourceStartDate', 'days',
-          'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
+          'id', 'calendarId', 'schoolYear', 'title', 'teacherScope', 'teacherId', 'ownerEmail',
+          'sourceStartDate', 'days', 'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         data.id is string && data.id == itemId &&
         isValidId(data.calendarId) &&
@@ -351,6 +370,11 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         data.teacherScope in ['all', 'johnson', 'sancen'] &&
         (!('teacherId' in data) || isValidId(data.teacherId)) &&
+        isValidOwnerScopeEmail(data.ownerEmail) &&
+        (
+          (!('teacherId' in data) && data.ownerEmail == '__shared__') ||
+          ('teacherId' in data && isValidPersonalOwnerEmail(data.ownerEmail))
+        ) &&
         (!('sourceStartDate' in data) || isValidDateStr(data.sourceStartDate)) &&
         data.days is list && data.days.size() >= 1 && data.days.size() <= 60 &&
         isValidLessonDockDay(data.days[0]) &&
@@ -371,12 +395,12 @@ service cloud.firestore {
     function isValidCourseTeacher(data, teacherDocId) {
       return data.keys().hasAll([
           'id', 'calendarId', 'teacherKey', 'displayName', 'shortLabel',
-          'colorKey', 'order', 'schoolYear',
+          'colorKey', 'order', 'ownerEmail', 'schoolYear',
           'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'id', 'calendarId', 'teacherKey', 'displayName', 'shortLabel',
-          'colorKey', 'order', 'schoolYear',
+          'colorKey', 'order', 'ownerEmail', 'schoolYear',
           'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         isValidId(data.id) && data.id == teacherDocId &&
@@ -386,6 +410,7 @@ service cloud.firestore {
         data.shortLabel is string && data.shortLabel.size() >= 1 && data.shortLabel.size() <= 16 &&
         isValidTeacherColorKey(data.colorKey) &&
         data.order is int && data.order >= 0 && data.order <= 100 &&
+        isValidPersonalOwnerEmail(data.ownerEmail) &&
         isValidSchoolYear(data.schoolYear) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120 &&
@@ -395,16 +420,17 @@ service cloud.firestore {
 
     function isValidTeacherEntry(data, entryId) {
       return data.keys().hasAll([
-          'calendarId', 'teacherId', 'date', 'topic', 'notes', 'standardIds',
+          'calendarId', 'teacherId', 'ownerEmail', 'date', 'topic', 'notes', 'standardIds',
           'schoolYear', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'calendarId', 'teacherId', 'date', 'topic', 'notes', 'dayTag', 'links', 'standardIds',
+          'calendarId', 'teacherId', 'ownerEmail', 'date', 'topic', 'notes', 'dayTag', 'links', 'standardIds',
           'labRoom', 'labEquipmentIds', 'dateLocked',
           'schoolYear', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         isValidId(data.calendarId) &&
         isValidId(data.teacherId) &&
+        isValidPersonalOwnerEmail(data.ownerEmail) &&
         isValidDateStr(data.date) &&
         entryId == (data.calendarId + '__' + data.teacherId + '__' + data.date) &&
         data.topic is string && data.topic.size() <= 160 &&
@@ -432,16 +458,21 @@ service cloud.firestore {
 
     function isValidCourseUnit(data, unitId) {
       return data.keys().hasAll([
-          'id', 'calendarId', 'schoolYear', 'title', 'colorKey', 'startDate', 'endDate',
+          'id', 'calendarId', 'ownerEmail', 'schoolYear', 'title', 'colorKey', 'startDate', 'endDate',
           'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'calendarId', 'teacherId', 'schoolYear', 'title', 'colorKey', 'startDate', 'endDate',
+          'id', 'calendarId', 'teacherId', 'ownerEmail', 'schoolYear', 'title', 'colorKey', 'startDate', 'endDate',
           'notes', 'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         isValidId(data.id) && data.id == unitId &&
         isValidId(data.calendarId) &&
         (!('teacherId' in data) || isValidId(data.teacherId)) &&
+        isValidOwnerScopeEmail(data.ownerEmail) &&
+        (
+          (!('teacherId' in data) && data.ownerEmail == '__shared__') ||
+          ('teacherId' in data && isValidPersonalOwnerEmail(data.ownerEmail))
+        ) &&
         isValidSchoolYear(data.schoolYear) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
         isValidTeacherColorKey(data.colorKey) &&
@@ -507,26 +538,16 @@ service cloud.firestore {
         isValidCalendar(incoming(), calendarId) &&
         incoming().createdByUid == request.auth.uid &&
         ((incoming().schoolYear == '2026-2027' && isSeedCalendarId(calendarId)) || isAdmin());
-      allow update: if isValidId(calendarId) &&
+      allow update: if isAdmin() &&
+        isValidId(calendarId) &&
         isValidCalendar(incoming(), calendarId) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().schoolYear == existing().schoolYear &&
-        (
-          (
-            isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'category', 'isScience', 'isCombo', 'comboGrades',
-              'teacher1Name', 'teacher2Name', 'useTeacherSubCalendars',
-              'order', 'courseKey', 'updatedBy', 'updatedAt'
-            ])
-          ) ||
-          (
-            isAuthorizedStaff() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'teacher1Name', 'teacher2Name', 'useTeacherSubCalendars', 'updatedBy', 'updatedAt'
-            ])
-          )
-        );
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'isScience', 'isCombo', 'comboGrades',
+          'teacher1Name', 'teacher2Name', 'useTeacherSubCalendars',
+          'order', 'courseKey', 'updatedBy', 'updatedAt'
+        ]);
       allow delete: if isAdmin() && isValidId(calendarId);
     }
 
@@ -614,14 +635,20 @@ service cloud.firestore {
     }
 
     match /courseTeachers/{teacherDocId} {
-      allow get: if isAuthorizedStaff() && isValidId(teacherDocId);
-      allow list: if isAuthorizedStaff() && resource.data.schoolYear >= '2020';
-      allow create: if isAuthorizedStaff() &&
+      allow get: if isAuthorizedStaff() &&
+        isValidId(teacherDocId) &&
+        (
+          isAdmin() ||
+          (('ownerEmail' in existing()) && existing().ownerEmail == currentUserEmail())
+        );
+      allow list: if (isAdmin() && resource.data.schoolYear >= '2020') ||
+        (isAuthorizedStaff() && resource.data.ownerEmail == currentUserEmail());
+      allow create: if isAdmin() &&
         isValidId(teacherDocId) &&
         isValidCourseTeacher(incoming(), teacherDocId) &&
         incoming().createdByUid == request.auth.uid &&
         exists(/databases/$(database)/documents/calendars/$(incoming().calendarId));
-      allow update: if isAuthorizedStaff() &&
+      allow update: if isAdmin() &&
         isValidId(teacherDocId) &&
         isValidCourseTeacher(incoming(), teacherDocId) &&
         incoming().id == existing().id &&
@@ -629,20 +656,33 @@ service cloud.firestore {
         incoming().schoolYear == existing().schoolYear &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'teacherKey', 'displayName', 'shortLabel', 'colorKey', 'order',
+          'teacherKey', 'displayName', 'shortLabel', 'colorKey', 'order', 'ownerEmail',
           'updatedBy', 'updatedByUid', 'updatedAt'
         ]);
-      allow delete: if isAuthorizedStaff() && isValidId(teacherDocId);
+      allow delete: if isAdmin() && isValidId(teacherDocId);
     }
 
     match /teacherEntries/{entryId} {
-      allow get: if isAuthorizedStaff() && isValidId(entryId);
-      allow list: if isAuthorizedStaff() && resource.data.schoolYear >= '2020';
+      allow get: if isAuthorizedStaff() &&
+        isValidId(entryId) &&
+        (
+          isAdmin() ||
+          (('ownerEmail' in existing()) && existing().ownerEmail == currentUserEmail())
+        );
+      allow list: if (isAdmin() && resource.data.schoolYear >= '2020') ||
+        (isAuthorizedStaff() && resource.data.ownerEmail == currentUserEmail());
       allow create: if isAuthorizedStaff() &&
         isValidId(entryId) &&
         isValidTeacherEntry(incoming(), entryId) &&
         exists(/databases/$(database)/documents/calendars/$(incoming().calendarId)) &&
-        exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId));
+        exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)) &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerEmail == currentUserEmail() &&
+            get(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)).data.ownerEmail == currentUserEmail()
+          )
+        );
       allow update: if isAuthorizedStaff() &&
         isValidId(entryId) &&
         isValidTeacherEntry(incoming(), entryId) &&
@@ -650,23 +690,64 @@ service cloud.firestore {
         incoming().teacherId == existing().teacherId &&
         incoming().date == existing().date &&
         incoming().schoolYear == existing().schoolYear &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'topic', 'notes', 'dayTag', 'links', 'standardIds',
-          'labRoom', 'labEquipmentIds', 'dateLocked',
-          'updatedBy', 'updatedByUid', 'updatedAt'
-        ]);
-      allow delete: if isAuthorizedStaff() && isValidId(entryId);
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'topic', 'notes', 'dayTag', 'links', 'standardIds',
+              'labRoom', 'labEquipmentIds', 'dateLocked', 'ownerEmail',
+              'updatedBy', 'updatedByUid', 'updatedAt'
+            ])
+          ) ||
+          (
+            ('ownerEmail' in existing()) &&
+            existing().ownerEmail == currentUserEmail() &&
+            incoming().ownerEmail == existing().ownerEmail &&
+            exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)) &&
+            get(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)).data.ownerEmail == currentUserEmail() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'topic', 'notes', 'dayTag', 'links', 'standardIds',
+              'labRoom', 'labEquipmentIds', 'dateLocked',
+              'updatedBy', 'updatedByUid', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAuthorizedStaff() &&
+        isValidId(entryId) &&
+        (
+          isAdmin() ||
+          (('ownerEmail' in existing()) && existing().ownerEmail == currentUserEmail())
+        );
     }
 
     match /courseUnits/{unitId} {
-      allow get: if isAuthorizedStaff() && isValidId(unitId);
-      allow list: if isAuthorizedStaff() && resource.data.schoolYear >= '2020';
+      allow get: if isAuthorizedStaff() &&
+        isValidId(unitId) &&
+        (
+          isAdmin() ||
+          (('ownerEmail' in existing()) && existing().ownerEmail in ['__shared__', currentUserEmail()])
+        );
+      allow list: if (isAdmin() && resource.data.schoolYear >= '2020') ||
+        (isAuthorizedStaff() && resource.data.ownerEmail in ['__shared__', currentUserEmail()]);
       allow create: if isAuthorizedStaff() &&
         isValidId(unitId) &&
         isValidCourseUnit(incoming(), unitId) &&
         incoming().createdByUid == request.auth.uid &&
         exists(/databases/$(database)/documents/calendars/$(incoming().calendarId)) &&
-        (!('teacherId' in incoming()) || exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)));
+        (
+          (!('teacherId' in incoming()) && incoming().ownerEmail == '__shared__') ||
+          (
+            'teacherId' in incoming() &&
+            exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)) &&
+            (
+              isAdmin() ||
+              (
+                incoming().ownerEmail == currentUserEmail() &&
+                get(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)).data.ownerEmail == currentUserEmail()
+              )
+            )
+          )
+        );
       allow update: if isAuthorizedStaff() &&
         isValidId(unitId) &&
         isValidCourseUnit(incoming(), unitId) &&
@@ -675,10 +756,38 @@ service cloud.firestore {
         incoming().schoolYear == existing().schoolYear &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'teacherId', 'title', 'colorKey', 'startDate', 'endDate', 'notes',
+          'teacherId', 'ownerEmail', 'title', 'colorKey', 'startDate', 'endDate', 'notes',
           'updatedBy', 'updatedByUid', 'updatedAt'
-        ]);
-      allow delete: if isAuthorizedStaff() && isValidId(unitId);
+        ]) &&
+        (
+          (
+            isAdmin() &&
+            (
+              !('teacherId' in incoming()) ||
+              ('teacherId' in existing() && incoming().teacherId == existing().teacherId) ||
+              exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId))
+            )
+          ) ||
+          (
+            ('ownerEmail' in existing()) &&
+            existing().ownerEmail in ['__shared__', currentUserEmail()] &&
+            (
+              (!('teacherId' in incoming()) && incoming().ownerEmail == '__shared__') ||
+              (
+                'teacherId' in incoming() &&
+                exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)) &&
+                incoming().ownerEmail == currentUserEmail() &&
+                get(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)).data.ownerEmail == currentUserEmail()
+              )
+            )
+          )
+        );
+      allow delete: if isAuthorizedStaff() &&
+        isValidId(unitId) &&
+        (
+          isAdmin() ||
+          (('ownerEmail' in existing()) && existing().ownerEmail in ['__shared__', currentUserEmail()])
+        );
     }
 
     match /labEquipment/{itemId} {
@@ -701,13 +810,33 @@ service cloud.firestore {
     }
 
     match /lessonDockItems/{itemId} {
-      allow get: if isAuthorizedStaff() && isValidId(itemId);
-      allow list: if isAuthorizedStaff() && resource.data.schoolYear >= '2020';
+      allow get: if isAuthorizedStaff() &&
+        isValidId(itemId) &&
+        (
+          isAdmin() ||
+          (('ownerEmail' in existing()) && existing().ownerEmail in ['__shared__', currentUserEmail()])
+        );
+      allow list: if (isAdmin() && resource.data.schoolYear >= '2020') ||
+        (isAuthorizedStaff() && resource.data.ownerEmail in ['__shared__', currentUserEmail()]);
       allow create: if isAuthorizedStaff() &&
         isValidId(itemId) &&
         isValidLessonDockItem(incoming(), itemId) &&
         incoming().createdByUid == request.auth.uid &&
-        exists(/databases/$(database)/documents/calendars/$(incoming().calendarId));
+        exists(/databases/$(database)/documents/calendars/$(incoming().calendarId)) &&
+        (
+          (!('teacherId' in incoming()) && incoming().ownerEmail == '__shared__') ||
+          (
+            'teacherId' in incoming() &&
+            exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)) &&
+            (
+              isAdmin() ||
+              (
+                incoming().ownerEmail == currentUserEmail() &&
+                get(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)).data.ownerEmail == currentUserEmail()
+              )
+            )
+          )
+        );
       allow update: if isAuthorizedStaff() &&
         isValidId(itemId) &&
         isValidLessonDockItem(incoming(), itemId) &&
@@ -716,10 +845,38 @@ service cloud.firestore {
         incoming().schoolYear == existing().schoolYear &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'teacherScope', 'teacherId', 'sourceStartDate', 'days',
+          'title', 'teacherScope', 'teacherId', 'ownerEmail', 'sourceStartDate', 'days',
           'updatedBy', 'updatedByUid', 'updatedAt'
-        ]);
-      allow delete: if isAuthorizedStaff() && isValidId(itemId);
+        ]) &&
+        (
+          (
+            isAdmin() &&
+            (
+              !('teacherId' in incoming()) ||
+              ('teacherId' in existing() && incoming().teacherId == existing().teacherId) ||
+              exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId))
+            )
+          ) ||
+          (
+            ('ownerEmail' in existing()) &&
+            existing().ownerEmail in ['__shared__', currentUserEmail()] &&
+            (
+              (!('teacherId' in incoming()) && incoming().ownerEmail == '__shared__') ||
+              (
+                'teacherId' in incoming() &&
+                exists(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)) &&
+                incoming().ownerEmail == currentUserEmail() &&
+                get(/databases/$(database)/documents/courseTeachers/$(incoming().teacherId)).data.ownerEmail == currentUserEmail()
+              )
+            )
+          )
+        );
+      allow delete: if isAuthorizedStaff() &&
+        isValidId(itemId) &&
+        (
+          isAdmin() ||
+          (('ownerEmail' in existing()) && existing().ownerEmail in ['__shared__', currentUserEmail()])
+        );
     }
 
     match /admins/{uid} {

@@ -616,6 +616,12 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Optional CourseTeacher document ID when docked from an individual teacher sub-calendar."
         },
+        "ownerEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Scoping key for per-teacher isolation: '__shared__' for course-wide dock items, lowercase district email for personal teacher items, or '__unassigned__'."
+        },
         "sourceStartDate": {
           "type": "string",
           "minLength": 10,
@@ -657,6 +663,7 @@
         "schoolYear",
         "title",
         "teacherScope",
+        "ownerEmail",
         "days",
         "createdByUid",
         "updatedBy",
@@ -711,6 +718,12 @@
           "type": "integer",
           "description": "Sort order among teachers assigned to this course (0-100)."
         },
+        "ownerEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Lowercase @gonzales.k12.ca.us Google account email (or '__unassigned__') that owns and can access this personal teacher sub-calendar."
+        },
         "schoolYear": {
           "type": "string",
           "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
@@ -748,6 +761,7 @@
         "shortLabel",
         "colorKey",
         "order",
+        "ownerEmail",
         "schoolYear",
         "createdByUid",
         "updatedBy",
@@ -820,6 +834,12 @@
           "type": "boolean",
           "description": "When true on a BM, PM, or CA assessment entry, prevents Arrange Mode from moving or overwriting this date."
         },
+        "ownerEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Synced lowercase owner email copied from the parent CourseTeacher document (or '__unassigned__') to enforce per-teacher isolation."
+        },
         "schoolYear": {
           "type": "string",
           "pattern": "^20[2-4][0-9]-20[2-4][0-9]$",
@@ -846,6 +866,7 @@
       "required": [
         "calendarId",
         "teacherId",
+        "ownerEmail",
         "date",
         "topic",
         "notes",
@@ -881,6 +902,12 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Optional CourseTeacher ID when scoped to an individual teacher sub-calendar."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Scoping key for per-teacher isolation: '__shared__' for course-wide unit containers, or lowercase district owner email / '__unassigned__' for teacher-specific units."
         },
         "schoolYear": {
           "type": "string",
@@ -945,6 +972,7 @@
       "required": [
         "id",
         "calendarId",
+        "ownerEmail",
         "schoolYear",
         "title",
         "colorKey",

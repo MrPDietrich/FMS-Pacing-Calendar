@@ -17,7 +17,6 @@ import {
   formatShortDate,
   hasLockableAssessmentTag,
   TEACHER_COLOR_THEMES,
-  type ResolvedPeTeachers,
 } from '../utils/calendarUtils';
 import { DayTagBadge } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
@@ -25,7 +24,6 @@ import { StandardCodePill } from './StandardBadge';
 interface LessonDockPanelProps {
   calendar: CalendarDoc;
   items: LessonDockItemDoc[];
-  peTeachers?: ResolvedPeTeachers;
   courseTeachers?: CourseTeacherDoc[];
   activeTeacherId?: string | null;
   standardMap: Map<string, StandardDoc>;
@@ -47,7 +45,6 @@ interface LessonDockPanelProps {
 export function LessonDockPanel({
   calendar,
   items,
-  peTeachers,
   courseTeachers = [],
   activeTeacherId = null,
   standardMap,
@@ -67,6 +64,7 @@ export function LessonDockPanel({
 }: LessonDockPanelProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const courseTeacherMap = new Map<string, CourseTeacherDoc>();
   for (const ct of courseTeachers) {
@@ -163,6 +161,11 @@ export function LessonDockPanel({
 
       {/* Docked Items List */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+        {deleteError && (
+          <div className="px-2.5 py-2 rounded-lg bg-red-50 border border-red-200 text-[11px] font-medium text-red-700">
+            {deleteError}
+          </div>
+        )}
         {calendarItems.length === 0 ? (
           <div className="py-8 px-4 text-center space-y-1.5">
             <Layers className="w-6 h-6 text-slate-300 mx-auto" />
@@ -199,12 +202,6 @@ export function LessonDockPanel({
             const courseTeacherTheme = courseTeacher
               ? TEACHER_COLOR_THEMES[courseTeacher.colorKey] || TEACHER_COLOR_THEMES.sky
               : null;
-            const peTeacherLabel =
-              !courseTeacher && item.teacherScope === 'johnson'
-                ? peTeachers?.teacher1Short || 'Teacher 1'
-                : !courseTeacher && item.teacherScope === 'sancen'
-                ? peTeachers?.teacher2Short || 'Teacher 2'
-                : null;
 
             return (
               <div
@@ -238,17 +235,6 @@ export function LessonDockPanel({
                           className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${courseTeacherTheme.badgeBg} ${courseTeacherTheme.badgeText} ${courseTeacherTheme.badgeBorder}`}
                         >
                           {courseTeacher.shortLabel}
-                        </span>
-                      )}
-                      {peTeacherLabel && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                            item.teacherScope === 'johnson'
-                              ? 'bg-sky-100 text-sky-900 border-sky-200'
-                              : 'bg-emerald-100 text-emerald-900 border-emerald-200'
-                          }`}
-                        >
-                          {peTeacherLabel}
                         </span>
                       )}
                       {item.sourceStartDate && (
@@ -313,7 +299,10 @@ export function LessonDockPanel({
                       <button
                         type="button"
                         disabled={deletingId === item.id}
-                        onClick={() => setConfirmDeleteId(null)}
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          setDeleteError(null);
+                        }}
                         className="px-2 py-1 text-[11px] font-semibold text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50 cursor-pointer"
                       >
                         Keep
@@ -322,10 +311,17 @@ export function LessonDockPanel({
                         type="button"
                         disabled={deletingId === item.id}
                         onClick={async () => {
+                          setDeleteError(null);
                           setDeletingId(item.id);
                           try {
                             await onDeleteDockItem(item.id);
                             setConfirmDeleteId(null);
+                          } catch (err) {
+                            setDeleteError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to remove lesson from dock.'
+                            );
                           } finally {
                             setDeletingId(null);
                           }
@@ -339,7 +335,10 @@ export function LessonDockPanel({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => setConfirmDeleteId(item.id)}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setConfirmDeleteId(item.id);
+                      }}
                       title="Remove from Lesson Dock"
                       className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors cursor-pointer"
                     >

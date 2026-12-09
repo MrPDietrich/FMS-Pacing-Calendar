@@ -201,6 +201,7 @@ export function DayEditorDrawer({
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Shared Science Lab Equipment state
   const [labRoom, setLabRoom] = useState<LabRoomId>('7-8-lab');
@@ -402,6 +403,7 @@ export function DayEditorDrawer({
     setQuickAddLabQty('');
     setQuickLabError(null);
     setLabManagerOpen(false);
+    setSaveError(null);
 
     const [anchorY, anchorM, anchorD] = dateStr.split('-').map(Number);
     const anchorDow = new Date(anchorY, anchorM - 1, anchorD).getDay();
@@ -446,13 +448,13 @@ export function DayEditorDrawer({
 
   useEffect(() => {
     function handleEsc(e: KeyboardEvent) {
-      if (e.key === 'Escape' && dateStr) {
+      if (e.key === 'Escape' && dateStr && !saving && !labManagerOpen) {
         onClose();
       }
     }
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [dateStr, onClose]);
+  }, [dateStr, saving, labManagerOpen, onClose]);
 
   const calendarStandards = useMemo(() => {
     if (!calendar) return [];
@@ -778,11 +780,16 @@ export function DayEditorDrawer({
           }
         : undefined;
 
+    setSaveError(null);
+    if (applyRangeOpen && rangeDates.length === 0) {
+      setSaveError('Select at least one instructional date in the range.');
+      return;
+    }
+
     setSaving(true);
     try {
       if (isEditingPersonalTeacher && activeTargetTeacher) {
         if (applyRangeOpen) {
-          if (rangeDates.length === 0) return;
           if (
             rangeDates.length === 1 &&
             removedSeriesDates.length === 0 &&
@@ -831,7 +838,6 @@ export function DayEditorDrawer({
       }
 
       if (applyRangeOpen) {
-        if (rangeDates.length === 0) return;
         if (rangeDates.length === 1 && removedSeriesDates.length === 0) {
           await onSaveSingleDay(
             rangeDates[0],
@@ -869,12 +875,17 @@ export function DayEditorDrawer({
         );
       }
       onClose();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Unable to save calendar entry.'
+      );
     } finally {
       setSaving(false);
     }
   };
 
   const handleDeleteSingleDay = async () => {
+    setSaveError(null);
     setSaving(true);
     try {
       if (isEditingPersonalTeacher && activeTargetTeacher && onDeleteTeacherDay) {
@@ -883,6 +894,10 @@ export function DayEditorDrawer({
         await onDeleteDay(dateStr);
       }
       onClose();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Unable to remove calendar entry.'
+      );
     } finally {
       setSaving(false);
     }
@@ -890,6 +905,7 @@ export function DayEditorDrawer({
 
   const handleDeleteWholeSeries = async () => {
     if (!detectedSeries) return;
+    setSaveError(null);
     setSaving(true);
     try {
       if (isEditingPersonalTeacher && activeTargetTeacher && onDeleteTeacherSeries) {
@@ -898,6 +914,10 @@ export function DayEditorDrawer({
         await onDeleteSeries(detectedSeries.dates);
       }
       onClose();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Unable to remove multi-day series.'
+      );
     } finally {
       setSaving(false);
     }
@@ -930,7 +950,7 @@ export function DayEditorDrawer({
     <div className="no-print fixed inset-0 z-50 flex justify-end">
       <div
         className="fixed inset-0 bg-slate-900/30 transition-opacity"
-        onClick={onClose}
+        onClick={() => !saving && onClose()}
         aria-hidden="true"
       />
 
@@ -962,9 +982,10 @@ export function DayEditorDrawer({
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             aria-label="Close day editor"
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer disabled:opacity-40"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1001,6 +1022,7 @@ export function DayEditorDrawer({
                       onClick={() => {
                         setTargetMode(ct.id);
                         setConfirmDelete(false);
+                        setSaveError(null);
                       }}
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                         active
@@ -1025,6 +1047,7 @@ export function DayEditorDrawer({
                   onClick={() => {
                     setTargetMode('shared');
                     setConfirmDelete(false);
+                    setSaveError(null);
                   }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                     resolvedTargetMode === 'shared'
@@ -1770,6 +1793,11 @@ export function DayEditorDrawer({
               {linkError}
             </div>
           )}
+          {saveError && (
+            <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+              {saveError}
+            </div>
+          )}
 
           {effectiveEntry && confirmDelete && isMultiDaySeries ? (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 space-y-2.5">
@@ -1845,8 +1873,9 @@ export function DayEditorDrawer({
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={onClose}
-                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>

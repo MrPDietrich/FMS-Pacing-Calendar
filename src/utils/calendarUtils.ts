@@ -108,7 +108,6 @@ export function buildDefaultSchoolYearConfig(
 }
 
 export type QuarterId = 'Q1' | 'Q2' | 'Q3' | 'Q4';
-export type SemesterId = 'S1' | 'S2';
 
 export function getQuarterForDate(
   dateStr: string,
@@ -126,12 +125,6 @@ export function getQuarterForDate(
       return id;
     }
   }
-  return null;
-}
-
-export function getSemesterForQuarter(quarter: QuarterId | null): SemesterId | null {
-  if (quarter === 'Q1' || quarter === 'Q2') return 'S1';
-  if (quarter === 'Q3' || quarter === 'Q4') return 'S2';
   return null;
 }
 
@@ -215,13 +208,6 @@ export interface ParsedPeTeacherTopics {
   sancen: string;
   other: string;
   hasTeacherEntries: boolean;
-}
-
-export function isPeSharedTeachersCourse(
-  _cal: Pick<CalendarDoc, 'id' | 'courseKey' | 'name' | 'category'> | undefined | null
-): boolean {
-  // All subjects—including 7th-8th Grade PE—now use the universal Teacher Sub-Calendar model.
-  return false;
 }
 
 export function formatPeTeacherShortLabel(name: string, fallback: string): string {
@@ -398,23 +384,6 @@ export function parsePeTeacherTopics(
     other: extraOtherParts.join(' / '),
     hasTeacherEntries: Boolean(johnson || sancen),
   };
-}
-
-export function formatPeTeacherTopics(
-  johnson: string,
-  sancen: string,
-  other = '',
-  teachers?: ResolvedPeTeachers
-): string {
-  const resolved = teachers ?? resolvePeSharedTeachers(undefined);
-  const parts: string[] = [];
-  const cleanOther = other.trim();
-  const cleanJ = johnson.trim();
-  const cleanS = sancen.trim();
-  if (cleanOther) parts.push(cleanOther);
-  if (cleanJ) parts.push(`${resolved.teacher1Short}: ${cleanJ}`);
-  if (cleanS) parts.push(`${resolved.teacher2Short}: ${cleanS}`);
-  return parts.join(' / ');
 }
 
 export function resolvePeTeacherStandardIds(
@@ -851,17 +820,6 @@ export function matchesNgssFilter(
   return standard.ngssModel === ngssFilter;
 }
 
-export type PacingVarianceStatus = 'unset' | 'increased' | 'decreased' | 'on-plan';
-
-export interface PacingVariance {
-  planned: number | null;
-  actual: number;
-  diff: number | null;
-  status: PacingVarianceStatus;
-  shortLabel: string;
-  longLabel: string;
-}
-
 export function getEffectivePlannedDays(
   plannedDays: number | null | undefined,
   actualDays: number
@@ -870,52 +828,6 @@ export function getEffectivePlannedDays(
     return Math.min(Math.max(0, Math.round(plannedDays)), 365);
   }
   return actualDays > 0 ? Math.min(Math.max(0, Math.round(actualDays)), 365) : null;
-}
-
-export function computeStandardPacingVariance(
-  plannedDays: number | null | undefined,
-  actualDays: number
-): PacingVariance {
-  const planned = getEffectivePlannedDays(plannedDays, actualDays);
-  if (planned === null) {
-    return {
-      planned: null,
-      actual: actualDays,
-      diff: null,
-      status: 'unset',
-      shortLabel: '—',
-      longLabel: 'Not Scheduled Yet',
-    };
-  }
-  const diff = actualDays - planned;
-  if (diff > 0) {
-    return {
-      planned,
-      actual: actualDays,
-      diff,
-      status: 'increased',
-      shortLabel: `+${diff}d`,
-      longLabel: `+${diff}d (Took Longer)`,
-    };
-  }
-  if (diff < 0) {
-    return {
-      planned,
-      actual: actualDays,
-      diff,
-      status: 'decreased',
-      shortLabel: `${diff}d`,
-      longLabel: `${diff}d (Took Less)`,
-    };
-  }
-  return {
-    planned,
-    actual: actualDays,
-    diff: 0,
-    status: 'on-plan',
-    shortLabel: 'On Plan',
-    longLabel: 'On Plan (0d)',
-  };
 }
 
 export interface EntrySeriesInfo {
@@ -1053,191 +965,7 @@ export function findContiguousEntrySeries(
   };
 }
 
-/**
- * Finds the contiguous multi-day lesson series for a single PE teacher ('johnson' or 'sancen')
- * containing `dateStr`, bridging weekends and district non-student days cleanly even when
- * the other teacher has different dates or overlaps.
- */
-export function findContiguousPeTeacherSeries(
-  calendarId: string,
-  dateStr: string,
-  teacher: 'johnson' | 'sancen',
-  entries: EntryDoc[],
-  nonStudentDays: NonStudentDay[] = [],
-  teachers?: ResolvedPeTeachers
-): EntrySeriesInfo {
-  const entryByDate = new Map<string, EntryDoc>();
-  for (const e of entries) {
-    if (e.calendarId === calendarId) {
-      entryByDate.set(e.date, e);
-    }
-  }
 
-  const getTeacherStdKey = (e: EntryDoc | undefined): string => {
-    if (!e) return '';
-    const resolved = resolvePeTeacherStandardIds(e, teachers);
-    const ids = teacher === 'johnson' ? resolved.johnsonIds : resolved.sancenIds;
-    return [...ids].sort().join('|');
-  };
-
-  const anchor = entryByDate.get(dateStr);
-  const anchorText = parsePeTeacherTopics(anchor?.topic, teachers)[teacher].trim();
-  const anchorStdKey = getTeacherStdKey(anchor);
-  if (!anchorText && !anchorStdKey) {
-    return { startDate: dateStr, endDate: dateStr, dates: [dateStr] };
-  }
-
-  const nonStudentSet = new Set(nonStudentDays.map((d) => d.date));
-  const seriesDates: string[] = [dateStr];
-
-  for (const direction of [-1, 1] as const) {
-    let steps = 1;
-    while (steps <= 120) {
-      const candidateDate = shiftIsoDate(dateStr, direction * steps);
-      const candidateEntry = entryByDate.get(candidateDate);
-      const candidateText = candidateEntry
-        ? parsePeTeacherTopics(candidateEntry.topic, teachers)[teacher].trim()
-        : '';
-      const candidateStdKey = getTeacherStdKey(candidateEntry);
-
-      if (candidateText || candidateStdKey) {
-        if (
-          candidateText === anchorText &&
-          candidateStdKey === anchorStdKey
-        ) {
-          seriesDates.push(candidateDate);
-          steps++;
-          continue;
-        }
-        break;
-      }
-
-      if (isWeekendIso(candidateDate) || nonStudentSet.has(candidateDate)) {
-        steps++;
-        continue;
-      }
-
-      break;
-    }
-  }
-
-  seriesDates.sort((a, b) => a.localeCompare(b));
-  return {
-    startDate: seriesDates[0],
-    endDate: seriesDates[seriesDates.length - 1],
-    dates: seriesDates,
-  };
-}
-
-export interface ScheduledStandardDayChange {
-  standard: StandardDoc;
-  oldCount: number;
-  newCount: number;
-  currentPlanned: number;
-}
-
-export function detectScheduledStandardDayChanges(
-  calendarId: string,
-  calendarEntries: EntryDoc[],
-  calendarStandards: StandardDoc[],
-  mutation:
-    | { type: 'single'; date: string; standardIds: string[] }
-    | { type: 'range'; dates: string[]; standardIds: string[]; clearDates?: string[] }
-    | { type: 'delete'; date: string }
-    | { type: 'deleteRange'; dates: string[] }
-    | {
-        type: 'batch';
-        ops: Array<
-          { kind: 'set'; date: string; standardIds: string[] } | { kind: 'delete'; date: string }
-        >;
-      }
-): ScheduledStandardDayChange[] {
-  const oldCounts = new Map<string, number>();
-  const simulated = new Map<string, string[]>();
-
-  for (const e of calendarEntries) {
-    if (e.calendarId !== calendarId) continue;
-    const uniqueIds = Array.from(new Set(e.standardIds));
-    simulated.set(e.date, uniqueIds);
-    for (const stdId of uniqueIds) {
-      oldCounts.set(stdId, (oldCounts.get(stdId) || 0) + 1);
-    }
-  }
-
-  if (mutation.type === 'single') {
-    simulated.set(mutation.date, Array.from(new Set(mutation.standardIds)));
-  } else if (mutation.type === 'range') {
-    const keepSet = new Set(mutation.dates);
-    if (mutation.clearDates) {
-      for (const clearDate of mutation.clearDates) {
-        if (!keepSet.has(clearDate)) {
-          simulated.delete(clearDate);
-        }
-      }
-    }
-    const clean = Array.from(new Set(mutation.standardIds));
-    for (const d of mutation.dates) {
-      simulated.set(d, clean);
-    }
-  } else if (mutation.type === 'delete') {
-    simulated.delete(mutation.date);
-  } else if (mutation.type === 'deleteRange') {
-    for (const d of mutation.dates) {
-      simulated.delete(d);
-    }
-  } else {
-    for (const op of mutation.ops) {
-      if (op.kind === 'delete') {
-        simulated.delete(op.date);
-      } else {
-        simulated.set(op.date, Array.from(new Set(op.standardIds)));
-      }
-    }
-  }
-
-  const newCounts = new Map<string, number>();
-  for (const ids of simulated.values()) {
-    for (const stdId of ids) {
-      newCounts.set(stdId, (newCounts.get(stdId) || 0) + 1);
-    }
-  }
-
-  const changes: ScheduledStandardDayChange[] = [];
-  for (const std of calendarStandards) {
-    if (std.calendarId !== calendarId) continue;
-    const oldC = oldCounts.get(std.id) || 0;
-    const newC = newCounts.get(std.id) || 0;
-
-    if (oldC > 0 && newC !== oldC) {
-      const currentPlanned =
-        typeof std.plannedDays === 'number' && Number.isFinite(std.plannedDays)
-          ? std.plannedDays
-          : oldC;
-      changes.push({
-        standard: std,
-        oldCount: oldC,
-        newCount: newC,
-        currentPlanned,
-      });
-    } else if (
-      oldC === 0 &&
-      newC > 0 &&
-      typeof std.plannedDays === 'number' &&
-      Number.isFinite(std.plannedDays) &&
-      std.plannedDays > 0 &&
-      std.plannedDays !== newC
-    ) {
-      changes.push({
-        standard: std,
-        oldCount: 0,
-        newCount: newC,
-        currentPlanned: std.plannedDays,
-      });
-    }
-  }
-
-  return changes;
-}
 
 export function normalizeStandardCode(code: string): string {
   const trimmed = code.trim();
@@ -2553,4 +2281,19 @@ export function getUnitsForDate(
   return units.filter((u) => dateStr >= u.startDate && dateStr <= u.endDate);
 }
 
-
+export function getNonStudentCellStyle(ns: NonStudentDay) {
+  if (ns.type === 'pd') {
+    return {
+      cell: 'bg-blue-100/95 hover:bg-blue-200/80',
+      stripe: 'bg-blue-900',
+      badge: 'bg-blue-900 text-white',
+      short: 'PD Day',
+    };
+  }
+  return {
+    cell: 'bg-yellow-200/90 hover:bg-yellow-300/80',
+    stripe: 'bg-yellow-400',
+    badge: 'bg-yellow-400 text-yellow-950 border border-yellow-500',
+    short: ns.type === 'holiday' ? 'Holiday' : 'No School',
+  };
+}

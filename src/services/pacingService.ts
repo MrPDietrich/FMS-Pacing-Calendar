@@ -254,6 +254,61 @@ export async function saveSchoolYearConfig(
   }
 }
 
+export const OWNER_SHARED_SENTINEL = '__shared__';
+export const OWNER_UNASSIGNED_SENTINEL = '__unassigned__';
+
+export function normalizeTeacherOwnerEmail(rawEmail?: string | null): string {
+  const clean = (rawEmail || '').trim().toLowerCase().slice(0, 120);
+  if (!clean) return OWNER_UNASSIGNED_SENTINEL;
+  if (clean === OWNER_SHARED_SENTINEL || clean === OWNER_UNASSIGNED_SENTINEL) {
+    return clean;
+  }
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0 || clean.indexOf('@', atIdx + 1) !== -1) {
+    throw new Error('Please enter a valid district email address.');
+  }
+  const domain = clean.slice(atIdx + 1);
+  if (ALLOWED_DOMAIN && domain !== ALLOWED_DOMAIN.toLowerCase()) {
+    throw new Error(`Owner email must end with @${ALLOWED_DOMAIN}.`);
+  }
+  return clean;
+}
+
+export function sanitizeOwnerEmailForStorage(rawEmail?: string | null): string {
+  const clean = (rawEmail || '').trim().toLowerCase().slice(0, 120);
+  if (!clean) return OWNER_UNASSIGNED_SENTINEL;
+  if (clean === OWNER_SHARED_SENTINEL || clean === OWNER_UNASSIGNED_SENTINEL) {
+    return clean;
+  }
+  const atIdx = clean.indexOf('@');
+  const domainSuffix = ALLOWED_DOMAIN ? ALLOWED_DOMAIN.toLowerCase() : '';
+  if (
+    atIdx > 0 &&
+    clean.indexOf('@', atIdx + 1) === -1 &&
+    (!domainSuffix || clean.slice(atIdx + 1) === domainSuffix)
+  ) {
+    return clean;
+  }
+  return OWNER_UNASSIGNED_SENTINEL;
+}
+
+async function resolveTeacherOwnerScopeEmail(
+  teacherId?: string,
+  explicitOwnerEmail?: string | null
+): Promise<string> {
+  if (!teacherId) return OWNER_SHARED_SENTINEL;
+  if (explicitOwnerEmail && explicitOwnerEmail.trim()) {
+    const sanitized = sanitizeOwnerEmailForStorage(explicitOwnerEmail);
+    if (sanitized !== OWNER_UNASSIGNED_SENTINEL) return sanitized;
+  }
+  const snap = await getDoc(doc(db, 'courseTeachers', teacherId));
+  if (snap.exists()) {
+    const ct = snap.data() as CourseTeacherDoc;
+    return sanitizeOwnerEmailForStorage(ct.ownerEmail);
+  }
+  return OWNER_UNASSIGNED_SENTINEL;
+}
+
 export interface YearBundle {
   config: SchoolYearConfigDoc;
   calendars: CalendarDoc[];
@@ -264,16 +319,52 @@ export interface YearBundle {
   courseUnits: CourseUnitDoc[];
 }
 
-export async function fetchYearBundle(schoolYear: string): Promise<YearBundle> {
+export interface FetchYearBundleOptions {
+  isAdmin?: boolean;
+  userEmail?: string | null;
+}
+
+export async function fetchYearBundle(
+  schoolYear: string,
+  options?: FetchYearBundleOptions
+): Promise<YearBundle> {
   try {
+    const adminMode = Boolean(options?.isAdmin);
+    const normalizedEmail = sanitizeOwnerEmailForStorage(options?.userEmail);
+    const hasPersonalEmail =
+      normalizedEmail !== OWNER_UNASSIGNED_SENTINEL &&
+      normalizedEmail !== OWNER_SHARED_SENTINEL;
+
     const [yearSnap, calSnap, stdSnap, entrySnap, ctSnap, teSnap, unitSnap] = await Promise.all([
       getDoc(doc(db, 'schoolYears', schoolYear)),
       getDocs(query(collection(db, 'calendars'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'standards'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'entries'), where('schoolYear', '==', schoolYear))),
-      getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '==', schoolYear))),
-      getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear))),
-      getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear))),
+      adminMode
+        ? getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '==', schoolYear)))
+        : hasPersonalEmail
+        ? getDocs(query(collection(db, 'courseTeachers'), where('ownerEmail', '==', normalizedEmail)))
+        : Promise.resolve(null),
+      adminMode
+        ? getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear)))
+        : hasPersonalEmail
+        ? getDocs(query(collection(db, 'teacherEntries'), where('ownerEmail', '==', normalizedEmail)))
+        : Promise.resolve(null),
+      adminMode
+        ? getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear)))
+        : hasPersonalEmail
+        ? getDocs(
+            query(
+              collection(db, 'courseUnits'),
+              where('ownerEmail', 'in', [OWNER_SHARED_SENTINEL, normalizedEmail])
+            )
+          )
+        : getDocs(
+            query(
+              collection(db, 'courseUnits'),
+              where('ownerEmail', '==', OWNER_SHARED_SENTINEL)
+            )
+          ),
     ]);
 
     const config: SchoolYearConfigDoc = yearSnap.exists()
@@ -304,17 +395,18 @@ export async function fetchYearBundle(schoolYear: string): Promise<YearBundle> {
       id: d.id,
     }));
 
-    const courseTeachers = ctSnap.docs
+    const courseTeachers = (ctSnap ? ctSnap.docs : [])
       .map((d) => ({ ...(d.data() as Omit<CourseTeacherDoc, 'id'>), id: d.id }))
+      .filter((t) => t.schoolYear === schoolYear)
       .sort((a, b) => a.order - b.order || a.displayName.localeCompare(b.displayName));
 
-    const teacherEntries = teSnap.docs.map((d) => ({
-      ...(d.data() as Omit<TeacherEntryDoc, 'id'>),
-      id: d.id,
-    }));
+    const teacherEntries = (teSnap ? teSnap.docs : [])
+      .map((d) => ({ ...(d.data() as Omit<TeacherEntryDoc, 'id'>), id: d.id }))
+      .filter((te) => te.schoolYear === schoolYear);
 
     const courseUnits = unitSnap.docs
       .map((d) => ({ ...(d.data() as Omit<CourseUnitDoc, 'id'>), id: d.id }))
+      .filter((u) => u.schoolYear === schoolYear)
       .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title));
 
     return { config, calendars, standards, entries, courseTeachers, teacherEntries, courseUnits };
@@ -333,7 +425,10 @@ export async function createNewSchoolYear(params: {
   const targetYear = targetConfig.schoolYear;
   const updatedBy = getStaffAttribution(user);
 
-  const sourceBundle = await fetchYearBundle(sourceSchoolYear);
+  const sourceBundle = await fetchYearBundle(sourceSchoolYear, {
+    isAdmin: true,
+    userEmail: user.email,
+  });
   const existingTargetSnap = await getDocs(
     query(collection(db, 'calendars'), where('schoolYear', '==', targetYear))
   );
@@ -483,9 +578,11 @@ export async function createNewSchoolYear(params: {
     query(collection(db, 'courseTeachers'), where('schoolYear', '==', targetYear))
   );
   const existingCtByCalAndKey = new Map<string, string>();
+  const targetTeacherOwnerById = new Map<string, string>();
   for (const d of existingTargetCtSnap.docs) {
     const data = d.data() as CourseTeacherDoc;
     existingCtByCalAndKey.set(`${data.calendarId}__${data.teacherKey}`, d.id);
+    targetTeacherOwnerById.set(d.id, sanitizeOwnerEmailForStorage(data.ownerEmail));
   }
 
   const teacherIdMap = new Map<string, string>();
@@ -497,18 +594,24 @@ export async function createNewSchoolYear(params: {
     shortLabel: string;
     colorKey: TeacherColorKey;
     order: number;
+    ownerEmail: string;
   }> = [];
 
   for (const srcCt of sourceBundle.courseTeachers) {
     const targetCalId = calendarIdMap.get(srcCt.calendarId);
     if (!targetCalId) continue;
+    const ownerEmail = sanitizeOwnerEmailForStorage(srcCt.ownerEmail);
     const existingCtId = existingCtByCalAndKey.get(`${targetCalId}__${srcCt.teacherKey}`);
     if (existingCtId) {
       teacherIdMap.set(srcCt.id, existingCtId);
+      if (!targetTeacherOwnerById.has(existingCtId)) {
+        targetTeacherOwnerById.set(existingCtId, ownerEmail);
+      }
       continue;
     }
     const newCtId = makeCourseTeacherId();
     teacherIdMap.set(srcCt.id, newCtId);
+    targetTeacherOwnerById.set(newCtId, ownerEmail);
     teachersToCreate.push({
       id: newCtId,
       calendarId: targetCalId,
@@ -517,6 +620,7 @@ export async function createNewSchoolYear(params: {
       shortLabel: srcCt.shortLabel,
       colorKey: srcCt.colorKey,
       order: srcCt.order,
+      ownerEmail,
     });
   }
 
@@ -538,6 +642,7 @@ export async function createNewSchoolYear(params: {
   const teacherEntryWrites: Array<{
     calendarId: string;
     teacherId: string;
+    ownerEmail: string;
     date: string;
     topic: string;
     notes: string;
@@ -605,10 +710,14 @@ export async function createNewSchoolYear(params: {
           targetConfig,
           standardIdMap
         );
+        const ownerEmail =
+          targetTeacherOwnerById.get(targetTeacherId) ||
+          sanitizeOwnerEmailForStorage(srcCt.ownerEmail);
         for (const p of plan) {
           teacherEntryWrites.push({
             calendarId: targetCalId,
             teacherId: targetTeacherId,
+            ownerEmail,
             date: p.date,
             topic: p.topic,
             notes: p.notes,
@@ -741,6 +850,7 @@ export async function createNewSchoolYear(params: {
         shortLabel: ct.shortLabel.slice(0, VALIDATION_LIMITS.TEACHER_SHORT_LABEL_MAX),
         colorKey: ct.colorKey,
         order: Math.min(Math.max(0, Math.round(ct.order)), 100),
+        ownerEmail: ct.ownerEmail,
         schoolYear: targetYear,
         createdByUid: user.uid,
         updatedBy,
@@ -780,6 +890,7 @@ export async function createNewSchoolYear(params: {
           ...(item.dateLocked && hasLockableAssessmentTag(item.dayTag)
             ? { dateLocked: true }
             : {}),
+          ownerEmail: item.ownerEmail,
           schoolYear: targetYear,
           updatedBy,
           updatedByUid: user.uid,
@@ -853,6 +964,9 @@ export async function createNewSchoolYear(params: {
         const newEnd = rawEnd >= newStart ? rawEnd : newStart;
         const unitId = makeCourseUnitId();
         const cleanNotes = (srcU.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
+        const unitOwnerEmail = mappedTeacherId
+          ? targetTeacherOwnerById.get(mappedTeacherId) || OWNER_UNASSIGNED_SENTINEL
+          : OWNER_SHARED_SENTINEL;
 
         unitsToCreate.push({
           id: unitId,
@@ -860,6 +974,7 @@ export async function createNewSchoolYear(params: {
             id: unitId,
             calendarId: targetCalId,
             ...(mappedTeacherId ? { teacherId: mappedTeacherId } : {}),
+            ownerEmail: unitOwnerEmail,
             schoolYear: targetYear,
             title: cleanTitle,
             colorKey: TEACHER_COLOR_KEYS.includes(srcU.colorKey) ? srcU.colorKey : 'indigo',
@@ -898,6 +1013,7 @@ export async function createNewSchoolYear(params: {
 
 export async function copyCoursePacingFromPriorYear(params: {
   user: User;
+  isAdmin?: boolean;
   sourceCalendarId: string;
   sourceSchoolYear: string;
   targetCalendarId: string;
@@ -909,6 +1025,7 @@ export async function copyCoursePacingFromPriorYear(params: {
 }): Promise<number> {
   const {
     user,
+    isAdmin = false,
     sourceCalendarId,
     sourceSchoolYear,
     targetCalendarId,
@@ -919,7 +1036,10 @@ export async function copyCoursePacingFromPriorYear(params: {
     overrideTargetStartDate,
   } = params;
 
-  const sourceBundle = await fetchYearBundle(sourceSchoolYear);
+  const sourceBundle = await fetchYearBundle(sourceSchoolYear, {
+    isAdmin,
+    userEmail: user.email,
+  });
   const srcCalendar = sourceBundle.calendars.find((c) => c.id === sourceCalendarId);
   const srcStandards = sourceBundle.standards.filter((s) => s.calendarId === sourceCalendarId);
   const srcEntries = sourceBundle.entries.filter((e) => e.calendarId === sourceCalendarId);
@@ -937,13 +1057,14 @@ export async function copyCoursePacingFromPriorYear(params: {
     if (tStd.sourceStandardId) {
       targetBySourceId.set(tStd.sourceStandardId, tStd.id);
     }
-    targetByCode.set(tStd.code.trim().toLowerCase(), tStd.id);
+    targetByCode.set(normalizeStandardCode(tStd.code).toLowerCase(), tStd.id);
   }
 
   const standardIdMap = new Map<string, string>();
   for (const sStd of srcStandards) {
     const matched =
-      targetBySourceId.get(sStd.id) || targetByCode.get(sStd.code.trim().toLowerCase());
+      targetBySourceId.get(sStd.id) ||
+      targetByCode.get(normalizeStandardCode(sStd.code).toLowerCase());
     if (matched) {
       standardIdMap.set(sStd.id, matched);
     }
@@ -1023,8 +1144,15 @@ export async function copyCoursePacingFromPriorYear(params: {
     }
 
     // Also copy Teacher Sub-Calendars and teacherEntries if source course used them
-    if (srcTeacherEntries.length > 0 && srcCourseTeachers.length > 0) {
-      if (srcCalendar?.useTeacherSubCalendars) {
+    const teacherIdMap = new Map<string, string>();
+    const targetTeacherOwnerById = new Map<string, string>();
+    const normalizedUserEmail = sanitizeOwnerEmailForStorage(user.email);
+    const hasPersonalUserEmail =
+      normalizedUserEmail !== OWNER_UNASSIGNED_SENTINEL &&
+      normalizedUserEmail !== OWNER_SHARED_SENTINEL;
+
+    if (srcCourseTeachers.length > 0 && (isAdmin || hasPersonalUserEmail)) {
+      if (isAdmin && srcCalendar?.useTeacherSubCalendars && srcTeacherEntries.length > 0) {
         await updateDoc(doc(db, 'calendars', targetCalendarId), {
           useTeacherSubCalendars: true,
           updatedBy,
@@ -1032,38 +1160,49 @@ export async function copyCoursePacingFromPriorYear(params: {
         });
       }
 
-      const existingTargetCtSnap = await getDocs(
-        query(collection(db, 'courseTeachers'), where('schoolYear', '==', targetSchoolYear))
-      );
+      const existingTargetCtSnap = isAdmin
+        ? await getDocs(
+            query(collection(db, 'courseTeachers'), where('schoolYear', '==', targetSchoolYear))
+          )
+        : await getDocs(
+            query(collection(db, 'courseTeachers'), where('ownerEmail', '==', normalizedUserEmail))
+          );
+
       const targetCtByKey = new Map<string, string>();
       for (const d of existingTargetCtSnap.docs) {
         const data = d.data() as CourseTeacherDoc;
-        if (data.calendarId === targetCalendarId) {
+        if (data.schoolYear === targetSchoolYear && data.calendarId === targetCalendarId) {
           targetCtByKey.set(data.teacherKey, d.id);
+          targetTeacherOwnerById.set(d.id, sanitizeOwnerEmailForStorage(data.ownerEmail));
         }
       }
 
-      const teacherIdMap = new Map<string, string>();
       const teachersToCreate: Array<{
         id: string;
         src: CourseTeacherDoc;
+        ownerEmail: string;
       }> = [];
 
       for (const srcCt of srcCourseTeachers) {
+        const ownerEmail = sanitizeOwnerEmailForStorage(srcCt.ownerEmail);
         const existingId = targetCtByKey.get(srcCt.teacherKey);
         if (existingId) {
           teacherIdMap.set(srcCt.id, existingId);
-        } else {
+          if (!targetTeacherOwnerById.has(existingId)) {
+            targetTeacherOwnerById.set(existingId, ownerEmail);
+          }
+        } else if (isAdmin) {
           const newId = makeCourseTeacherId();
           teacherIdMap.set(srcCt.id, newId);
-          teachersToCreate.push({ id: newId, src: srcCt });
+          targetTeacherOwnerById.set(newId, ownerEmail);
+          teachersToCreate.push({ id: newId, src: srcCt, ownerEmail });
         }
       }
 
       for (let i = 0; i < teachersToCreate.length; i += 15) {
         const chunk = teachersToCreate.slice(i, i + 15);
         const batch = writeBatch(db);
-        for (const { id, src } of chunk) {
+        for (const { id, src, ownerEmail } of chunk) {
           batch.set(doc(db, 'courseTeachers', id), {
             id,
             calendarId: targetCalendarId,
@@ -1072,6 +1211,7 @@ export async function copyCoursePacingFromPriorYear(params: {
             shortLabel: src.shortLabel.slice(0, VALIDATION_LIMITS.TEACHER_SHORT_LABEL_MAX),
             colorKey: TEACHER_COLOR_KEYS.includes(src.colorKey) ? src.colorKey : 'sky',
             order: Math.min(Math.max(0, Math.round(src.order)), 100),
+            ownerEmail,
             schoolYear: targetSchoolYear,
             createdByUid: user.uid,
             updatedBy,
@@ -1082,64 +1222,72 @@ export async function copyCoursePacingFromPriorYear(params: {
         await batch.commit();
       }
 
-      const teacherEntryWrites: Array<{
-        teacherId: string;
-        item: ReturnType<typeof buildInstructionalCopyPlan>[number];
-      }> = [];
+      if (srcTeacherEntries.length > 0) {
+        const teacherEntryWrites: Array<{
+          teacherId: string;
+          ownerEmail: string;
+          item: ReturnType<typeof buildInstructionalCopyPlan>[number];
+        }> = [];
 
-      for (const srcCt of srcCourseTeachers) {
-        const targetTeacherId = teacherIdMap.get(srcCt.id);
-        if (!targetTeacherId) continue;
-        const srcList = srcTeacherEntries
-          .filter((te) => te.teacherId === srcCt.id)
-          .map(teacherEntryToEntryDoc);
-        if (srcList.length === 0) continue;
-        const tPlan = buildInstructionalCopyPlan(
-          srcList,
-          sourceConfig,
-          targetConfig,
-          standardIdMap,
-          overrideTargetStartDate
-        );
-        for (const item of tPlan) {
-          teacherEntryWrites.push({ teacherId: targetTeacherId, item });
-          for (const id of item.standardIds) {
-            addCopiedStdDate(id, item.date);
+        for (const srcCt of srcCourseTeachers) {
+          const targetTeacherId = teacherIdMap.get(srcCt.id);
+          if (!targetTeacherId) continue;
+          const ownerEmail =
+            targetTeacherOwnerById.get(targetTeacherId) ||
+            sanitizeOwnerEmailForStorage(srcCt.ownerEmail);
+          if (!isAdmin && ownerEmail !== normalizedUserEmail) continue;
+          const srcList = srcTeacherEntries
+            .filter((te) => te.teacherId === srcCt.id)
+            .map(teacherEntryToEntryDoc);
+          if (srcList.length === 0) continue;
+          const tPlan = buildInstructionalCopyPlan(
+            srcList,
+            sourceConfig,
+            targetConfig,
+            standardIdMap,
+            overrideTargetStartDate
+          );
+          for (const item of tPlan) {
+            teacherEntryWrites.push({ teacherId: targetTeacherId, ownerEmail, item });
+            for (const id of item.standardIds) {
+              addCopiedStdDate(id, item.date);
+            }
           }
         }
-      }
 
-      for (let i = 0; i < teacherEntryWrites.length; i += 15) {
-        const chunk = teacherEntryWrites.slice(i, i + 15);
-        const batch = writeBatch(db);
-        for (const { teacherId, item } of chunk) {
-          const tEntryId = `${targetCalendarId}__${teacherId}__${item.date}`;
-          if (tEntryId.length > VALIDATION_LIMITS.ID_MAX) continue;
-          const cleanLinks = sanitizeLessonLinks(item.links);
-          batch.set(doc(db, 'teacherEntries', tEntryId), {
-            calendarId: targetCalendarId,
-            teacherId,
-            date: item.date,
-            topic: item.topic.slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
-            notes: item.notes.slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
-            dayTag: item.dayTag.slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
-            ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
-            standardIds: item.standardIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
-            ...buildLabFieldsPayload({
-              labRoom: item.labRoom,
-              labEquipmentIds: item.labEquipmentIds,
-            }),
-            ...(item.dateLocked && hasLockableAssessmentTag(item.dayTag)
-              ? { dateLocked: true }
-              : {}),
-            schoolYear: targetSchoolYear,
-            updatedBy,
-            updatedByUid: user.uid,
-            updatedAt: serverTimestamp(),
-          });
+        for (let i = 0; i < teacherEntryWrites.length; i += 15) {
+          const chunk = teacherEntryWrites.slice(i, i + 15);
+          const batch = writeBatch(db);
+          for (const { teacherId, ownerEmail, item } of chunk) {
+            const tEntryId = `${targetCalendarId}__${teacherId}__${item.date}`;
+            if (tEntryId.length > VALIDATION_LIMITS.ID_MAX) continue;
+            const cleanLinks = sanitizeLessonLinks(item.links);
+            batch.set(doc(db, 'teacherEntries', tEntryId), {
+              calendarId: targetCalendarId,
+              teacherId,
+              date: item.date,
+              topic: item.topic.slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
+              notes: item.notes.slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
+              dayTag: item.dayTag.slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX),
+              ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+              standardIds: item.standardIds.slice(0, VALIDATION_LIMITS.ENTRY_STANDARD_IDS_MAX),
+              ...buildLabFieldsPayload({
+                labRoom: item.labRoom,
+                labEquipmentIds: item.labEquipmentIds,
+              }),
+              ...(item.dateLocked && hasLockableAssessmentTag(item.dayTag)
+                ? { dateLocked: true }
+                : {}),
+              ownerEmail,
+              schoolYear: targetSchoolYear,
+              updatedBy,
+              updatedByUid: user.uid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+          totalCopiedCount += chunk.length;
         }
-        await batch.commit();
-        totalCopiedCount += chunk.length;
       }
     }
 
@@ -1160,40 +1308,33 @@ export async function copyCoursePacingFromPriorYear(params: {
         tgtNonSet
       );
       if (tgtDays.length > 0 && srcDays.length > 0) {
-        const srcTeacherIdMap = new Map<string, string>();
-        if (srcCourseTeachers.length > 0) {
-          const tgtCtSnap = await getDocs(
-            query(collection(db, 'courseTeachers'), where('schoolYear', '==', targetSchoolYear))
-          );
-          const tgtByKey = new Map<string, string>();
-          for (const d of tgtCtSnap.docs) {
-            const ct = d.data() as CourseTeacherDoc;
-            if (ct.calendarId === targetCalendarId) tgtByKey.set(ct.teacherKey, d.id);
-          }
-          for (const sct of srcCourseTeachers) {
-            const matchId = tgtByKey.get(sct.teacherKey);
-            if (matchId) srcTeacherIdMap.set(sct.id, matchId);
-          }
-        }
         const mapDateToTgt = (dStr: string) => {
           const found = srcDays.findIndex((d) => d >= dStr);
           const idx = found >= 0 ? found : srcDays.length - 1;
           return tgtDays[Math.min(idx, tgtDays.length - 1)];
         };
-        for (let i = 0; i < srcUnits.length; i += 15) {
-          const chunk = srcUnits.slice(i, i + 15);
-          const batch = writeBatch(db);
-          for (const srcU of chunk) {
-            const newStart = mapDateToTgt(srcU.startDate);
-            const rawEnd = mapDateToTgt(srcU.endDate);
-            const newEnd = rawEnd >= newStart ? rawEnd : newStart;
-            const unitId = makeCourseUnitId();
-            const mappedTeacherId = srcU.teacherId ? srcTeacherIdMap.get(srcU.teacherId) : undefined;
-            const cleanNotes = (srcU.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
-            batch.set(doc(db, 'courseUnits', unitId), {
+        const unitsToWrite: Array<{ id: string; data: Record<string, unknown> }> = [];
+        for (const srcU of srcUnits) {
+          const mappedTeacherId = srcU.teacherId ? teacherIdMap.get(srcU.teacherId) : undefined;
+          if (srcU.teacherId && !mappedTeacherId) continue;
+          const unitOwnerEmail = mappedTeacherId
+            ? targetTeacherOwnerById.get(mappedTeacherId) || OWNER_UNASSIGNED_SENTINEL
+            : OWNER_SHARED_SENTINEL;
+          if (!isAdmin && mappedTeacherId && unitOwnerEmail !== normalizedUserEmail) {
+            continue;
+          }
+          const newStart = mapDateToTgt(srcU.startDate);
+          const rawEnd = mapDateToTgt(srcU.endDate);
+          const newEnd = rawEnd >= newStart ? rawEnd : newStart;
+          const unitId = makeCourseUnitId();
+          const cleanNotes = (srcU.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
+          unitsToWrite.push({
+            id: unitId,
+            data: {
               id: unitId,
               calendarId: targetCalendarId,
               ...(mappedTeacherId ? { teacherId: mappedTeacherId } : {}),
+              ownerEmail: unitOwnerEmail,
               schoolYear: targetSchoolYear,
               title: srcU.title.trim().slice(0, VALIDATION_LIMITS.UNIT_TITLE_MAX),
               colorKey: TEACHER_COLOR_KEYS.includes(srcU.colorKey) ? srcU.colorKey : 'indigo',
@@ -1204,7 +1345,14 @@ export async function copyCoursePacingFromPriorYear(params: {
               updatedBy,
               updatedByUid: user.uid,
               updatedAt: serverTimestamp(),
-            });
+            },
+          });
+        }
+        for (let i = 0; i < unitsToWrite.length; i += 15) {
+          const chunk = unitsToWrite.slice(i, i + 15);
+          const batch = writeBatch(db);
+          for (const u of chunk) {
+            batch.set(doc(db, 'courseUnits', u.id), u.data);
           }
           await batch.commit();
         }
@@ -1927,6 +2075,25 @@ export async function importFullBackupPayload(
     handleFirestoreError(error, OperationType.WRITE, 'labEquipment');
   }
 
+  // Build teacherId -> ownerEmail map before restoring lessonDockItems, courseTeachers, teacherEntries, and courseUnits
+  const ctOwnerById = new Map<string, string>();
+  for (const d of existingCtSnap.docs) {
+    const data = d.data() as CourseTeacherDoc;
+    ctOwnerById.set(d.id, sanitizeOwnerEmailForStorage(data.ownerEmail));
+  }
+  for (const raw of payload.courseTeachers || []) {
+    const id = String(raw.id || '').trim();
+    if (!validIdRe.test(id)) continue;
+    const exists = existingCtIds.has(id);
+    if (!exists || mode === 'merge-overwrite') {
+      const resolved =
+        typeof raw.ownerEmail === 'string' && raw.ownerEmail.trim()
+          ? sanitizeOwnerEmailForStorage(raw.ownerEmail)
+          : ctOwnerById.get(id) || OWNER_UNASSIGNED_SENTINEL;
+      ctOwnerById.set(id, resolved);
+    }
+  }
+
   // 6. Restore Lesson Dock items (if present in backup)
   const dockCreates: Array<{ id: string; data: Record<string, unknown> }> = [];
   const dockUpdates: Array<{ id: string; data: Record<string, unknown> }> = [];
@@ -1964,6 +2131,10 @@ export async function importFullBackupPayload(
       typeof raw.teacherId === 'string' && validIdRe.test(raw.teacherId.trim())
         ? raw.teacherId.trim()
         : undefined;
+    const dockOwnerEmail = dockTeacherId
+      ? ctOwnerById.get(dockTeacherId) ||
+        sanitizeOwnerEmailForStorage(typeof raw.ownerEmail === 'string' ? raw.ownerEmail : undefined)
+      : OWNER_SHARED_SENTINEL;
     const rawDays = Array.isArray(raw.days) ? raw.days : [];
     const cleanDays = rawDays
       .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
@@ -2004,6 +2175,7 @@ export async function importFullBackupPayload(
           title,
           teacherScope,
           ...(dockTeacherId ? { teacherId: dockTeacherId } : {}),
+          ownerEmail: dockOwnerEmail,
           ...(sourceStartDate ? { sourceStartDate } : {}),
           days: cleanDays,
           createdByUid: user.uid,
@@ -2020,6 +2192,7 @@ export async function importFullBackupPayload(
           title,
           teacherScope,
           teacherId: dockTeacherId ?? deleteField(),
+          ownerEmail: dockOwnerEmail,
           sourceStartDate: sourceStartDate ?? deleteField(),
           days: cleanDays,
           updatedBy,
@@ -2082,6 +2255,7 @@ export async function importFullBackupPayload(
       typeof raw.order === 'number' && Number.isFinite(raw.order)
         ? Math.min(Math.max(0, Math.round(raw.order)), 100)
         : 0;
+    const ctOwnerEmail = ctOwnerById.get(id) || OWNER_UNASSIGNED_SENTINEL;
 
     if (!existingCtIds.has(id)) {
       ctCreates.push({
@@ -2094,6 +2268,7 @@ export async function importFullBackupPayload(
           shortLabel,
           colorKey,
           order,
+          ownerEmail: ctOwnerEmail,
           schoolYear: sy,
           createdByUid: user.uid,
           updatedBy,
@@ -2111,6 +2286,7 @@ export async function importFullBackupPayload(
           shortLabel,
           colorKey,
           order,
+          ownerEmail: ctOwnerEmail,
           updatedBy,
           updatedByUid: user.uid,
           updatedAt: serverTimestamp(),
@@ -2178,6 +2354,9 @@ export async function importFullBackupPayload(
     const labEquipmentIds = sanitizeStdIdListForDock(raw.labEquipmentIds);
     const dateLocked =
       raw.dateLocked === true && hasLockableAssessmentTag(dayTag);
+    const teOwnerEmail =
+      ctOwnerById.get(teacherId) ||
+      sanitizeOwnerEmailForStorage(typeof raw.ownerEmail === 'string' ? raw.ownerEmail : undefined);
 
     const teLabFields = buildLabFieldsPayload({ labRoom, labEquipmentIds });
     if (!existingTeIds.has(tEntryId)) {
@@ -2186,6 +2365,7 @@ export async function importFullBackupPayload(
         data: {
           calendarId,
           teacherId,
+          ownerEmail: teOwnerEmail,
           date,
           topic,
           notes,
@@ -2205,6 +2385,7 @@ export async function importFullBackupPayload(
       teUpdates.push({
         id: tEntryId,
         data: {
+          ownerEmail: teOwnerEmail,
           topic,
           notes,
           dayTag,
@@ -2271,6 +2452,10 @@ export async function importFullBackupPayload(
       existingCtIds.has(raw.teacherId.trim())
         ? raw.teacherId.trim()
         : undefined;
+    const unitOwnerEmail = unitTeacherId
+      ? ctOwnerById.get(unitTeacherId) ||
+        sanitizeOwnerEmailForStorage(typeof raw.ownerEmail === 'string' ? raw.ownerEmail : undefined)
+      : OWNER_SHARED_SENTINEL;
     const colorKey: TeacherColorKey = TEACHER_COLOR_KEYS.includes(raw.colorKey as TeacherColorKey)
       ? (raw.colorKey as TeacherColorKey)
       : 'indigo';
@@ -2285,6 +2470,7 @@ export async function importFullBackupPayload(
           id,
           calendarId,
           ...(unitTeacherId ? { teacherId: unitTeacherId } : {}),
+          ownerEmail: unitOwnerEmail,
           schoolYear: sy,
           title,
           colorKey,
@@ -2303,6 +2489,7 @@ export async function importFullBackupPayload(
         id,
         data: {
           ...(unitTeacherId ? { teacherId: unitTeacherId } : { teacherId: deleteField() }),
+          ownerEmail: unitOwnerEmail,
           title,
           colorKey,
           startDate,
@@ -2360,6 +2547,7 @@ export interface CalendarEntryMutationContext {
   calendarTeacherEntries?: TeacherEntryDoc[];
   calendarStandards: StandardDoc[];
   pacingDecisions?: Record<string, PacingAdjustmentDecision>;
+  teacherOwnerEmail?: string;
 }
 
 async function syncAutoPlannedBaselines(
@@ -3333,8 +3521,8 @@ export async function createCustomCalendar(
   schoolYear: string = SCHOOL_YEAR,
   options?: { isCombo?: boolean; comboGrades?: string }
 ): Promise<string> {
-  const slug = slugifyCalendarId(name);
-  const courseKey = `${slug}-${Math.random().toString(36).slice(2, 6)}`.slice(0, 80);
+  const slug = slugifyCalendarId(name).slice(0, 51).replace(/-+$/, '') || 'course';
+  const courseKey = `${slug}-${Math.random().toString(36).slice(2, 6)}`.slice(0, 56);
   const calendarId =
     schoolYear === SCHOOL_YEAR
       ? courseKey
@@ -3425,43 +3613,6 @@ export async function updateCalendarDetails(
   }
   try {
     await updateDoc(doc(db, 'calendars', calendarId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function updateCalendarTeachers(
-  user: User,
-  calendarId: string,
-  data: {
-    teacher1Name: string;
-    teacher2Name: string;
-  }
-): Promise<void> {
-  const path = `calendars/${calendarId}`;
-  const clean1 = data.teacher1Name
-    .replace(/:/g, '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX);
-  const clean2 = data.teacher2Name
-    .replace(/:/g, '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .slice(0, VALIDATION_LIMITS.CALENDAR_TEACHER_NAME_MAX);
-  if (!clean1 || !clean2) {
-    throw new Error('Both teacher names must be entered.');
-  }
-  if (clean1.toLowerCase() === clean2.toLowerCase()) {
-    throw new Error('Please enter two different teacher names.');
-  }
-  try {
-    await updateDoc(doc(db, 'calendars', calendarId), {
-      teacher1Name: clean1,
-      teacher2Name: clean2,
-      updatedBy: getStaffAttribution(user),
-      updatedAt: serverTimestamp(),
-    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -3607,7 +3758,7 @@ export async function consolidateLegacyPeComboCourses(
 
   const targetStdIdByCode = new Map<string, string>();
   for (const std of targetExistingStandards) {
-    targetStdIdByCode.set(std.code.trim().toLowerCase(), std.id);
+    targetStdIdByCode.set(normalizeStandardCode(std.code).toLowerCase(), std.id);
   }
 
   const typeRank = (t: StandardType) =>
@@ -3627,7 +3778,7 @@ export async function consolidateLegacyPeComboCourses(
 
   for (const std of legacyStandards) {
     if (typeof std.plannedDays === 'number' && Number.isFinite(std.plannedDays)) {
-      const codeKey = std.code.trim().toLowerCase();
+      const codeKey = normalizeStandardCode(std.code).toLowerCase();
       const prev = plannedDaysByCode.get(codeKey);
       plannedDaysByCode.set(
         codeKey,
@@ -3637,7 +3788,7 @@ export async function consolidateLegacyPeComboCourses(
   }
 
   sortedLegacyStandards.forEach((std, idx) => {
-    const codeKey = std.code.trim().toLowerCase();
+    const codeKey = normalizeStandardCode(std.code).toLowerCase();
     const existingTargetId = targetStdIdByCode.get(codeKey);
     if (existingTargetId) {
       oldStdIdToTargetStdId.set(std.id, existingTargetId);
@@ -4191,6 +4342,7 @@ export interface LessonDockCreateInput {
   title: string;
   teacherScope: TeacherScope;
   teacherId?: string;
+  ownerEmail?: string;
   sourceStartDate?: string;
   days: LessonDockDayPayload[];
 }
@@ -4208,6 +4360,9 @@ export async function createLessonDockItem(
   if (cleanDays.length === 0) return;
 
   try {
+    const resolvedOwnerEmail = input.teacherId
+      ? await resolveTeacherOwnerScopeEmail(input.teacherId, input.ownerEmail)
+      : OWNER_SHARED_SENTINEL;
     await setDoc(doc(db, 'lessonDockItems', input.id), {
       id: input.id,
       calendarId: input.calendarId,
@@ -4215,6 +4370,7 @@ export async function createLessonDockItem(
       title: cleanTitle,
       teacherScope: input.teacherScope,
       ...(input.teacherId ? { teacherId: input.teacherId } : {}),
+      ownerEmail: resolvedOwnerEmail,
       ...(input.sourceStartDate ? { sourceStartDate: input.sourceStartDate } : {}),
       days: cleanDays,
       createdByUid: user.uid,
@@ -4245,21 +4401,31 @@ export async function executeArrangeOperations(params: {
   calendarId: string;
   schoolYear: string;
   teacherId?: string;
+  teacherOwnerEmail?: string;
   entryOps: BatchEntryOperation[];
   dockCreates: LessonDockCreateInput[];
   dockDeletes: string[];
 }): Promise<void> {
-  const { user, calendarId, schoolYear, teacherId, entryOps, dockCreates, dockDeletes } = params;
+  const { user, calendarId, schoolYear, teacherId, teacherOwnerEmail, entryOps, dockCreates, dockDeletes } = params;
   const updatedBy = getStaffAttribution(user);
 
   if (entryOps.length > 0) {
     if (teacherId) {
-      await applyBatchTeacherEntryOperations(user, calendarId, teacherId, entryOps, schoolYear);
+      await applyBatchTeacherEntryOperations(
+        user,
+        calendarId,
+        teacherId,
+        entryOps,
+        schoolYear,
+        undefined,
+        teacherOwnerEmail
+      );
     } else {
       await applyBatchEntryOperations(user, calendarId, entryOps, schoolYear);
     }
   }
 
+  const resolvedOwnerCache = new Map<string, string>();
   for (let i = 0; i < dockCreates.length; i += 15) {
     const chunk = dockCreates.slice(i, i + 15);
     const batch = writeBatch(db);
@@ -4268,6 +4434,19 @@ export async function executeArrangeOperations(params: {
         .slice(0, VALIDATION_LIMITS.LESSON_DOCK_DAYS_MAX)
         .map(sanitizeLessonDockDayPayload);
       if (cleanDays.length === 0) continue;
+      let resolvedOwner = OWNER_SHARED_SENTINEL;
+      if (item.teacherId) {
+        const cached = resolvedOwnerCache.get(item.teacherId);
+        if (cached) {
+          resolvedOwner = cached;
+        } else {
+          resolvedOwner = await resolveTeacherOwnerScopeEmail(
+            item.teacherId,
+            item.ownerEmail ?? teacherOwnerEmail
+          );
+          resolvedOwnerCache.set(item.teacherId, resolvedOwner);
+        }
+      }
       batch.set(doc(db, 'lessonDockItems', item.id), {
         id: item.id,
         calendarId: item.calendarId,
@@ -4277,6 +4456,7 @@ export async function executeArrangeOperations(params: {
           'Docked Lesson',
         teacherScope: item.teacherScope,
         ...(item.teacherId ? { teacherId: item.teacherId } : {}),
+        ownerEmail: resolvedOwner,
         ...(item.sourceStartDate ? { sourceStartDate: item.sourceStartDate } : {}),
         days: cleanDays,
         createdByUid: user.uid,
@@ -4332,6 +4512,55 @@ export async function toggleCourseTeacherSubCalendars(
   }
 }
 
+async function syncOwnerEmailForTeacherChildren(
+  user: User,
+  teacherDocId: string,
+  nextOwnerEmail: string,
+  schoolYear: string
+): Promise<void> {
+  const updatedBy = getStaffAttribution(user);
+  const [teSnap, unitSnap, dockSnap] = await Promise.all([
+    getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear))),
+    getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear))),
+    getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '==', schoolYear))),
+  ]);
+
+  const updates: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [];
+  const meta = {
+    ownerEmail: nextOwnerEmail,
+    updatedBy,
+    updatedByUid: user.uid,
+    updatedAt: serverTimestamp(),
+  };
+
+  for (const d of teSnap.docs) {
+    const data = d.data() as TeacherEntryDoc;
+    if (data.teacherId === teacherDocId && data.ownerEmail !== nextOwnerEmail) {
+      updates.push({ ref: d.ref, payload: meta });
+    }
+  }
+  for (const d of unitSnap.docs) {
+    const data = d.data() as CourseUnitDoc;
+    if (data.teacherId === teacherDocId && data.ownerEmail !== nextOwnerEmail) {
+      updates.push({ ref: d.ref, payload: meta });
+    }
+  }
+  for (const d of dockSnap.docs) {
+    const data = d.data() as { teacherId?: string; ownerEmail?: string };
+    if (data.teacherId === teacherDocId && data.ownerEmail !== nextOwnerEmail) {
+      updates.push({ ref: d.ref, payload: meta });
+    }
+  }
+
+  for (let i = 0; i < updates.length; i += 100) {
+    const batch = writeBatch(db);
+    for (const item of updates.slice(i, i + 100)) {
+      batch.update(item.ref, item.payload);
+    }
+    await batch.commit();
+  }
+}
+
 export async function createCourseTeacher(
   user: User,
   data: {
@@ -4342,6 +4571,7 @@ export async function createCourseTeacher(
     teacherKey?: string;
     colorKey: TeacherColorKey;
     order: number;
+    ownerEmail?: string;
   }
 ): Promise<string> {
   const cleanName = data.displayName
@@ -4360,6 +4590,7 @@ export async function createCourseTeacher(
     0,
     VALIDATION_LIMITS.TEACHER_SHORT_LABEL_MAX
   );
+  const cleanOwnerEmail = normalizeTeacherOwnerEmail(data.ownerEmail);
   const teacherId = makeCourseTeacherId();
   const path = `courseTeachers/${teacherId}`;
   try {
@@ -4371,6 +4602,7 @@ export async function createCourseTeacher(
       shortLabel: cleanShort,
       colorKey: TEACHER_COLOR_KEYS.includes(data.colorKey) ? data.colorKey : 'sky',
       order: Math.min(Math.max(0, Math.round(data.order)), 100),
+      ownerEmail: cleanOwnerEmail,
       schoolYear: data.schoolYear,
       createdByUid: user.uid,
       updatedBy: getStaffAttribution(user),
@@ -4392,6 +4624,8 @@ export async function updateCourseTeacher(
     teacherKey?: string;
     colorKey: TeacherColorKey;
     order: number;
+    ownerEmail?: string;
+    schoolYear?: string;
   }
 ): Promise<void> {
   const cleanName = data.displayName
@@ -4412,16 +4646,32 @@ export async function updateCourseTeacher(
   );
   const path = `courseTeachers/${teacherDocId}`;
   try {
-    await updateDoc(doc(db, 'courseTeachers', teacherDocId), {
+    const teacherRef = doc(db, 'courseTeachers', teacherDocId);
+    const existingSnap = await getDoc(teacherRef);
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as CourseTeacherDoc)
+      : null;
+    const nextOwnerEmail =
+      data.ownerEmail !== undefined
+        ? normalizeTeacherOwnerEmail(data.ownerEmail)
+        : sanitizeOwnerEmailForStorage(existingData?.ownerEmail);
+
+    await updateDoc(teacherRef, {
       teacherKey: cleanKey,
       displayName: cleanName,
       shortLabel: cleanShort,
       colorKey: TEACHER_COLOR_KEYS.includes(data.colorKey) ? data.colorKey : 'sky',
       order: Math.min(Math.max(0, Math.round(data.order)), 100),
+      ownerEmail: nextOwnerEmail,
       updatedBy: getStaffAttribution(user),
       updatedByUid: user.uid,
       updatedAt: serverTimestamp(),
     });
+
+    const targetYear = data.schoolYear || existingData?.schoolYear;
+    if (targetYear && existingData?.ownerEmail !== nextOwnerEmail) {
+      await syncOwnerEmailForTeacherChildren(user, teacherDocId, nextOwnerEmail, targetYear);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -4473,7 +4723,8 @@ export async function saveTeacherEntry(
   lab?: EntryLabSelection,
   dateLocked?: boolean,
   links?: LessonLink[],
-  context?: CalendarEntryMutationContext
+  context?: CalendarEntryMutationContext,
+  ownerEmail?: string
 ): Promise<void> {
   const entryId = `${calendarId}__${teacherId}__${date}`;
   const path = `teacherEntries/${entryId}`;
@@ -4485,9 +4736,14 @@ export async function saveTeacherEntry(
     const cleanDayTag = dayTag.trim().slice(0, VALIDATION_LIMITS.ENTRY_DAY_TAG_MAX);
     const cleanDateLocked = Boolean(dateLocked && hasLockableAssessmentTag(cleanDayTag));
     const cleanLinks = sanitizeLessonLinks(links);
+    const resolvedOwnerEmail = await resolveTeacherOwnerScopeEmail(
+      teacherId,
+      ownerEmail ?? context?.teacherOwnerEmail
+    );
     await setDoc(doc(db, 'teacherEntries', entryId), {
       calendarId,
       teacherId,
+      ownerEmail: resolvedOwnerEmail,
       date,
       topic: topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
       notes: notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
@@ -4536,7 +4792,8 @@ export async function applyTeacherEntryToDateRange(
   lab?: EntryLabSelection,
   dateLocked?: boolean,
   links?: LessonLink[],
-  context?: CalendarEntryMutationContext
+  context?: CalendarEntryMutationContext,
+  ownerEmail?: string
 ): Promise<void> {
   const path = 'teacherEntries';
   try {
@@ -4551,6 +4808,13 @@ export async function applyTeacherEntryToDateRange(
     const cleanDateLocked = Boolean(dateLocked && hasLockableAssessmentTag(cleanDayTag));
     const cleanLinks = sanitizeLessonLinks(links);
     const labFields = buildLabFieldsPayload(lab);
+    const resolvedOwnerEmail =
+      dates.length > 0
+        ? await resolveTeacherOwnerScopeEmail(
+            teacherId,
+            ownerEmail ?? context?.teacherOwnerEmail
+          )
+        : OWNER_UNASSIGNED_SENTINEL;
 
     const dateSet = new Set(dates);
     const datesToDelete = Array.from(new Set(clearDates)).filter((d) => !dateSet.has(d));
@@ -4571,6 +4835,7 @@ export async function applyTeacherEntryToDateRange(
           batch.set(entryRef, {
             calendarId,
             teacherId,
+            ownerEmail: resolvedOwnerEmail,
             date: op.date,
             topic: cleanTopic,
             notes: cleanNotes,
@@ -4624,7 +4889,8 @@ export async function applyBatchTeacherEntryOperations(
   teacherId: string,
   operations: BatchEntryOperation[],
   schoolYear: string = SCHOOL_YEAR,
-  context?: CalendarEntryMutationContext
+  context?: CalendarEntryMutationContext,
+  ownerEmail?: string
 ): Promise<void> {
   if (operations.length === 0) return;
   const path = 'teacherEntries';
@@ -4635,6 +4901,13 @@ export async function applyBatchTeacherEntryOperations(
       dedupedByDate.set(op.date, op);
     }
     const finalOps = Array.from(dedupedByDate.values());
+    const hasSetOp = finalOps.some((op) => op.kind === 'set');
+    const resolvedOwnerEmail = hasSetOp
+      ? await resolveTeacherOwnerScopeEmail(
+          teacherId,
+          ownerEmail ?? context?.teacherOwnerEmail
+        )
+      : OWNER_UNASSIGNED_SENTINEL;
 
     for (let i = 0; i < finalOps.length; i += 15) {
       const chunk = finalOps.slice(i, i + 15);
@@ -4655,6 +4928,7 @@ export async function applyBatchTeacherEntryOperations(
           batch.set(entryRef, {
             calendarId,
             teacherId,
+            ownerEmail: resolvedOwnerEmail,
             date: op.date,
             topic: op.topic.trim().slice(0, VALIDATION_LIMITS.ENTRY_TOPIC_MAX),
             notes: op.notes.trim().slice(0, VALIDATION_LIMITS.ENTRY_NOTES_MAX),
@@ -4799,6 +5073,7 @@ export async function createCourseUnit(
   data: {
     calendarId: string;
     teacherId?: string;
+    ownerEmail?: string;
     schoolYear: string;
     title: string;
     colorKey: TeacherColorKey;
@@ -4818,10 +5093,14 @@ export async function createCourseUnit(
   const path = `courseUnits/${unitId}`;
   const cleanNotes = (data.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
   try {
+    const resolvedOwnerEmail = data.teacherId
+      ? await resolveTeacherOwnerScopeEmail(data.teacherId, data.ownerEmail)
+      : OWNER_SHARED_SENTINEL;
     await setDoc(doc(db, 'courseUnits', unitId), {
       id: unitId,
       calendarId: data.calendarId,
       ...(data.teacherId ? { teacherId: data.teacherId } : {}),
+      ownerEmail: resolvedOwnerEmail,
       schoolYear: data.schoolYear,
       title: cleanTitle,
       colorKey: TEACHER_COLOR_KEYS.includes(data.colorKey) ? data.colorKey : 'indigo',
@@ -4844,6 +5123,7 @@ export async function updateCourseUnit(
   unitId: string,
   data: {
     teacherId?: string;
+    ownerEmail?: string;
     title: string;
     colorKey: TeacherColorKey;
     startDate: string;
@@ -4861,8 +5141,12 @@ export async function updateCourseUnit(
   const path = `courseUnits/${unitId}`;
   const cleanNotes = (data.notes || '').trim().slice(0, VALIDATION_LIMITS.UNIT_NOTES_MAX);
   try {
+    const resolvedOwnerEmail = data.teacherId
+      ? await resolveTeacherOwnerScopeEmail(data.teacherId, data.ownerEmail)
+      : OWNER_SHARED_SENTINEL;
     await updateDoc(doc(db, 'courseUnits', unitId), {
       teacherId: data.teacherId ? data.teacherId : deleteField(),
+      ownerEmail: resolvedOwnerEmail,
       title: cleanTitle,
       colorKey: TEACHER_COLOR_KEYS.includes(data.colorKey) ? data.colorKey : 'indigo',
       startDate: data.startDate,
@@ -4906,6 +5190,7 @@ export async function copyColleagueLessonBlock(params: {
     dateLocked?: boolean;
   }>;
   targetTeacherId: string;
+  targetOwnerEmail?: string;
   targetStartDate: string;
   yearConfig: SchoolYearConfigDoc;
   existingTargetEntries: TeacherEntryDoc[];
@@ -4918,6 +5203,7 @@ export async function copyColleagueLessonBlock(params: {
     schoolYear,
     sourceDays,
     targetTeacherId,
+    targetOwnerEmail,
     targetStartDate,
     yearConfig,
     existingTargetEntries,
@@ -4994,7 +5280,8 @@ export async function copyColleagueLessonBlock(params: {
       targetTeacherId,
       ops,
       schoolYear,
-      context
+      context,
+      targetOwnerEmail
     );
   }
 
@@ -5069,6 +5356,7 @@ export async function migrateLegacyPeComboEntriesToSubCalendars(
       shortLabel: peNames.teacher1Short,
       colorKey: 'sky',
       order: 0,
+      ownerEmail: OWNER_UNASSIGNED_SENTINEL,
     });
   }
   if (!teacher2Id) {
@@ -5079,6 +5367,7 @@ export async function migrateLegacyPeComboEntriesToSubCalendars(
       shortLabel: peNames.teacher2Short,
       colorKey: 'emerald',
       order: 1,
+      ownerEmail: OWNER_UNASSIGNED_SENTINEL,
     });
   }
 
@@ -5149,10 +5438,26 @@ export async function migrateLegacyPeComboEntriesToSubCalendars(
     }
 
     if (t1Ops.length > 0) {
-      await applyBatchTeacherEntryOperations(user, peCal.id, teacher1Id, t1Ops, schoolYear);
+      await applyBatchTeacherEntryOperations(
+        user,
+        peCal.id,
+        teacher1Id,
+        t1Ops,
+        schoolYear,
+        undefined,
+        existingTeachers[0]?.ownerEmail
+      );
     }
     if (t2Ops.length > 0) {
-      await applyBatchTeacherEntryOperations(user, peCal.id, teacher2Id, t2Ops, schoolYear);
+      await applyBatchTeacherEntryOperations(
+        user,
+        peCal.id,
+        teacher2Id,
+        t2Ops,
+        schoolYear,
+        undefined,
+        existingTeachers[1]?.ownerEmail
+      );
     }
     if (sharedOps.length > 0) {
       await applyBatchEntryOperations(user, peCal.id, sharedOps, schoolYear);
@@ -5160,4 +5465,111 @@ export async function migrateLegacyPeComboEntriesToSubCalendars(
   }
 
   return true;
+}
+
+export async function backfillSubCalendarOwnership(
+  user: User,
+  schoolYear: string = SCHOOL_YEAR
+): Promise<number> {
+  const updatedBy = getStaffAttribution(user);
+  const [ctSnap, teSnap, unitSnap, dockSnap] = await Promise.all([
+    getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '==', schoolYear))),
+    getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear))),
+    getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear))),
+    getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '==', schoolYear))),
+  ]);
+
+  const ctOwnerById = new Map<string, string>();
+  const ctUpdates: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [];
+
+  for (const d of ctSnap.docs) {
+    const data = d.data() as CourseTeacherDoc;
+    const expectedOwner = sanitizeOwnerEmailForStorage(data.ownerEmail);
+    ctOwnerById.set(d.id, expectedOwner);
+    if (data.ownerEmail !== expectedOwner) {
+      ctUpdates.push({
+        ref: d.ref,
+        payload: {
+          ownerEmail: expectedOwner,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  let updatedCount = 0;
+  for (let i = 0; i < ctUpdates.length; i += 100) {
+    const batch = writeBatch(db);
+    const chunk = ctUpdates.slice(i, i + 100);
+    for (const item of chunk) {
+      batch.update(item.ref, item.payload);
+    }
+    await batch.commit();
+    updatedCount += chunk.length;
+  }
+
+  const childUpdates: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, unknown> }> = [];
+  for (const d of teSnap.docs) {
+    const data = d.data() as TeacherEntryDoc;
+    const expectedOwner = ctOwnerById.get(data.teacherId) || OWNER_UNASSIGNED_SENTINEL;
+    if (data.ownerEmail !== expectedOwner) {
+      childUpdates.push({
+        ref: d.ref,
+        payload: {
+          ownerEmail: expectedOwner,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+  for (const d of unitSnap.docs) {
+    const data = d.data() as CourseUnitDoc;
+    const expectedOwner = data.teacherId
+      ? ctOwnerById.get(data.teacherId) || OWNER_UNASSIGNED_SENTINEL
+      : OWNER_SHARED_SENTINEL;
+    if (data.ownerEmail !== expectedOwner) {
+      childUpdates.push({
+        ref: d.ref,
+        payload: {
+          ownerEmail: expectedOwner,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+  for (const d of dockSnap.docs) {
+    const data = d.data() as { teacherId?: string; ownerEmail?: string };
+    const expectedOwner = data.teacherId
+      ? ctOwnerById.get(data.teacherId) || OWNER_UNASSIGNED_SENTINEL
+      : OWNER_SHARED_SENTINEL;
+    if (data.ownerEmail !== expectedOwner) {
+      childUpdates.push({
+        ref: d.ref,
+        payload: {
+          ownerEmail: expectedOwner,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  for (let i = 0; i < childUpdates.length; i += 100) {
+    const batch = writeBatch(db);
+    const chunk = childUpdates.slice(i, i + 100);
+    for (const item of chunk) {
+      batch.update(item.ref, item.payload);
+    }
+    await batch.commit();
+    updatedCount += chunk.length;
+  }
+
+  return updatedCount;
 }

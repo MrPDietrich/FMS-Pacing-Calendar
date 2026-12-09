@@ -28,6 +28,7 @@ export function EditPacingPlanModal({
   const [verifiedInput, setVerifiedInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const lastInitStdIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -37,6 +38,7 @@ export function EditPacingPlanModal({
     }
     if (lastInitStdIdRef.current === standard.id) return;
     lastInitStdIdRef.current = standard.id;
+    setErrorMsg(null);
     setPlannedInput(
       typeof standard.plannedDays === 'number' && Number.isFinite(standard.plannedDays)
         ? String(standard.plannedDays)
@@ -78,12 +80,15 @@ export function EditPacingPlanModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     setSaving(true);
     try {
       const nextPlanned = parseDaysInput(plannedInput);
       const nextVerified = allowVerify ? parseDaysInput(verifiedInput) : undefined;
       await onSave(standard.id, nextPlanned, noteInput, nextVerified);
       onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save pacing plan.');
     } finally {
       setSaving(false);
     }
@@ -245,6 +250,11 @@ export function EditPacingPlanModal({
               {noteInput.length}/{VALIDATION_LIMITS.STANDARD_PACING_NOTE_MAX}
             </div>
           </div>
+          {errorMsg && (
+            <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+              {errorMsg}
+            </div>
+          )}
         </div>
 
         <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">

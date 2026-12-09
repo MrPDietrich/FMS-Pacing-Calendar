@@ -1,5 +1,7 @@
-import { Check, Edit3, Plus, Trash2, Users, X } from 'lucide-react';
+import { Check, Edit3, Mail, Plus, Trash2, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { ALLOWED_DOMAIN, isEmailAllowedForDomain } from '../config/authConfig';
+import { OWNER_UNASSIGNED_SENTINEL } from '../services/pacingService';
 import {
   TEACHER_COLOR_KEYS,
   VALIDATION_LIMITS,
@@ -7,6 +9,7 @@ import {
   type CourseTeacherDoc,
   type LessonDockItemDoc,
   type SchoolYearConfigDoc,
+  type StaffProfileDoc,
   type TeacherColorKey,
   type TeacherEntryDoc,
 } from '../types/pacing';
@@ -19,11 +22,13 @@ import {
 
 interface CourseTeachersModalProps {
   open: boolean;
+  isAdmin?: boolean;
   calendar: CalendarDoc | undefined;
   yearConfig: SchoolYearConfigDoc;
   courseTeachers: CourseTeacherDoc[];
   teacherEntries: TeacherEntryDoc[];
   lessonDockItems?: LessonDockItemDoc[];
+  staffProfiles?: StaffProfileDoc[];
   onClose: () => void;
   onToggleSubCalendars: (enabled: boolean) => Promise<void>;
   onCreateCourseTeacher: (data: {
@@ -34,6 +39,7 @@ interface CourseTeachersModalProps {
     teacherKey?: string;
     colorKey: TeacherColorKey;
     order: number;
+    ownerEmail?: string;
   }) => Promise<string>;
   onUpdateCourseTeacher: (
     teacherDocId: string,
@@ -43,18 +49,28 @@ interface CourseTeachersModalProps {
       teacherKey?: string;
       colorKey: TeacherColorKey;
       order: number;
+      ownerEmail?: string;
     }
   ) => Promise<void>;
   onDeleteCourseTeacher: (teacherDocId: string) => Promise<void>;
 }
 
+function getAssignedOwnerDisplay(ownerEmail?: string): string {
+  if (!ownerEmail || ownerEmail === OWNER_UNASSIGNED_SENTINEL || ownerEmail === '__shared__') {
+    return '';
+  }
+  return ownerEmail;
+}
+
 export function CourseTeachersModal({
   open,
+  isAdmin = true,
   calendar,
   yearConfig,
   courseTeachers,
   teacherEntries,
   lessonDockItems = [],
+  staffProfiles = [],
   onClose,
   onToggleSubCalendars,
   onCreateCourseTeacher,
@@ -63,6 +79,7 @@ export function CourseTeachersModal({
 }: CourseTeachersModalProps) {
   const [newName, setNewName] = useState('');
   const [newShortLabel, setNewShortLabel] = useState('');
+  const [newOwnerEmail, setNewOwnerEmail] = useState('');
   const [newColorKey, setNewColorKey] = useState<TeacherColorKey>('sky');
   const [linkedTeacherKey, setLinkedTeacherKey] = useState<string>('');
   const [savingNew, setSavingNew] = useState(false);
@@ -72,6 +89,7 @@ export function CourseTeachersModal({
   const [editName, setEditName] = useState('');
   const [editShortLabel, setEditShortLabel] = useState('');
   const [editTeacherKey, setEditTeacherKey] = useState('');
+  const [editOwnerEmail, setEditOwnerEmail] = useState('');
   const [editColorKey, setEditColorKey] = useState<TeacherColorKey>('sky');
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -106,10 +124,19 @@ export function CourseTeachersModal({
     );
   }, [courseTeachers, yearConfig.schoolYear, existingKeysInCourse]);
 
+  const sortedStaffProfiles = useMemo(
+    () =>
+      staffProfiles
+        .slice()
+        .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    [staffProfiles]
+  );
+
   useEffect(() => {
     if (!open || !calendar) return;
     setNewName('');
     setNewShortLabel('');
+    setNewOwnerEmail('');
     setLinkedTeacherKey('');
     const usedColors = new Set(calTeachers.map((t) => t.colorKey));
     const nextColor =
@@ -132,7 +159,7 @@ export function CourseTeachersModal({
     return () => window.removeEventListener('keydown', handleEsc);
   }, [open, savingNew, savingEdit, deletingId, togglingMode, onClose]);
 
-  if (!open || !calendar) return null;
+  if (!open || !calendar || !isAdmin) return null;
 
   const subCalendarsEnabled = isCourseUsingTeacherSubCalendars(calendar, calTeachers);
 
@@ -160,6 +187,7 @@ export function CourseTeachersModal({
       setNewName(found.displayName);
       setNewShortLabel(found.shortLabel);
       setNewColorKey(found.colorKey);
+      setNewOwnerEmail(getAssignedOwnerDisplay(found.ownerEmail));
     }
   };
 
@@ -168,6 +196,11 @@ export function CourseTeachersModal({
     const cleanName = newName.replace(/:/g, '').trim().replace(/\s+/g, ' ');
     if (!cleanName) {
       setErrorMsg('Please enter a teacher name.');
+      return;
+    }
+    const cleanOwner = newOwnerEmail.trim().toLowerCase();
+    if (cleanOwner && !isEmailAllowedForDomain(cleanOwner)) {
+      setErrorMsg(`Owner Email must be a valid @${ALLOWED_DOMAIN} address.`);
       return;
     }
     const targetKey = linkedTeacherKey || normalizeTeacherKey(cleanName);
@@ -200,9 +233,11 @@ export function CourseTeachersModal({
         teacherKey: targetKey,
         colorKey: newColorKey,
         order: nextOrder,
+        ownerEmail: cleanOwner || OWNER_UNASSIGNED_SENTINEL,
       });
       setNewName('');
       setNewShortLabel('');
+      setNewOwnerEmail('');
       setLinkedTeacherKey('');
       const usedAfter = new Set([...calTeachers.map((t) => t.colorKey), newColorKey]);
       const nextAvail =
@@ -223,6 +258,7 @@ export function CourseTeachersModal({
     setEditName(teacher.displayName);
     setEditShortLabel(teacher.shortLabel);
     setEditTeacherKey(teacher.teacherKey);
+    setEditOwnerEmail(getAssignedOwnerDisplay(teacher.ownerEmail));
     setEditColorKey(teacher.colorKey);
   };
 
@@ -230,6 +266,11 @@ export function CourseTeachersModal({
     const cleanName = editName.replace(/:/g, '').trim().replace(/\s+/g, ' ');
     if (!cleanName) {
       setErrorMsg('Teacher name cannot be empty.');
+      return;
+    }
+    const cleanOwner = editOwnerEmail.trim().toLowerCase();
+    if (cleanOwner && !isEmailAllowedForDomain(cleanOwner)) {
+      setErrorMsg(`Owner Email must be a valid @${ALLOWED_DOMAIN} address.`);
       return;
     }
     const nextKey =
@@ -253,6 +294,7 @@ export function CourseTeachersModal({
         teacherKey: nextKey,
         colorKey: editColorKey,
         order: teacher.order,
+        ownerEmail: cleanOwner || OWNER_UNASSIGNED_SENTINEL,
       });
       setEditingTeacherId(null);
     } catch (err) {
@@ -424,6 +466,46 @@ export function CourseTeachersModal({
                               </div>
                             </div>
 
+                            <div className="space-y-1.5">
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                Teacher District Email (Grants Personal Sub-Calendar Access)
+                              </label>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {sortedStaffProfiles.length > 0 && (
+                                  <select
+                                    value={
+                                      sortedStaffProfiles.some(
+                                        (s) => s.email.toLowerCase() === editOwnerEmail.trim().toLowerCase()
+                                      )
+                                        ? editOwnerEmail.trim().toLowerCase()
+                                        : ''
+                                    }
+                                    onChange={(e) => {
+                                      if (e.target.value) setEditOwnerEmail(e.target.value);
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                                  >
+                                    <option value="">Choose signed-in staff...</option>
+                                    {sortedStaffProfiles.map((s) => (
+                                      <option key={s.uid} value={s.email.toLowerCase()}>
+                                        {s.displayName} ({s.email})
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                                <input
+                                  type="email"
+                                  maxLength={120}
+                                  value={editOwnerEmail}
+                                  onChange={(e) => setEditOwnerEmail(e.target.value)}
+                                  placeholder={`teacher@${ALLOWED_DOMAIN}`}
+                                  className={`w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 ${
+                                    sortedStaffProfiles.length === 0 ? 'sm:col-span-2' : ''
+                                  }`}
+                                />
+                              </div>
+                            </div>
+
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="text-[11px] font-semibold text-slate-600 mr-1">
@@ -495,6 +577,16 @@ export function CourseTeachersModal({
                                 {entryCount} {entryCount === 1 ? 'day' : 'days'} paced
                                 {dockCount > 0 ? ` · ${dockCount} docked` : ''}
                               </span>
+                              {getAssignedOwnerDisplay(teacher.ownerEmail) ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-medium font-mono">
+                                  <Mail className="w-2.5 h-2.5 shrink-0" />
+                                  {getAssignedOwnerDisplay(teacher.ownerEmail)}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                                  Unassigned email (click Edit to link)
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">
@@ -644,6 +736,54 @@ export function CourseTeachersModal({
                           : 'Auto (e.g., Smith)'
                       }
                       className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="new-course-teacher-owner"
+                    className="block text-[11px] font-semibold text-slate-700"
+                  >
+                    Teacher District Email (Only this teacher &amp; admins can see/edit this personal calendar)
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {sortedStaffProfiles.length > 0 && (
+                      <select
+                        aria-label="Choose signed-in staff email"
+                        value={
+                          sortedStaffProfiles.some(
+                            (s) => s.email.toLowerCase() === newOwnerEmail.trim().toLowerCase()
+                          )
+                            ? newOwnerEmail.trim().toLowerCase()
+                            : ''
+                        }
+                        onChange={(e) => {
+                          if (e.target.value) setNewOwnerEmail(e.target.value);
+                        }}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                      >
+                        <option value="">Choose signed-in staff member...</option>
+                        {sortedStaffProfiles.map((s) => (
+                          <option key={s.uid} value={s.email.toLowerCase()}>
+                            {s.displayName} ({s.email})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      id="new-course-teacher-owner"
+                      type="email"
+                      maxLength={120}
+                      value={newOwnerEmail}
+                      onChange={(e) => {
+                        setNewOwnerEmail(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder={`teacher@${ALLOWED_DOMAIN}`}
+                      className={`w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600 ${
+                        sortedStaffProfiles.length === 0 ? 'sm:col-span-2' : ''
+                      }`}
                     />
                   </div>
                 </div>

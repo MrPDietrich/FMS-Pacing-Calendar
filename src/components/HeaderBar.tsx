@@ -10,8 +10,6 @@ import {
   formatComboLabel,
   formatSchoolYearLabel,
   getEffectiveComboInfo,
-  isPeSharedTeachersCourse,
-  resolvePeSharedTeachers,
 } from '../utils/calendarUtils';
 import { CourseComboBadge } from './CourseComboBadge';
 
@@ -74,13 +72,7 @@ export function HeaderBar({
     const q = courseSearch.toLowerCase();
     const comboInfo = getEffectiveComboInfo(c);
     const comboHay = comboInfo.isCombo ? `combo ${comboInfo.comboGrades}` : '';
-    const peHay = isPeSharedTeachersCourse(c)
-      ? (() => {
-          const t = resolvePeSharedTeachers(c);
-          return `${t.teacher1Name} ${t.teacher1Short} ${t.teacher2Name} ${t.teacher2Short}`;
-        })()
-      : '';
-    return `${c.name} ${c.category} ${comboHay} ${peHay}`.toLowerCase().includes(q);
+    return `${c.name} ${c.category} ${comboHay}`.toLowerCase().includes(q);
   });
 
   const courseTabs: { id: ViewTab; label: string }[] = [

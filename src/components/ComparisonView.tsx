@@ -37,6 +37,8 @@ import { DayTagBadge, formatDayTags, parseDayTags } from './DayTagBadge';
 import { StandardCodePill } from './StandardBadge';
 
 interface ComparisonViewProps {
+  isAdmin?: boolean;
+  userEmail?: string | null;
   availableSchoolYears: string[];
   defaultYearA: string;
   defaultCalendarIdA: string | null;
@@ -329,6 +331,8 @@ function computeCalendarMetrics(
 }
 
 export function ComparisonView({
+  isAdmin = false,
+  userEmail = null,
   availableSchoolYears,
   defaultYearA,
   defaultCalendarIdA,
@@ -357,6 +361,7 @@ export function ComparisonView({
 
   const [bundlesByYear, setBundlesByYear] = useState<Record<string, YearBundle>>({});
   const [loadingYears, setLoadingYears] = useState<Record<string, boolean>>({});
+  const [errorYears, setErrorYears] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setMode(initialMode);
@@ -373,25 +378,60 @@ export function ComparisonView({
   }, [availableSchoolYears, yearA, yearB]);
 
   useEffect(() => {
+    setBundlesByYear({});
+    setErrorYears({});
+  }, [isAdmin, userEmail]);
+
+  useEffect(() => {
     const needed = Array.from(new Set([yearA, yearB])).filter(
-      (y) => y && availableSchoolYears.includes(y) && !bundlesByYear[y] && !loadingYears[y]
+      (y) =>
+        y &&
+        availableSchoolYears.includes(y) &&
+        !bundlesByYear[y] &&
+        !loadingYears[y] &&
+        !errorYears[y]
     );
     if (needed.length === 0) return;
 
     needed.forEach((y) => {
       setLoadingYears((prev) => ({ ...prev, [y]: true }));
-      void fetchYearBundle(y)
+      void fetchYearBundle(y, { isAdmin, userEmail })
         .then((bundle) => {
           setBundlesByYear((prev) => ({ ...prev, [y]: bundle }));
+          setErrorYears((prev) => {
+            if (!prev[y]) return prev;
+            const next = { ...prev };
+            delete next[y];
+            return next;
+          });
+        })
+        .catch((err) => {
+          setErrorYears((prev) => ({
+            ...prev,
+            [y]:
+              err instanceof Error
+                ? err.message
+                : `Unable to load ${formatSchoolYearLabel(y)} pacing data.`,
+          }));
         })
         .finally(() => {
           setLoadingYears((prev) => ({ ...prev, [y]: false }));
         });
     });
-  }, [yearA, yearB, availableSchoolYears, bundlesByYear, loadingYears]);
+  }, [
+    yearA,
+    yearB,
+    availableSchoolYears,
+    bundlesByYear,
+    loadingYears,
+    errorYears,
+    isAdmin,
+    userEmail,
+  ]);
 
   const handleRefreshBundles = () => {
     setBundlesByYear({});
+    setErrorYears({});
   };
 
   const bundleA = bundlesByYear[yearA];
@@ -680,7 +720,7 @@ export function ComparisonView({
                 onChange={(e) => setTeacherScopeA(e.target.value)}
                 className="w-full px-3 py-1.5 text-xs font-medium bg-white border border-indigo-200 rounded-lg focus:outline-none focus:border-indigo-600"
               >
-                <option value="">All Teachers (Combined Roll-Up)</option>
+                <option value="">{isAdmin ? 'All Teachers (Combined Roll-Up)' : 'Combined (Shared + Mine)'}</option>
                 {calTeachersA.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.displayName} ({t.shortLabel})
@@ -738,7 +778,7 @@ export function ComparisonView({
                 onChange={(e) => setTeacherScopeB(e.target.value)}
                 className="w-full px-3 py-1.5 text-xs font-medium bg-white border border-emerald-200 rounded-lg focus:outline-none focus:border-emerald-600"
               >
-                <option value="">All Teachers (Combined Roll-Up)</option>
+                <option value="">{isAdmin ? 'All Teachers (Combined Roll-Up)' : 'Combined (Shared + Mine)'}</option>
                 {calTeachersB.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.displayName} ({t.shortLabel})
@@ -749,6 +789,21 @@ export function ComparisonView({
             )}
           </div>
         </div>
+
+        {(errorYears[yearA] || errorYears[yearB]) && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex flex-wrap items-center justify-between gap-2 text-xs text-red-800">
+            <span className="font-medium">
+              {errorYears[yearA] || errorYears[yearB]}
+            </span>
+            <button
+              type="button"
+              onClick={handleRefreshBundles}
+              className="px-2.5 py-1 font-semibold bg-white border border-red-300 text-red-700 rounded-md hover:bg-red-100 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
       </div>
 
       {isLoading ? (

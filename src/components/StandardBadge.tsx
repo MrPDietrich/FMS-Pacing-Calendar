@@ -15,20 +15,6 @@ export function getStandardBadgeClasses(type: StandardType): string {
   }
 }
 
-export function getStandardTypeLabel(type: StandardType): string {
-  switch (type) {
-    case 'essential':
-      return 'Essential';
-    case 'supporting':
-      return 'Supporting';
-    case 'prerequisite':
-      return 'Prerequisite';
-    case 'unassigned':
-    default:
-      return 'Unassigned';
-  }
-}
-
 interface StandardCodePillProps {
   code: string;
   type: StandardType;

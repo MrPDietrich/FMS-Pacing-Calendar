@@ -1,5 +1,5 @@
 import { Calendar, ChevronRight, Flame, Layers, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CALENDAR_CATEGORIES,
   type CalendarDoc,
@@ -178,6 +178,10 @@ export function AssessmentHeatMap({
     calendarId: string;
     weekId: string;
   } | null>(null);
+
+  useEffect(() => {
+    setSelectedCell(null);
+  }, [yearConfig.schoolYear]);
 
   const allWeeks = useMemo(() => buildInstructionalWeeks(yearConfig), [yearConfig]);
 

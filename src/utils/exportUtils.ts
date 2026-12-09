@@ -21,13 +21,9 @@ import {
   getStandardVerificationInfo,
   hasLabDayTag,
   isCourseUsingTeacherSubCalendars,
-  isPeSharedTeachersCourse,
   LAB_ROOM_SHORT_LABELS,
   matchesNgssFilter,
-  parsePeTeacherTopics,
   resolveEntryLabRoom,
-  resolvePeSharedTeachers,
-  resolvePeTeacherStandardIds,
   teacherEntryToEntryDoc,
   type SchoolMonth,
 } from './calendarUtils';
@@ -125,46 +121,12 @@ function buildCellText(
       )
       .map((s) => s.code);
 
-  const isPeShared = isPeSharedTeachersCourse(calendar);
-  const peTeachers = isPeShared ? resolvePeSharedTeachers(calendar) : undefined;
-  const peParsed =
-    entry?.topic && isPeShared ? parsePeTeacherTopics(entry.topic, peTeachers) : null;
-  const peStdSplit =
-    entry && isPeShared ? resolvePeTeacherStandardIds(entry, peTeachers) : null;
-
-  const jCodes = peStdSplit ? resolveCodes(peStdSplit.johnsonIds) : [];
-  const sCodes = peStdSplit ? resolveCodes(peStdSplit.sancenIds) : [];
-  const unassignedCodes = peStdSplit ? resolveCodes(peStdSplit.unassignedSharedIds) : [];
-
-  if (
-    isPeShared &&
-    peTeachers &&
-    (peParsed?.hasTeacherEntries || jCodes.length > 0 || sCodes.length > 0)
-  ) {
-    if (peParsed?.other) lines.push(peParsed.other);
-    if (peParsed?.johnson || jCodes.length > 0) {
-      const label = peParsed?.johnson
-        ? `${peTeachers.teacher1Short}: ${peParsed.johnson}`
-        : peTeachers.teacher1Short;
-      lines.push(jCodes.length > 0 ? `${label} (${jCodes.join(', ')})` : label);
-    }
-    if (peParsed?.sancen || sCodes.length > 0) {
-      const label = peParsed?.sancen
-        ? `${peTeachers.teacher2Short}: ${peParsed.sancen}`
-        : peTeachers.teacher2Short;
-      lines.push(sCodes.length > 0 ? `${label} (${sCodes.join(', ')})` : label);
-    }
-    if (unassignedCodes.length > 0) {
-      lines.push(`Stds: ${unassignedCodes.join(', ')}`);
-    }
-  } else {
-    if (entry?.topic) {
-      lines.push(teacherDayEntries.length > 0 ? `Shared: ${entry.topic}` : entry.topic);
-    }
-    const taggedCodes = resolveCodes(entry?.standardIds || []);
-    if (taggedCodes.length > 0) {
-      lines.push(`Stds: ${taggedCodes.join(', ')}`);
-    }
+  if (entry?.topic) {
+    lines.push(teacherDayEntries.length > 0 ? `Shared: ${entry.topic}` : entry.topic);
+  }
+  const taggedCodes = resolveCodes(entry?.standardIds || []);
+  if (taggedCodes.length > 0) {
+    lines.push(`Stds: ${taggedCodes.join(', ')}`);
   }
 
   for (const { teacher, entry: tEntry } of teacherDayEntries) {

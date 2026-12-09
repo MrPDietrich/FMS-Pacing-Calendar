@@ -34,12 +34,8 @@ import {
   getTodayIso,
   hasLabDayTag,
   isCourseUsingTeacherSubCalendars,
-  isPeSharedTeachersCourse,
   LAB_ROOM_SHORT_LABELS,
-  parsePeTeacherTopics,
   resolveEntryLabRoom,
-  resolvePeSharedTeachers,
-  resolvePeTeacherStandardIds,
   TEACHER_COLOR_THEMES,
   teacherEntryToEntryDoc,
   type EntrySeriesInfo,
@@ -393,17 +389,11 @@ export function LandingDirectoryView({
       }
       if (tokens.length === 0) return true;
       const comboHay = comboInfo.isCombo ? `combo ${comboInfo.comboGrades}` : '';
-      const peHay = isPeSharedTeachersCourse(c)
-        ? (() => {
-            const t = resolvePeSharedTeachers(c);
-            return `${t.teacher1Name} ${t.teacher1Short} ${t.teacher2Name} ${t.teacher2Short}`;
-          })()
-        : '';
       const subTeachers = teachersByCalendar.get(c.id) || [];
       const subTeacherHay = isCourseUsingTeacherSubCalendars(c, subTeachers)
         ? subTeachers.map((t) => `${t.displayName} ${t.shortLabel}`).join(' ')
         : '';
-      const hay = `${c.name} ${c.category} ${comboHay} ${peHay} ${subTeacherHay}`.toLowerCase();
+      const hay = `${c.name} ${c.category} ${comboHay} ${subTeacherHay}`.toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
   }, [calendars, searchQuery, selectedDepartment, teachersByCalendar]);
@@ -496,25 +486,10 @@ export function LandingDirectoryView({
       }
 
       if (tokens.length > 0) {
-        const isPeShared = !teacher && isPeSharedTeachersCourse(cal);
-        const peTeachers = isPeShared ? resolvePeSharedTeachers(cal) : undefined;
-        const peParsed = isPeShared ? parsePeTeacherTopics(entry.topic, peTeachers) : null;
-        const peStdSplit = isPeShared ? resolvePeTeacherStandardIds(entry, peTeachers) : null;
         const teacherAliases = teacher
           ? `${teacher.displayName} ${teacher.shortLabel}`
           : isSharedMilestone
           ? 'shared milestone'
-          : peTeachers
-          ? [
-              peParsed?.johnson || (peStdSplit && peStdSplit.johnsonIds.length > 0)
-                ? `${peTeachers.teacher1Name} ${peTeachers.teacher1Short}`
-                : '',
-              peParsed?.sancen || (peStdSplit && peStdSplit.sancenIds.length > 0)
-                ? `${peTeachers.teacher2Name} ${peTeachers.teacher2Short}`
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' ')
           : '';
         const labNames =
           cal.isScience && hasLabDayTag(entry.dayTag)
@@ -1176,167 +1151,33 @@ export function LandingDirectoryView({
                                       )}
                                     </div>
 
-                                  {(() => {
-                                    const isPeShared = isPeSharedTeachersCourse(calendar);
-                                    const peTeachers = isPeShared
-                                      ? resolvePeSharedTeachers(calendar)
-                                      : undefined;
-                                    const peParsed =
-                                      isPeShared && entry.topic
-                                        ? parsePeTeacherTopics(entry.topic, peTeachers)
-                                        : null;
-                                    const peStdSplit = isPeShared
-                                      ? resolvePeTeacherStandardIds(entry, peTeachers)
-                                      : null;
-                                    const resolveList = (ids: string[]) =>
-                                      ids
-                                        .map((id) => standardById.get(id))
-                                        .filter((s): s is StandardDoc => Boolean(s));
-                                    const jStds = peStdSplit
-                                      ? resolveList(peStdSplit.johnsonIds)
-                                      : [];
-                                    const sStds = peStdSplit
-                                      ? resolveList(peStdSplit.sancenIds)
-                                      : [];
-                                    const sharedStds = peStdSplit
-                                      ? resolveList(peStdSplit.unassignedSharedIds)
-                                      : [];
-                                    const showPeSplit =
-                                      isPeShared &&
-                                      Boolean(
-                                        peParsed?.hasTeacherEntries ||
-                                          jStds.length > 0 ||
-                                          sStds.length > 0
-                                      );
-
-                                    if (showPeSplit && peTeachers) {
-                                      return (
-                                        <div className="space-y-1.5">
-                                          {peParsed?.other && (
-                                            <div className="text-xs font-semibold text-slate-800">
-                                              {peParsed.other}
-                                            </div>
-                                          )}
-                                          {(peParsed?.johnson || jStds.length > 0) && (
-                                            <div className="space-y-1">
-                                              <div className="flex items-start gap-1.5 text-xs">
-                                                <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold leading-none shrink-0 mt-0.5">
-                                                  {peTeachers.teacher1Short}
-                                                </span>
-                                                {peParsed?.johnson && (
-                                                  <span className="font-semibold text-slate-800">
-                                                    {peParsed.johnson}
-                                                  </span>
-                                                )}
-                                              </div>
-                                              {jStds.length > 0 && (
-                                                <div className="flex flex-wrap items-center gap-1 pl-1">
-                                                  {jStds.slice(0, 4).map((std) => (
-                                                    <StandardCodePill
-                                                      key={`j-${std.id}`}
-                                                      code={std.code}
-                                                      type={std.type}
-                                                      title={`${peTeachers.teacher1Name} · ${std.description}`}
-                                                    />
-                                                  ))}
-                                                  {jStds.length > 4 && (
-                                                    <span className="text-[11px] font-medium text-slate-500">
-                                                      +{jStds.length - 4} more
-                                                    </span>
-                                                  )}
-                                                </div>
-                                              )}
-                                            </div>
-                                          )}
-                                          {(peParsed?.sancen || sStds.length > 0) && (
-                                            <div className="space-y-1">
-                                              <div className="flex items-start gap-1.5 text-xs">
-                                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold leading-none shrink-0 mt-0.5">
-                                                  {peTeachers.teacher2Short}
-                                                </span>
-                                                {peParsed?.sancen && (
-                                                  <span className="font-semibold text-slate-800">
-                                                    {peParsed.sancen}
-                                                  </span>
-                                                )}
-                                              </div>
-                                              {sStds.length > 0 && (
-                                                <div className="flex flex-wrap items-center gap-1 pl-1">
-                                                  {sStds.slice(0, 4).map((std) => (
-                                                    <StandardCodePill
-                                                      key={`s-${std.id}`}
-                                                      code={std.code}
-                                                      type={std.type}
-                                                      title={`${peTeachers.teacher2Name} · ${std.description}`}
-                                                    />
-                                                  ))}
-                                                  {sStds.length > 4 && (
-                                                    <span className="text-[11px] font-medium text-slate-500">
-                                                      +{sStds.length - 4} more
-                                                    </span>
-                                                  )}
-                                                </div>
-                                              )}
-                                            </div>
-                                          )}
-                                          {entry.notes && (
-                                            <p className="text-xs text-slate-600 line-clamp-2">
-                                              {entry.notes}
-                                            </p>
-                                          )}
-                                          {sharedStds.length > 0 && (
-                                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                              {sharedStds.slice(0, 4).map((std) => (
-                                                <StandardCodePill
-                                                  key={std.id}
-                                                  code={std.code}
-                                                  type={std.type}
-                                                  title={std.description}
-                                                />
-                                              ))}
-                                              {sharedStds.length > 4 && (
-                                                <span className="text-[11px] font-medium text-slate-500">
-                                                  +{sharedStds.length - 4} more
-                                                </span>
-                                              )}
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    }
-
-                                    return (
-                                      <>
-                                        {entry.topic && (
-                                          <div className="text-xs font-semibold text-slate-800">
-                                            {entry.topic}
-                                          </div>
-                                        )}
-                                        {entry.notes && (
-                                          <p className="text-xs text-slate-600 line-clamp-2">
-                                            {entry.notes}
-                                          </p>
-                                        )}
-                                        {resolvedStandards.length > 0 && (
-                                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                            {resolvedStandards.slice(0, 4).map((std) => (
-                                              <StandardCodePill
-                                                key={std.id}
-                                                code={std.code}
-                                                type={std.type}
-                                                title={std.description}
-                                              />
-                                            ))}
-                                            {resolvedStandards.length > 4 && (
-                                              <span className="text-[11px] font-medium text-slate-500">
-                                                +{resolvedStandards.length - 4} more
-                                              </span>
-                                            )}
-                                          </div>
-                                        )}
-                                      </>
-                                    );
-                                  })()}
+                                  {entry.topic && (
+                                    <div className="text-xs font-semibold text-slate-800">
+                                      {entry.topic}
+                                    </div>
+                                  )}
+                                  {entry.notes && (
+                                    <p className="text-xs text-slate-600 line-clamp-2">
+                                      {entry.notes}
+                                    </p>
+                                  )}
+                                  {resolvedStandards.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                      {resolvedStandards.slice(0, 4).map((std) => (
+                                        <StandardCodePill
+                                          key={std.id}
+                                          code={std.code}
+                                          type={std.type}
+                                          title={std.description}
+                                        />
+                                      ))}
+                                      {resolvedStandards.length > 4 && (
+                                        <span className="text-[11px] font-medium text-slate-500">
+                                          +{resolvedStandards.length - 4} more
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
 
                                   <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-700 shrink-0 mt-0.5">
@@ -1441,173 +1282,39 @@ export function LandingDirectoryView({
                               )}
                             </div>
 
-                            {(() => {
-                              const isPeShared = !teacher && isPeSharedTeachersCourse(calendar);
-                              const peTeachers = isPeShared
-                                ? resolvePeSharedTeachers(calendar)
-                                : undefined;
-                              const peParsed =
-                                isPeShared && entry.topic
-                                  ? parsePeTeacherTopics(entry.topic, peTeachers)
-                                  : null;
-                              const peStdSplit = isPeShared
-                                ? resolvePeTeacherStandardIds(entry, peTeachers)
-                                : null;
-                              const resolveList = (ids: string[]) =>
-                                ids
-                                  .map((id) => standardById.get(id))
-                                  .filter((s): s is StandardDoc => Boolean(s));
-                              const jStds = peStdSplit
-                                ? resolveList(peStdSplit.johnsonIds)
-                                : [];
-                              const sStds = peStdSplit
-                                ? resolveList(peStdSplit.sancenIds)
-                                : [];
-                              const sharedStds = peStdSplit
-                                ? resolveList(peStdSplit.unassignedSharedIds)
-                                : [];
-                              const showPeSplit =
-                                isPeShared &&
-                                Boolean(
-                                  peParsed?.hasTeacherEntries ||
-                                    jStds.length > 0 ||
-                                    sStds.length > 0
-                                );
+                            {entry.topic ? (
+                              <div className="text-xs font-semibold text-slate-800">
+                                {entry.topic}
+                              </div>
+                            ) : (
+                              <div className="text-xs italic text-slate-400">
+                                No lesson topic title entered
+                              </div>
+                            )}
 
-                              if (showPeSplit && peTeachers) {
-                                return (
-                                  <div className="space-y-1.5">
-                                    {peParsed?.other && (
-                                      <div className="text-xs font-semibold text-slate-800">
-                                        {peParsed.other}
-                                      </div>
-                                    )}
-                                    {(peParsed?.johnson || jStds.length > 0) && (
-                                      <div className="space-y-1">
-                                        <div className="flex items-start gap-1.5 text-xs">
-                                          <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold leading-none shrink-0 mt-0.5">
-                                            {peTeachers.teacher1Short}
-                                          </span>
-                                          {peParsed?.johnson && (
-                                            <span className="font-semibold text-slate-800">
-                                              {peParsed.johnson}
-                                            </span>
-                                          )}
-                                        </div>
-                                        {jStds.length > 0 && (
-                                          <div className="flex flex-wrap items-center gap-1 pl-1">
-                                            {jStds.slice(0, 6).map((std) => (
-                                              <StandardCodePill
-                                                key={`j-${std.id}`}
-                                                code={std.code}
-                                                type={std.type}
-                                                title={`${peTeachers.teacher1Name} · ${std.description}`}
-                                              />
-                                            ))}
-                                            {jStds.length > 6 && (
-                                              <span className="text-[11px] font-medium text-slate-500">
-                                                +{jStds.length - 6} more
-                                              </span>
-                                            )}
-                                          </div>
-                                        )}
-                                      </div>
-                                    )}
-                                    {(peParsed?.sancen || sStds.length > 0) && (
-                                      <div className="space-y-1">
-                                        <div className="flex items-start gap-1.5 text-xs">
-                                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold leading-none shrink-0 mt-0.5">
-                                            {peTeachers.teacher2Short}
-                                          </span>
-                                          {peParsed?.sancen && (
-                                            <span className="font-semibold text-slate-800">
-                                              {peParsed.sancen}
-                                            </span>
-                                          )}
-                                        </div>
-                                        {sStds.length > 0 && (
-                                          <div className="flex flex-wrap items-center gap-1 pl-1">
-                                            {sStds.slice(0, 6).map((std) => (
-                                              <StandardCodePill
-                                                key={`s-${std.id}`}
-                                                code={std.code}
-                                                type={std.type}
-                                                title={`${peTeachers.teacher2Name} · ${std.description}`}
-                                              />
-                                            ))}
-                                            {sStds.length > 6 && (
-                                              <span className="text-[11px] font-medium text-slate-500">
-                                                +{sStds.length - 6} more
-                                              </span>
-                                            )}
-                                          </div>
-                                        )}
-                                      </div>
-                                    )}
-                                    {entry.notes && (
-                                      <p className="text-xs text-slate-600 line-clamp-2">
-                                        {entry.notes}
-                                      </p>
-                                    )}
-                                    {sharedStds.length > 0 && (
-                                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                        {sharedStds.slice(0, 6).map((std) => (
-                                          <StandardCodePill
-                                            key={std.id}
-                                            code={std.code}
-                                            type={std.type}
-                                            title={std.description}
-                                          />
-                                        ))}
-                                        {sharedStds.length > 6 && (
-                                          <span className="text-[11px] font-medium text-slate-500">
-                                            +{sharedStds.length - 6} more
-                                          </span>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              }
+                            {entry.notes && (
+                              <p className="text-xs text-slate-600 line-clamp-2">
+                                {entry.notes}
+                              </p>
+                            )}
 
-                              return (
-                                <>
-                                  {entry.topic ? (
-                                    <div className="text-xs font-semibold text-slate-800">
-                                      {entry.topic}
-                                    </div>
-                                  ) : (
-                                    <div className="text-xs italic text-slate-400">
-                                      No lesson topic title entered
-                                    </div>
-                                  )}
-
-                                  {entry.notes && (
-                                    <p className="text-xs text-slate-600 line-clamp-2">
-                                      {entry.notes}
-                                    </p>
-                                  )}
-
-                                  {resolvedStandards.length > 0 && (
-                                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                      {resolvedStandards.slice(0, 6).map((std) => (
-                                        <StandardCodePill
-                                          key={std.id}
-                                          code={std.code}
-                                          type={std.type}
-                                          title={std.description}
-                                        />
-                                      ))}
-                                      {resolvedStandards.length > 6 && (
-                                        <span className="text-[11px] font-medium text-slate-500">
-                                          +{resolvedStandards.length - 6} more
-                                        </span>
-                                      )}
-                                    </div>
-                                  )}
-                                </>
-                              );
-                            })()}
+                            {resolvedStandards.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                {resolvedStandards.slice(0, 6).map((std) => (
+                                  <StandardCodePill
+                                    key={std.id}
+                                    code={std.code}
+                                    type={std.type}
+                                    title={std.description}
+                                  />
+                                ))}
+                                {resolvedStandards.length > 6 && (
+                                  <span className="text-[11px] font-medium text-slate-500">
+                                    +{resolvedStandards.length - 6} more
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
 
                           <button

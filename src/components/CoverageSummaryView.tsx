@@ -1,5 +1,5 @@
 import { AlertTriangle, Calendar, CheckCircle2, Columns2, Users } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   CalendarDoc,
   CourseTeacherDoc,
@@ -24,6 +24,7 @@ import { NgssToggle } from './NgssToggle';
 import { StandardCodePill } from './StandardBadge';
 
 interface CoverageSummaryViewProps {
+  isAdmin?: boolean;
   calendar: CalendarDoc | undefined;
   yearConfig: SchoolYearConfigDoc;
   standards: StandardDoc[];
@@ -34,7 +35,7 @@ interface CoverageSummaryViewProps {
   onChangeViewTeacherId?: (teacherId: string | null) => void;
   ngssFilter: NgssFilter;
   onChangeNgssFilter: (next: NgssFilter) => void;
-  onJumpToDate: (dateStr: string) => void;
+  onJumpToDate: (dateStr: string, targetTeacherId?: string) => void;
 }
 
 const SECTIONS: { type: Exclude<StandardType, 'unassigned'>; title: string; subtitle: string }[] = [
@@ -72,6 +73,7 @@ function computeTaggedDatesMap(scopedEntries: EntryDoc[]): Map<string, string[]>
 }
 
 export function CoverageSummaryView({
+  isAdmin = false,
   calendar,
   yearConfig,
   standards,
@@ -87,6 +89,11 @@ export function CoverageSummaryView({
   const [gradeFilter, setGradeFilter] = useState('all');
   const [localScope, setLocalScope] = useState<string | null>(null);
   const [compareTeachersMode, setCompareTeachersMode] = useState(false);
+
+  useEffect(() => {
+    setGradeFilter('all');
+    setCompareTeachersMode(false);
+  }, [calendar?.id]);
 
   const calCourseTeachers = useMemo(() => {
     if (!calendar) return [];
@@ -245,7 +252,7 @@ export function CoverageSummaryView({
       : yearConfig.label;
 
   const showCompareMatrix =
-    usesSubCalendars && calCourseTeachers.length >= 2 && compareTeachersMode;
+    isAdmin && usesSubCalendars && calCourseTeachers.length >= 2 && compareTeachersMode;
 
   return (
     <div className="space-y-5">
@@ -286,7 +293,7 @@ export function CoverageSummaryView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {usesSubCalendars && calCourseTeachers.length >= 2 && (
+            {isAdmin && usesSubCalendars && calCourseTeachers.length >= 2 && (
               <button
                 type="button"
                 onClick={() => setCompareTeachersMode((prev) => !prev)}
@@ -324,7 +331,7 @@ export function CoverageSummaryView({
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  All Teachers (Combined)
+                  {isAdmin ? 'All Teachers (Combined)' : 'Combined (Shared + Mine)'}
                 </button>
                 {calCourseTeachers.map((teacher) => {
                   const tTheme =
@@ -611,7 +618,7 @@ export function CoverageSummaryView({
                                           type="button"
                                           onClick={() => {
                                             setScope(teacher.id);
-                                            onJumpToDate(d);
+                                            onJumpToDate(d, teacher.id);
                                           }}
                                           className="px-1.5 py-0.5 text-[10px] font-mono text-slate-700 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200 rounded cursor-pointer"
                                         >
@@ -688,7 +695,14 @@ export function CoverageSummaryView({
                               <button
                                 key={d}
                                 type="button"
-                                onClick={() => onJumpToDate(d)}
+                                onClick={() =>
+                                  onJumpToDate(
+                                    d,
+                                    effectiveScope === '__shared__'
+                                      ? 'shared'
+                                      : effectiveScope ?? undefined
+                                  )
+                                }
                                 className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono text-slate-700 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200 rounded cursor-pointer"
                               >
                                 <Calendar className="w-2.5 h-2.5" />

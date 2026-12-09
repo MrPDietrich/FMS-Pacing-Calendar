@@ -70,6 +70,7 @@ import {
   getDefaultWeekStartForMonth,
   getLockableAssessmentTags,
   getMondayOfWeek,
+  getNonStudentCellStyle,
   getQuarterForDate,
   getTodayIso,
   getUnitsForDate,
@@ -101,6 +102,7 @@ import { WeekAgendaView } from './WeekAgendaView';
 
 interface CalendarViewProps {
   user: User;
+  isAdmin?: boolean;
   canEditLabEquipment?: boolean;
   calendar: CalendarDoc | undefined;
   calendars?: CalendarDoc[];
@@ -182,25 +184,9 @@ interface CalendarViewProps {
   onDeleteLessonDockItem?: (itemId: string) => Promise<void>;
 }
 
-function getNonStudentCellStyle(ns: NonStudentDay) {
-  if (ns.type === 'pd') {
-    return {
-      cell: 'bg-blue-100/95 hover:bg-blue-200/80',
-      stripe: 'bg-blue-900',
-      badge: 'bg-blue-900 text-white',
-      short: 'PD Day',
-    };
-  }
-  return {
-    cell: 'bg-yellow-200/90 hover:bg-yellow-300/80',
-    stripe: 'bg-yellow-400',
-    badge: 'bg-yellow-400 text-yellow-950 border border-yellow-500',
-    short: ns.type === 'holiday' ? 'Holiday' : 'No School',
-  };
-}
-
 export function CalendarView({
   user,
+  isAdmin = false,
   canEditLabEquipment = false,
   calendar,
   calendars = [],
@@ -301,6 +287,7 @@ export function CalendarView({
   const [copyStartDate, setCopyStartDate] = useState(yearConfig.quarters.q1.start);
   const [copyingPacing, setCopyingPacing] = useState(false);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   const calCourseTeachers = useMemo(() => {
     if (!calendar) return [];
@@ -407,6 +394,14 @@ export function CalendarView({
     setOverlayColleagueIds([]);
     setCopyColleagueTarget(null);
     setUnitsModalOpen(false);
+    setCopyModalOpen(false);
+    setCopyNotice(null);
+    setCopyError(null);
+    setExportMenuOpen(false);
+    setExportError(null);
+    setExportedSheetResult(null);
+    setLabManagerOpen(false);
+    setLabManagerRoom(getDefaultLabRoomForCalendar(calendar));
     setDragSource(null);
     setPickedSource(null);
     setDragOverDate(null);
@@ -1154,6 +1149,7 @@ export function CalendarView({
     if (!copySourceYear) return;
     setCopyingPacing(true);
     setCopyNotice(null);
+    setCopyError(null);
     try {
       const count = await onCopyCoursePacing(copySourceYear, copyStartDate);
       setCopyModalOpen(false);
@@ -1161,6 +1157,10 @@ export function CalendarView({
         count > 0
           ? `Copied ${count} instructional ${count === 1 ? 'day' : 'days'} from ${formatSchoolYearLabel(copySourceYear)}, skipping weekends and district non-student days.`
           : `No paced entries were found for this course in ${formatSchoolYearLabel(copySourceYear)}.`
+      );
+    } catch (err) {
+      setCopyError(
+        err instanceof Error ? err.message : 'Unable to copy prior year pacing.'
       );
     } finally {
       setCopyingPacing(false);
@@ -1209,7 +1209,10 @@ export function CalendarView({
           </div>
           <button
             type="button"
-            onClick={() => setCopyModalOpen(true)}
+            onClick={() => {
+              setCopyError(null);
+              setCopyModalOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer shrink-0"
           >
             <Copy className="w-3.5 h-3.5" />
@@ -1318,7 +1321,7 @@ export function CalendarView({
 
           <CourseComboBadge calendar={calendar} />
 
-          {!usesTeacherSubCalendars && calendar && onOpenCourseTeachersModal && (
+          {isAdmin && !usesTeacherSubCalendars && calendar && onOpenCourseTeachersModal && (
             <button
               type="button"
               onClick={() => onOpenCourseTeachersModal(calendar.id)}
@@ -1550,7 +1553,7 @@ export function CalendarView({
       </div>
 
       {/* Teacher Sub-Calendars Filter, Colleague Overlays & Comparison Strip */}
-      {usesTeacherSubCalendars && calendar && (
+      {usesTeacherSubCalendars && (isAdmin || calCourseTeachers.length > 0) && calendar && (
         <div className="no-print bg-white border border-slate-200 rounded-xl px-4 py-2.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1566,7 +1569,7 @@ export function CalendarView({
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
-                All Teachers (Roll-Up)
+                {isAdmin ? 'All Teachers (Roll-Up)' : 'Combined (Shared + Mine)'}
               </button>
 
               {calCourseTeachers.map((ct) => {
@@ -1607,7 +1610,7 @@ export function CalendarView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {activeTeacher && colleagueOptions.length > 0 && (
+              {isAdmin && activeTeacher && colleagueOptions.length > 0 && (
                 <div className="inline-flex items-center gap-1.5">
                   <label
                     htmlFor="course-compare-colleague"
@@ -1631,7 +1634,7 @@ export function CalendarView({
                 </div>
               )}
 
-              {onOpenCourseTeachersModal && (
+              {isAdmin && onOpenCourseTeachersModal && (
                 <button
                   type="button"
                   onClick={() => onOpenCourseTeachersModal(calendar.id)}
@@ -1660,7 +1663,7 @@ export function CalendarView({
                 <span>Shared Events</span>
               </label>
 
-              {colleagueOptions.map((col) => {
+              {isAdmin && colleagueOptions.map((col) => {
                 const checked = overlayColleagueIds.includes(col.id);
                 const cTheme =
                   TEACHER_COLOR_THEMES[col.colorKey] || TEACHER_COLOR_THEMES.emerald;
@@ -1705,7 +1708,9 @@ export function CalendarView({
                   Select a Teacher Tab (or Shared Events) to Arrange Dates
                 </p>
                 <p className="text-[11px] text-indigo-900/80">
-                  All Teachers (Roll-Up) combines every teacher&apos;s pacing into one read-only summary. Pick an individual teacher above to move their dates independently, or pick &ldquo;Shared Events Only&rdquo; to rearrange subject-wide milestones.
+                  {isAdmin
+                    ? 'All Teachers (Roll-Up) combines every teacher\u2019s pacing into one read-only summary. Pick an individual teacher above to move their dates independently, or pick \u201cShared Events Only\u201d to rearrange subject-wide milestones.'
+                    : 'Combined (Shared + Mine) shows your personal pacing together with Shared Events in a read-only summary. Pick your teacher tab above to move your personal dates, or pick \u201cShared Events Only\u201d to rearrange shared milestones.'}
                 </p>
               </div>
               {calCourseTeachers[0] && (
@@ -2637,7 +2642,7 @@ export function CalendarView({
                           )}
 
                           {/* Google Calendar-style Colleague Event Overlays inside Active Teacher View */}
-                          {activeTeacher &&
+                          {isAdmin && activeTeacher &&
                             activeOverlayColleagues.length > 0 && (
                               <div className="space-y-1 pt-1">
                                 {activeOverlayColleagues.map(({ teacher: ovT, entry: ovE }) => {
@@ -2712,7 +2717,7 @@ export function CalendarView({
         </div>
 
         {/* Synchronized Side-by-Side Colleague Comparison Grid */}
-        {activeTeacher && compareColleague && !arrangeMode && calendar && (
+        {isAdmin && activeTeacher && compareColleague && !arrangeMode && calendar && (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print-calendar-grid">
             <div
               className={`px-4 py-2 border-b border-slate-200 flex items-center justify-between gap-2 ${
@@ -3000,8 +3005,9 @@ export function CalendarView({
               </div>
               <button
                 type="button"
+                disabled={copyingPacing}
                 onClick={() => setCopyModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3038,6 +3044,12 @@ export function CalendarView({
                 />
               </div>
             </div>
+
+            {copyError && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+                {copyError}
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
@@ -3518,7 +3530,7 @@ export function CalendarView({
         />
       )}
 
-      {onCopyColleagueBlock && copyColleagueTarget && activeTeacher && (
+      {isAdmin && onCopyColleagueBlock && copyColleagueTarget && activeTeacher && (
         <CopyColleagueBlockModal
           open={Boolean(copyColleagueTarget)}
           calendar={calendar}
