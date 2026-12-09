@@ -432,7 +432,8 @@ export function CalendarView({
     setArrangeError(null);
     setPendingMultiDayChoice(null);
     setPendingAssessmentPlan(null);
-  }, [resolvedViewTeacherId]);
+    clearDayHover();
+  }, [resolvedViewTeacherId, clearDayHover]);
 
   useEffect(() => {
     if (!labPopupTarget || labManagerOpen) return;
@@ -2543,6 +2544,7 @@ export function CalendarView({
                           onClick={(e) => {
                             if (arrangeMode) return;
                             e.stopPropagation();
+                            clearDayHover();
                             onSelectDate(cell.dateStr, 'shared');
                           }}
                           title="Subject-Wide Shared Event (click to edit)"
@@ -2580,6 +2582,7 @@ export function CalendarView({
                               onClick={(e) => {
                                 if (arrangeMode) return;
                                 e.stopPropagation();
+                                clearDayHover();
                                 onSelectDate(cell.dateStr, 'shared');
                               }}
                               className="rounded-md border border-slate-300 bg-slate-100/90 hover:border-indigo-400 px-1.5 py-1 space-y-0.5 transition-colors cursor-pointer"
@@ -2620,7 +2623,10 @@ export function CalendarView({
                                       href={lnk.url}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        clearDayHover();
+                                      }}
                                       className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200 text-[9px] font-semibold hover:bg-indigo-50 max-w-full truncate"
                                     >
                                       <Link2 className="w-2.5 h-2.5 shrink-0" />
@@ -2666,6 +2672,7 @@ export function CalendarView({
                                 onClick={(e) => {
                                   if (arrangeMode) return;
                                   e.stopPropagation();
+                                  clearDayHover();
                                   onSelectDate(cell.dateStr, ct.id);
                                 }}
                                 className={`rounded-md border p-1.5 space-y-1 transition-colors cursor-pointer ${theme.cardBg} ${theme.cardBorder} ${theme.cardHoverBorder}`}
@@ -2735,7 +2742,10 @@ export function CalendarView({
                                         href={lnk.url}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        onClick={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          clearDayHover();
+                                        }}
                                         className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200 text-[9px] font-semibold hover:bg-indigo-50 max-w-full truncate"
                                       >
                                         <Link2 className="w-2.5 h-2.5 shrink-0" />
@@ -2778,7 +2788,10 @@ export function CalendarView({
                                   href={lnk.url}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    clearDayHover();
+                                  }}
                                   className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-semibold hover:bg-indigo-100 max-w-full truncate"
                                 >
                                   <Link2 className="w-2.5 h-2.5 shrink-0" />
@@ -2802,6 +2815,7 @@ export function CalendarView({
                                       onClick={(e) => {
                                         if (arrangeMode) return;
                                         e.stopPropagation();
+                                        clearDayHover();
                                         if (onCopyColleagueBlock) {
                                           setCopyColleagueTarget({
                                             sourceTeacher: ovT,

@@ -282,7 +282,8 @@ export function TeacherWorkspaceView({
     setUnitsModalCalendarId(null);
     setManageCoursePickerOpen(false);
     setCompareColleagueOpen(false);
-  }, [yearConfig.schoolYear, selectedTeacherKey]);
+    clearDayHover();
+  }, [yearConfig.schoolYear, selectedTeacherKey, clearDayHover]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -1669,6 +1670,7 @@ export function TeacherWorkspaceView({
                               tabIndex={-1}
                               onClick={(e) => {
                                 e.stopPropagation();
+                                clearDayHover();
                                 onOpenDayEditor(se.calendarId, cell.dateStr, 'shared');
                               }}
                               className="w-full text-left p-1.5 rounded-lg bg-slate-900/5 border border-slate-300/80 hover:border-indigo-400 transition-colors space-y-1 cursor-pointer"
@@ -1719,7 +1721,10 @@ export function TeacherWorkspaceView({
                                       href={lnk.url}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        clearDayHover();
+                                      }}
                                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-semibold hover:bg-indigo-100 max-w-full truncate"
                                     >
                                       <Link2 className="w-2.5 h-2.5 shrink-0" />
@@ -1776,6 +1781,7 @@ export function TeacherWorkspaceView({
                               tabIndex={-1}
                               onClick={(e) => {
                                 e.stopPropagation();
+                                clearDayHover();
                                 onOpenDayEditor(
                                   te.calendarId,
                                   cell.dateStr,
@@ -1849,7 +1855,10 @@ export function TeacherWorkspaceView({
                                       href={lnk.url}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        clearDayHover();
+                                      }}
                                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white/90 text-indigo-700 border border-indigo-200 text-[9px] font-semibold hover:bg-indigo-50 max-w-full truncate"
                                     >
                                       <Link2 className="w-2.5 h-2.5 shrink-0" />
@@ -1877,6 +1886,7 @@ export function TeacherWorkspaceView({
                                   onCopyColleagueBlock
                                     ? (e) => {
                                         e.stopPropagation();
+                                        clearDayHover();
                                         setCopyModalState({
                                           calendar: ov.calendar,
                                           sourceTeacher: ov.colleague,
