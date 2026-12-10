@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CalendarDays,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -17,9 +18,11 @@ import {
   Link2,
   Loader2,
   Lock,
+  MoreHorizontal,
   Plus,
   Printer,
   RotateCcw,
+  SlidersHorizontal,
   Table2,
   Users,
   X,
@@ -281,14 +284,16 @@ export function CalendarView({
     [months, currentMonth.key, onChangeMonth]
   );
 
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportedSheetResult, setExportedSheetResult] = useState<{
     title: string;
     url: string;
   } | null>(null);
-  const exportRef = useRef<HTMLDivElement>(null);
+  const displayMenuRef = useRef<HTMLDivElement>(null);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
 
   const [copyModalOpen, setCopyModalOpen] = useState(false);
   const otherYears = useMemo(
@@ -416,7 +421,8 @@ export function CalendarView({
     setCopyModalOpen(false);
     setCopyNotice(null);
     setCopyError(null);
-    setExportMenuOpen(false);
+    setDisplayMenuOpen(false);
+    setToolsMenuOpen(false);
     setExportError(null);
     setExportedSheetResult(null);
     setLabManagerOpen(false);
@@ -462,14 +468,34 @@ export function CalendarView({
   }, [yearConfig.schoolYear, yearConfig.quarters.q1.start, otherYears, copySourceYear]);
 
   useEffect(() => {
+    setDisplayMenuOpen(false);
+    setToolsMenuOpen(false);
+  }, [calendar?.id, yearConfig.schoolYear]);
+
+  useEffect(() => {
+    if (!displayMenuOpen && !toolsMenuOpen) return;
     function handleOutside(e: MouseEvent) {
-      if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
-        setExportMenuOpen(false);
+      const target = e.target as Node;
+      if (displayMenuRef.current && !displayMenuRef.current.contains(target)) {
+        setDisplayMenuOpen(false);
+      }
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(target)) {
+        setToolsMenuOpen(false);
+      }
+    }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setDisplayMenuOpen(false);
+        setToolsMenuOpen(false);
       }
     }
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, []);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [displayMenuOpen, toolsMenuOpen]);
 
   const weeks = buildMonthGrid(currentMonth.year, currentMonth.monthIndex, showWeekends);
   const dayHeaders = showWeekends
@@ -1127,7 +1153,7 @@ export function CalendarView({
     scope: 'month' | 'year'
   ) => {
     if (!calendar) return;
-    setExportMenuOpen(false);
+    setToolsMenuOpen(false);
     setExportError(null);
     setExportedSheetResult(null);
     setExporting(`${kind}-${scope}`);
@@ -1298,154 +1324,87 @@ export function CalendarView({
 
       {/* Workspace Toolbar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
-        {/* Left: Month Selector + Quarter indicator */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={!canPrev}
-            onClick={() => canPrev && onChangeMonth(months[monthIdx - 1].key)}
-            aria-label="Previous month"
-            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
+        {/* Left: Month Selector + Quarter + Subject Filter */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={!canPrev}
+              onClick={() => canPrev && onChangeMonth(months[monthIdx - 1].key)}
+              aria-label="Previous month"
+              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
 
-          <select
-            aria-label="Select school year month"
-            value={currentMonth.key}
-            onChange={(e) => onChangeMonth(e.target.value)}
-            className="px-3 py-1.5 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer"
-          >
-            {months.map((m) => (
-              <option key={m.key} value={m.key}>
-                {m.label}
-              </option>
-            ))}
-          </select>
+            <select
+              aria-label="Select school year month"
+              value={currentMonth.key}
+              onChange={(e) => onChangeMonth(e.target.value)}
+              className="px-2.5 py-1.5 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer"
+            >
+              {months.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
 
-          <button
-            type="button"
-            disabled={!canNext}
-            onClick={() => canNext && onChangeMonth(months[monthIdx + 1].key)}
-            aria-label="Next month"
-            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              disabled={!canNext}
+              onClick={() => canNext && onChangeMonth(months[monthIdx + 1].key)}
+              aria-label="Next month"
+              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
 
           {monthQuarters.length > 0 && (
-            <span className="px-2 py-1 text-[11px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md">
+            <span className="text-xs font-medium text-slate-500 whitespace-nowrap tabular-nums">
               {monthQuarters.join(' / ')}
             </span>
           )}
 
           <CourseComboBadge calendar={calendar} />
 
-          {isAdmin && !usesTeacherSubCalendars && calendar && onOpenCourseTeachersModal && (
-            <button
-              type="button"
-              onClick={() => onOpenCourseTeachersModal(calendar.id)}
-              title="Enable individual teacher sub-calendars for this course"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-indigo-50 hover:text-indigo-800 hover:border-indigo-200 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Users className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span>+ Sub-Calendars</span>
-            </button>
-          )}
-
-          {calendar && onCreateCourseUnit && (
-            <button
-              type="button"
-              onClick={() => setUnitsModalOpen(true)}
-              title="Define color-coded Unit Containers spanning across calendar dates"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Layers className="w-3.5 h-3.5 shrink-0" />
-              <span>Units ({calCourseUnits.length})</span>
-            </button>
-          )}
-
           {calendar?.isScience && (
-            <div className="flex flex-wrap items-center gap-2 ml-1">
-              <NgssToggle value={ngssFilter} onChange={onChangeNgssFilter} />
-              {canManageLabEquipment && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLabManagerRoom(getDefaultLabRoomForCalendar(calendar));
-                    setLabManagerOpen(true);
-                  }}
-                  title={
-                    canEditLabEquipment
-                      ? 'Add, edit, or manage Shared Science Lab Equipment items'
-                      : 'View Shared Science Lab Equipment items'
-                  }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-orange-800 bg-orange-50 border border-orange-200 rounded-lg hover:bg-orange-100 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <FlaskConical className="w-3.5 h-3.5 text-orange-600 shrink-0" />
-                  <span>{canEditLabEquipment ? 'Lab Equipment' : 'View Lab Equipment'}</span>
-                </button>
-              )}
-            </div>
+            <NgssToggle value={ngssFilter} onChange={onChangeNgssFilter} />
           )}
         </div>
 
-        {/* Right: Legend, Sync, Weekends, Export, Print */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Compact Standard Badge Key */}
-          <div className="hidden 2xl:flex items-center gap-2 text-xs text-slate-600 pr-2 border-r border-slate-200">
-            <span className="inline-flex items-center gap-1">
-              <StandardCodePill code="ESS" type="essential" />
-              <span>Essential</span>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <StandardCodePill code="SUP" type="supporting" />
-              <span>Supporting</span>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <StandardCodePill code="PRE" type="prerequisite" />
-              <span>Prereq</span>
-            </span>
-          </div>
-
-          {/* Sync Status */}
-          <div className="w-16 flex justify-end">
-            {syncState === 'saving' && (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Saving
-              </span>
-            )}
-            {syncState === 'saved' && (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Saved
-              </span>
-            )}
-          </div>
-
-          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none whitespace-nowrap">
-            <input
-              type="checkbox"
-              checked={showWeekends}
-              onChange={onToggleWeekends}
-              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-            />
-            Weekends
-          </label>
+        {/* Right: Sync, Mode Toggle, Arrange, Display Popover, Tools Popover */}
+        <div className="flex flex-wrap items-center gap-2">
+          {(syncState === 'saving' || syncState === 'saved') && (
+            <div className="flex items-center">
+              {syncState === 'saving' && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Saving
+                </span>
+              )}
+              {syncState === 'saved' && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Saved
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Month vs Week / Sub-Plan Toggle */}
           <div
             role="group"
             aria-label="Calendar view mode"
-            className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 shrink-0"
+            className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0"
           >
             <button
               type="button"
               onClick={() => setViewMode('month')}
               className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 viewMode === 'month'
-                  ? 'bg-white text-slate-900 shadow-xs'
+                  ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -1455,6 +1414,7 @@ export function CalendarView({
               type="button"
               onClick={() => {
                 setViewMode('week');
+                setCompareColleagueId(null);
                 setArrangeMode(false);
                 setDragSource(null);
                 setPickedSource(null);
@@ -1463,7 +1423,7 @@ export function CalendarView({
               }}
               className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 viewMode === 'week'
-                  ? 'bg-white text-indigo-700 shadow-xs'
+                  ? 'bg-white text-indigo-700 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -1471,40 +1431,16 @@ export function CalendarView({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setCompareSchoolCalendar((prev) => {
-                const next = !prev;
-                if (next) {
-                  setArrangeMode(false);
-                  setDragSource(null);
-                  setPickedSource(null);
-                  setDragOverDate(null);
-                  setDockDropOver(false);
-                  setCompareColleagueId(null);
-                }
-                return next;
-              });
-            }}
-            title="Show the School Calendar side-by-side for quick comparison"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              compareSchoolCalendar
-                ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-indigo-50 hover:text-indigo-800 hover:border-indigo-300'
-            }`}
-          >
-            <CalendarDays className="w-3.5 h-3.5" />
-            {compareSchoolCalendar ? 'Hide School Calendar' : 'School Calendar'}
-          </button>
-
           {viewMode === 'month' && canUseArrangeMode && (
             <button
               type="button"
               onClick={() => {
                 setArrangeMode((prev) => {
                   const next = !prev;
-                  if (next) setCompareSchoolCalendar(false);
+                  if (next) {
+                    setCompareSchoolCalendar(false);
+                    setCompareColleagueId(null);
+                  }
                   return next;
                 });
                 setDragSource(null);
@@ -1519,7 +1455,7 @@ export function CalendarView({
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 arrangeMode
                   ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-indigo-50 hover:text-indigo-800 hover:border-indigo-300'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50 hover:text-indigo-800 hover:border-indigo-300'
               }`}
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -1527,229 +1463,418 @@ export function CalendarView({
             </button>
           )}
 
-          {/* Export Sheets / XLSX Menu */}
-          <div className="relative" ref={exportRef}>
+          {/* Display Popover: Comparisons, Overlays, Weekends, Key */}
+          {(() => {
+            const activeOverlayCount =
+              isAdmin && activeTeacher
+                ? colleagueOptions.filter((c) => overlayColleagueIds.includes(c.id)).length
+                : 0;
+            const activeDisplayCount =
+              (compareSchoolCalendar ? 1 : 0) +
+              (activeTeacher && compareColleague ? 1 : 0) +
+              (showWeekends ? 1 : 0) +
+              activeOverlayCount +
+              (activeTeacher && !overlayShowShared ? 1 : 0);
+
+            return (
+              <div className="relative" ref={displayMenuRef}>
+                <button
+                  type="button"
+                  aria-expanded={displayMenuOpen}
+                  onClick={() => {
+                    setDisplayMenuOpen((p) => !p);
+                    setToolsMenuOpen(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    displayMenuOpen || activeDisplayCount > 0
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Display</span>
+                  {activeDisplayCount > 0 && (
+                    <span className="tabular-nums text-[11px] font-bold text-indigo-700">
+                      ({activeDisplayCount})
+                    </span>
+                  )}
+                </button>
+
+                {displayMenuOpen && (
+                  <div className="absolute right-0 mt-1.5 w-72 max-h-[75vh] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg z-40 p-2 space-y-2">
+                    <div className="space-y-0.5">
+                      <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">
+                        Side-by-Side Compare
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompareSchoolCalendar((prev) => {
+                            const next = !prev;
+                            if (next) {
+                              setArrangeMode(false);
+                              setDragSource(null);
+                              setPickedSource(null);
+                              setDragOverDate(null);
+                              setDockDropOver(false);
+                              setCompareColleagueId(null);
+                            }
+                            return next;
+                          });
+                          setDisplayMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 text-xs font-medium rounded-lg flex items-center justify-between gap-2 cursor-pointer ${
+                          compareSchoolCalendar
+                            ? 'bg-indigo-50 text-indigo-800 font-semibold'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <CalendarDays className="w-3.5 h-3.5 text-slate-500" />
+                          School Calendar
+                        </span>
+                        {compareSchoolCalendar && <Check className="w-3.5 h-3.5 text-indigo-600" />}
+                      </button>
+
+                      {isAdmin && activeTeacher && colleagueOptions.length > 0 && (
+                        <div className="px-2.5 py-1.5 space-y-1">
+                          <label
+                            htmlFor="course-compare-colleague"
+                            className="block text-[11px] font-semibold text-slate-500"
+                          >
+                            Compare Colleague
+                          </label>
+                          <select
+                            id="course-compare-colleague"
+                            value={compareColleague?.id || ''}
+                            onChange={(e) => {
+                              const val = e.target.value || null;
+                              setCompareColleagueId(val);
+                              if (val) {
+                                setCompareSchoolCalendar(false);
+                                setViewMode('month');
+                                setArrangeMode(false);
+                                setDragSource(null);
+                                setPickedSource(null);
+                                setDragOverDate(null);
+                                setDockDropOver(false);
+                              }
+                              setDisplayMenuOpen(false);
+                            }}
+                            className="w-full px-2.5 py-1 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-indigo-600 cursor-pointer"
+                          >
+                            <option value="">Off (Single View)</option>
+                            {colleagueOptions.map((col) => (
+                              <option key={col.id} value={col.id}>
+                                vs. {col.displayName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+
+                    {activeTeacher && (
+                      <div className="pt-1.5 border-t border-slate-100 space-y-0.5">
+                        <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">
+                          Overlay on {activeTeacher.shortLabel}
+                        </div>
+                        <label className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={overlayShowShared}
+                            onChange={() => setOverlayShowShared((prev) => !prev)}
+                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>Shared Events</span>
+                        </label>
+
+                        {isAdmin &&
+                          colleagueOptions.map((col) => {
+                            const checked = overlayColleagueIds.includes(col.id);
+                            const cTheme =
+                              TEACHER_COLOR_THEMES[col.colorKey] ||
+                              TEACHER_COLOR_THEMES.emerald;
+                            return (
+                              <label
+                                key={col.id}
+                                className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer select-none"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setOverlayColleagueIds((prev) =>
+                                      prev.includes(col.id)
+                                        ? prev.filter((id) => id !== col.id)
+                                        : [...prev, col.id]
+                                    )
+                                  }
+                                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span className={`w-2 h-2 rounded-full shrink-0 ${cTheme.dotBg}`} />
+                                <span className="truncate">{col.displayName}</span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                    )}
+
+                    <div className="pt-1.5 border-t border-slate-100 space-y-0.5">
+                      <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">
+                        Options
+                      </div>
+                      <label className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={showWeekends}
+                          onChange={onToggleWeekends}
+                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>Show Weekends</span>
+                      </label>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 px-2 pb-1">
+                      <div className="text-[11px] font-semibold text-slate-400 mb-1.5">
+                        Standards Key
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-600">
+                        <span className="inline-flex items-center gap-1">
+                          <StandardCodePill code="ESS" type="essential" />
+                          <span>Essential</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <StandardCodePill code="SUP" type="supporting" />
+                          <span>Supporting</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <StandardCodePill code="PRE" type="prerequisite" />
+                          <span>Prereq</span>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Tools & Export Menu */}
+          <div className="relative" ref={toolsMenuRef}>
             <button
               type="button"
               disabled={Boolean(exporting)}
-              onClick={() => setExportMenuOpen((p) => !p)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              aria-expanded={toolsMenuOpen}
+              onClick={() => {
+                setToolsMenuOpen((p) => !p);
+                setDisplayMenuOpen(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+                toolsMenuOpen
+                  ? 'bg-slate-100 text-slate-900 border-slate-300'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
             >
               {exporting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <MoreHorizontal className="w-3.5 h-3.5" />
               )}
-              {exporting ? 'Exporting...' : 'Export Sheets / Excel'}
-              <ChevronDown className="w-3.5 h-3.5" />
+              <span>{exporting ? 'Exporting...' : 'Tools'}</span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
             </button>
 
-            {exportMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-72 bg-white border border-slate-200 rounded-xl shadow-lg z-40 p-1.5 space-y-1">
-                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
-                  Google Sheets (in your Drive)
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleRunExport('sheets', 'month')}
-                  className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-800 hover:bg-indigo-50 hover:text-indigo-800 rounded-lg flex items-center gap-2 cursor-pointer"
-                >
-                  <Table2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  <span>Google Sheet — {currentMonth.shortLabel} only</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleRunExport('sheets', 'year')}
-                  className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-800 hover:bg-indigo-50 hover:text-indigo-800 rounded-lg flex items-center gap-2 cursor-pointer"
-                >
-                  <Table2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  <span>Google Sheet — Full Year + Overview</span>
-                </button>
+            {toolsMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-72 max-h-[75vh] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg z-40 p-2 space-y-1">
+                {((calendar && onCreateCourseUnit) ||
+                  (calendar?.isScience && canManageLabEquipment) ||
+                  (isAdmin && calendar && onOpenCourseTeachersModal)) && (
+                  <div className="space-y-0.5 pb-1.5 border-b border-slate-100">
+                    <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400">
+                      Course Planning &amp; Setup
+                    </div>
+                    {calendar && onCreateCourseUnit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setUnitsModalOpen(true);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-indigo-50 hover:text-indigo-800 rounded-lg flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Layers className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          Manage Units
+                        </span>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          {calCourseUnits.length}
+                        </span>
+                      </button>
+                    )}
 
-                <div className="my-1 border-t border-slate-100" />
-                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
-                  Excel / Open in Google Sheets (.xlsx)
+                    {calendar?.isScience && canManageLabEquipment && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setLabManagerRoom(getDefaultLabRoomForCalendar(calendar));
+                          setLabManagerOpen(true);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-orange-50 hover:text-orange-900 rounded-lg flex items-center gap-2 cursor-pointer"
+                      >
+                        <FlaskConical className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                        <span>{canEditLabEquipment ? 'Lab Equipment' : 'View Lab Equipment'}</span>
+                      </button>
+                    )}
+
+                    {isAdmin && calendar && onOpenCourseTeachersModal && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          onOpenCourseTeachersModal(calendar.id);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-indigo-50 hover:text-indigo-800 rounded-lg flex items-center gap-2 cursor-pointer"
+                      >
+                        <Users className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <span>
+                          {usesTeacherSubCalendars
+                            ? 'Manage Teacher Sub-Calendars'
+                            : 'Enable Teacher Sub-Calendars'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-0.5 pt-0.5">
+                  <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400">
+                    Google Sheets (in your Drive)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      void handleRunExport('sheets', 'month');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-indigo-50 hover:text-indigo-800 rounded-lg flex items-center gap-2 cursor-pointer"
+                  >
+                    <Table2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>Google Sheet — {currentMonth.shortLabel} only</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      void handleRunExport('sheets', 'year');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-indigo-50 hover:text-indigo-800 rounded-lg flex items-center gap-2 cursor-pointer"
+                  >
+                    <Table2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>Google Sheet — Full Year + Overview</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleRunExport('xlsx', 'month')}
-                  className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                  <span>Download .xlsx — {currentMonth.shortLabel} only</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleRunExport('xlsx', 'year')}
-                  className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                  <span>Download .xlsx — Full Year + Overview</span>
-                </button>
+
+                <div className="pt-1 border-t border-slate-100 space-y-0.5">
+                  <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400">
+                    Excel &amp; Print
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      void handleRunExport('xlsx', 'month');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                    <span>Download .xlsx — {currentMonth.shortLabel} only</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      void handleRunExport('xlsx', 'year');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                    <span>Download .xlsx — Full Year + Overview</span>
+                  </button>
+                  {viewMode === 'month' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        window.print();
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 rounded-lg flex items-center gap-2 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                      <span>Print Calendar</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
-
-          {viewMode === 'month' && (
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Print
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Teacher Sub-Calendars Filter, Colleague Overlays & Comparison Strip */}
+      {/* Teacher Sub-Calendars Filter Strip (minimalist single line) */}
       {usesTeacherSubCalendars && (isAdmin || calCourseTeachers.length > 0) && calendar && (
-        <div className="no-print bg-white border border-slate-200 rounded-xl px-4 py-2.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mr-1">
-                Sub-Calendar:
-              </span>
+        <div className="no-print bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-semibold text-slate-500 mr-1.5">
+            Sub-Calendar:
+          </span>
+          <button
+            type="button"
+            onClick={() => onChangeViewTeacherId?.(null)}
+            className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+              resolvedViewTeacherId === null
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            {isAdmin ? 'All Teachers (Roll-Up)' : 'Combined (Shared + Mine)'}
+          </button>
+
+          {calCourseTeachers.map((ct) => {
+            const theme = TEACHER_COLOR_THEMES[ct.colorKey] || TEACHER_COLOR_THEMES.sky;
+            const isSelected = resolvedViewTeacherId === ct.id;
+            return (
               <button
+                key={ct.id}
                 type="button"
-                onClick={() => onChangeViewTeacherId?.(null)}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                  resolvedViewTeacherId === null
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                onClick={() => onChangeViewTeacherId?.(ct.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  isSelected
+                    ? theme.tabActive
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                {isAdmin ? 'All Teachers (Roll-Up)' : 'Combined (Shared + Mine)'}
-              </button>
-
-              {calCourseTeachers.map((ct) => {
-                const theme = TEACHER_COLOR_THEMES[ct.colorKey] || TEACHER_COLOR_THEMES.sky;
-                const isSelected = resolvedViewTeacherId === ct.id;
-                return (
-                  <button
-                    key={ct.id}
-                    type="button"
-                    onClick={() => onChangeViewTeacherId?.(ct.id)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                      isSelected
-                        ? theme.tabActive
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        isSelected ? 'bg-white' : theme.dotBg
-                      }`}
-                    />
-                    <span>{ct.displayName}</span>
-                  </button>
-                );
-              })}
-
-              <button
-                type="button"
-                onClick={() => onChangeViewTeacherId?.('__shared__')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                  resolvedViewTeacherId === '__shared__'
-                    ? 'bg-indigo-600 text-white border-indigo-600'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50'
-                }`}
-              >
-                Shared Events Only
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {isAdmin && activeTeacher && colleagueOptions.length > 0 && (
-                <div className="inline-flex items-center gap-1.5">
-                  <label
-                    htmlFor="course-compare-colleague"
-                    className="text-[11px] font-semibold text-slate-500"
-                  >
-                    Split View:
-                  </label>
-                  <select
-                    id="course-compare-colleague"
-                    value={compareColleague?.id || ''}
-                    onChange={(e) => {
-                      const val = e.target.value || null;
-                      setCompareColleagueId(val);
-                      if (val) setCompareSchoolCalendar(false);
-                    }}
-                    className="px-2.5 py-1 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-indigo-600 cursor-pointer"
-                  >
-                    <option value="">Off (Single View)</option>
-                    {colleagueOptions.map((col) => (
-                      <option key={col.id} value={col.id}>
-                        vs. {col.displayName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {isAdmin && onOpenCourseTeachersModal && (
-                <button
-                  type="button"
-                  onClick={() => onOpenCourseTeachersModal(calendar.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors cursor-pointer"
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  Manage Teachers
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Google Calendar-style Overlay Checkboxes inside an Individual Teacher View */}
-          {activeTeacher && (
-            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mr-1">
-                Overlay on {activeTeacher.shortLabel}:
-              </span>
-              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 bg-slate-50 text-slate-800 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={overlayShowShared}
-                  onChange={() => setOverlayShowShared((prev) => !prev)}
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isSelected ? 'bg-white' : theme.dotBg
+                  }`}
                 />
-                <span>Shared Events</span>
-              </label>
+                <span>{ct.displayName}</span>
+              </button>
+            );
+          })}
 
-              {isAdmin && colleagueOptions.map((col) => {
-                const checked = overlayColleagueIds.includes(col.id);
-                const cTheme =
-                  TEACHER_COLOR_THEMES[col.colorKey] || TEACHER_COLOR_THEMES.emerald;
-                return (
-                  <label
-                    key={col.id}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer select-none transition-colors ${
-                      checked
-                        ? `${cTheme.badgeBg} ${cTheme.badgeText} ${cTheme.badgeBorder}`
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() =>
-                        setOverlayColleagueIds((prev) =>
-                          prev.includes(col.id)
-                            ? prev.filter((id) => id !== col.id)
-                            : [...prev, col.id]
-                        )
-                      }
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span className={`w-2 h-2 rounded-full ${cTheme.dotBg}`} />
-                    <span>{col.displayName}</span>
-                  </label>
-                );
-              })}
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => onChangeViewTeacherId?.('__shared__')}
+            className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+              resolvedViewTeacherId === '__shared__'
+                ? 'bg-indigo-600 text-white border-indigo-600'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50'
+            }`}
+          >
+            Shared Events Only
+          </button>
         </div>
       )}
 
