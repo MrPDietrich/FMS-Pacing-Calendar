@@ -1,5 +1,13 @@
 import type { User } from 'firebase/auth';
-import { ChevronDown, LayoutGrid, LogOut, Search, Settings, Users } from 'lucide-react';
+import {
+  CalendarDays,
+  ChevronDown,
+  LayoutGrid,
+  LogOut,
+  Search,
+  Settings,
+  Users,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   CALENDAR_CATEGORIES,
@@ -175,7 +183,8 @@ export function HeaderBar({
                                     activeTab === 'home' ||
                                       activeTab === 'settings' ||
                                       activeTab === 'compare' ||
-                                      activeTab === 'teacher'
+                                      activeTab === 'teacher' ||
+                                      activeTab === 'school'
                                       ? 'calendar'
                                       : activeTab
                                   );
@@ -213,6 +222,19 @@ export function HeaderBar({
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => onSelectTab('school')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'school'
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50 hover:text-indigo-800 hover:border-indigo-300'
+            }`}
+          >
+            <CalendarDays className="w-4 h-4 shrink-0" />
+            <span>School Calendar</span>
+          </button>
         </div>
 
         {/* Right: Global Search + Settings + Staff Profile / Sign Out */}

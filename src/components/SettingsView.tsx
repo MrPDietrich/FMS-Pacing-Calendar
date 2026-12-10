@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
   CalendarCog,
+  CalendarDays,
   CalendarPlus,
   Download,
   Edit3,
@@ -32,6 +33,7 @@ import {
   type LabRoomId,
   type NonStudentDay,
   type NonStudentDayType,
+  type SchoolCalendarEditorEmailDoc,
   type SchoolYearConfigDoc,
   type SchoolYearQuarters,
   type ScienceTeacherEmailDoc,
@@ -67,6 +69,7 @@ interface SettingsViewProps {
   admins: AdminDoc[];
   adminEmails: AdminEmailDoc[];
   scienceTeacherEmails: ScienceTeacherEmailDoc[];
+  schoolCalendarEditorEmails: SchoolCalendarEditorEmailDoc[];
   staffProfiles: StaffProfileDoc[];
   onChangeSchoolYear: (year: string) => void;
   onSaveYearConfig: (
@@ -102,6 +105,8 @@ interface SettingsViewProps {
   onRevokeAdminEmail: (email: string) => Promise<void>;
   onGrantScienceTeacher: (email: string) => Promise<void>;
   onRevokeScienceTeacher: (email: string) => Promise<void>;
+  onGrantSchoolCalendarEditor: (email: string) => Promise<void>;
+  onRevokeSchoolCalendarEditor: (email: string) => Promise<void>;
   onDownloadBackup: () => Promise<void>;
   onImportBackup: (
     payload: FullBackupPayload,
@@ -116,6 +121,7 @@ interface SettingsViewProps {
     courseTeachersRestored: number;
     teacherEntriesRestored: number;
     courseUnitsRestored: number;
+    schoolEventsRestored: number;
   }>;
   onCreateLabEquipment: (data: {
     labRoom: LabRoomId;
@@ -163,6 +169,7 @@ export function SettingsView({
   admins,
   adminEmails,
   scienceTeacherEmails,
+  schoolCalendarEditorEmails,
   staffProfiles,
   onChangeSchoolYear,
   onSaveYearConfig,
@@ -177,6 +184,8 @@ export function SettingsView({
   onRevokeAdminEmail,
   onGrantScienceTeacher,
   onRevokeScienceTeacher,
+  onGrantSchoolCalendarEditor,
+  onRevokeSchoolCalendarEditor,
   onDownloadBackup,
   onImportBackup,
   onCreateLabEquipment,
@@ -223,6 +232,13 @@ export function SettingsView({
   const [grantingScience, setGrantingScience] = useState(false);
   const [scienceStatusMsg, setScienceStatusMsg] = useState<string | null>(null);
   const [scienceErrorMsg, setScienceErrorMsg] = useState<string | null>(null);
+
+  // School Calendar Editor management state
+  const [selectedSchoolEditorUid, setSelectedSchoolEditorUid] = useState('');
+  const [newSchoolEditorEmail, setNewSchoolEditorEmail] = useState('');
+  const [grantingSchoolEditor, setGrantingSchoolEditor] = useState(false);
+  const [schoolEditorStatusMsg, setSchoolEditorStatusMsg] = useState<string | null>(null);
+  const [schoolEditorErrorMsg, setSchoolEditorErrorMsg] = useState<string | null>(null);
 
   // District calendar (quarters + non-student days) state
   const [startMonth, setStartMonth] = useState(yearConfig.startMonth);
@@ -581,6 +597,30 @@ export function SettingsView({
       );
     } finally {
       setGrantingScience(false);
+    }
+  };
+
+  const handleGrantSchoolEditorSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const pickedStaff = staffProfiles.find((s) => s.uid === selectedSchoolEditorUid);
+    const emailToGrant = (newSchoolEditorEmail.trim() || pickedStaff?.email || '').toLowerCase();
+    if (!emailToGrant) return;
+
+    setGrantingSchoolEditor(true);
+    setSchoolEditorStatusMsg(null);
+    setSchoolEditorErrorMsg(null);
+    try {
+      await onGrantSchoolCalendarEditor(emailToGrant);
+      setSelectedSchoolEditorUid('');
+      setNewSchoolEditorEmail('');
+      setSchoolEditorStatusMsg(`Granted School Calendar edit access to ${emailToGrant}.`);
+    } catch (err) {
+      setSchoolEditorErrorMsg(
+        err instanceof Error ? err.message : 'Unable to grant School Calendar access.'
+      );
+    } finally {
+      setGrantingSchoolEditor(false);
     }
   };
 
@@ -1551,6 +1591,122 @@ export function SettingsView({
             </form>
           )}
         </div>
+
+        {/* School Calendar Editors */}
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <CalendarDays className="w-4 h-4 text-indigo-600" />
+            <h2>School Calendar Editors</h2>
+          </div>
+
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Administrators and designated School Calendar editors can add, edit, or delete
+            school-wide events and customize School Calendar event tags. All other staff have
+            read-only access to view and compare the School Calendar.
+          </p>
+
+          <div className="text-xs text-slate-700 space-y-1.5 border border-slate-200 rounded-lg p-3 bg-slate-50/50">
+            {schoolCalendarEditorEmails.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No additional School Calendar editors added yet (Administrators always have edit access).
+              </p>
+            ) : (
+              schoolCalendarEditorEmails
+                .slice()
+                .sort((a, b) => a.email.localeCompare(b.email))
+                .map((rec) => (
+                  <div key={rec.email} className="flex items-center justify-between gap-2 py-0.5">
+                    <div className="font-mono text-slate-800 truncate">{rec.email}</div>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setSchoolEditorErrorMsg(null);
+                          setSchoolEditorStatusMsg(null);
+                          try {
+                            await onRevokeSchoolCalendarEditor(rec.email);
+                            setSchoolEditorStatusMsg(
+                              `Removed School Calendar edit access for ${rec.email}.`
+                            );
+                          } catch (err) {
+                            setSchoolEditorErrorMsg(
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to revoke School Calendar access.'
+                            );
+                          }
+                        }}
+                        className="text-xs text-red-600 hover:underline cursor-pointer shrink-0"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                ))
+            )}
+          </div>
+
+          {isAdmin && (
+            <form onSubmit={handleGrantSchoolEditorSubmit} className="pt-1 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-700">
+                Add School Calendar Editor
+              </div>
+
+              {staffProfiles.length > 0 && (
+                <select
+                  value={selectedSchoolEditorUid}
+                  onChange={(e) => {
+                    const uid = e.target.value;
+                    setSelectedSchoolEditorUid(uid);
+                    const profile = staffProfiles.find((s) => s.uid === uid);
+                    if (profile) {
+                      setNewSchoolEditorEmail(profile.email);
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                >
+                  <option value="">Choose a signed-in staff member...</option>
+                  {staffProfiles
+                    .slice()
+                    .sort((a, b) => a.displayName.localeCompare(b.displayName))
+                    .map((s) => (
+                      <option key={s.uid} value={s.uid}>
+                        {s.displayName} ({s.email})
+                      </option>
+                    ))}
+                </select>
+              )}
+
+              <input
+                type="email"
+                required
+                value={newSchoolEditorEmail}
+                onChange={(e) => {
+                  setNewSchoolEditorEmail(e.target.value);
+                  setSelectedSchoolEditorUid('');
+                }}
+                placeholder={`staff-member@${ALLOWED_DOMAIN || 'gonzales.k12.ca.us'}`}
+                className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+              />
+
+              {schoolEditorErrorMsg && (
+                <p className="text-xs text-red-700 font-medium">{schoolEditorErrorMsg}</p>
+              )}
+              {schoolEditorStatusMsg && (
+                <p className="text-xs text-emerald-700 font-medium">{schoolEditorStatusMsg}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={grantingSchoolEditor || !newSchoolEditorEmail.trim()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {grantingSchoolEditor ? 'Granting...' : 'Grant School Calendar Access'}
+              </button>
+            </form>
+          )}
+        </div>
         </div>
 
         {/* Access Lock & Backup */}
@@ -1879,6 +2035,9 @@ export function SettingsView({
                   {(restoreCandidate.payload.courseUnits?.length || 0) > 0
                     ? ` · ${restoreCandidate.payload.courseUnits!.length} unit containers`
                     : ''}
+                  {(restoreCandidate.payload.schoolEvents?.length || 0) > 0
+                    ? ` · ${restoreCandidate.payload.schoolEvents!.length} school events`
+                    : ''}
                 </div>
               </div>
 
@@ -1940,7 +2099,7 @@ export function SettingsView({
                     const res = await onImportBackup(restoreCandidate.payload, restoreMode);
                     setRestoreCandidate(null);
                     setRestoreSuccessMsg(
-                      `Restored ${res.schoolYearsRestored} school year(s), ${res.calendarsRestored} course(s), ${res.standardsRestored} standard(s), ${res.entriesRestored} calendar entry(s), ${res.courseTeachersRestored} teacher sub-calendar(s), ${res.teacherEntriesRestored} teacher entry(s), ${res.labEquipmentRestored} lab equipment item(s), ${res.lessonDockItemsRestored} docked lesson(s), and ${res.courseUnitsRestored} unit container(s).`
+                      `Restored ${res.schoolYearsRestored} school year(s), ${res.calendarsRestored} course(s), ${res.standardsRestored} standard(s), ${res.entriesRestored} calendar entry(s), ${res.courseTeachersRestored} teacher sub-calendar(s), ${res.teacherEntriesRestored} teacher entry(s), ${res.labEquipmentRestored} lab equipment item(s), ${res.lessonDockItemsRestored} docked lesson(s), ${res.courseUnitsRestored} unit container(s), and ${res.schoolEventsRestored} school event(s).`
                     );
                   } catch (err) {
                     setRestoreCandidate(null);

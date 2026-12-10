@@ -27,6 +27,7 @@ export type ViewTab =
   | 'home'
   | 'teacher'
   | 'calendar'
+  | 'school'
   | 'triage'
   | 'overview'
   | 'coverage'
@@ -62,6 +63,36 @@ export interface SchoolYearConfigDoc {
   endMonth: string; // e.g. '2027-06'
   quarters: SchoolYearQuarters;
   nonStudentDays: NonStudentDay[];
+  schoolCalendarTags?: string[];
+  updatedBy: string;
+  updatedByUid: string;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_SCHOOL_CALENDAR_TAGS: string[] = [
+  'PBIS Rally',
+  'Honor Roll Assembly',
+  'Spirit Day',
+  'Parent Conferences',
+  'i-Ready Inform',
+  'ELA SBAC',
+  'Math SBAC',
+  'CAST',
+  'ELPAC',
+];
+
+export interface SchoolEventDoc {
+  id: string;
+  schoolYear: string;
+  title: string;
+  location?: string;
+  tags: string[];
+  links?: LessonLink[];
+  notes: string;
+  dates: string[]; // Sorted unique YYYY-MM-DD dates this event spans
+  startDate: string; // First YYYY-MM-DD in dates
+  endDate: string; // Last YYYY-MM-DD in dates
+  createdByUid: string;
   updatedBy: string;
   updatedByUid: string;
   updatedAt?: Timestamp | null;
@@ -270,6 +301,12 @@ export interface ScienceTeacherEmailDoc {
   createdAt?: Timestamp | null;
 }
 
+export interface SchoolCalendarEditorEmailDoc {
+  email: string;
+  grantedBy: string;
+  createdAt?: Timestamp | null;
+}
+
 export interface StaffProfileDoc {
   uid: string;
   email: string;
@@ -312,6 +349,13 @@ export const VALIDATION_LIMITS = {
   LESSON_DOCK_DAYS_MAX: 60,
   NON_STUDENT_LABEL_MAX: 80,
   NON_STUDENT_DAYS_MAX: 120,
+  SCHOOL_EVENT_TITLE_MAX: 160,
+  SCHOOL_EVENT_LOCATION_MAX: 120,
+  SCHOOL_EVENT_NOTES_MAX: 2000,
+  SCHOOL_EVENT_TAGS_MAX: 12,
+  SCHOOL_EVENT_TAG_MAX: 40,
+  SCHOOL_EVENT_DATES_MAX: 60,
+  SCHOOL_CALENDAR_TAGS_MAX: 40,
   UPDATED_BY_MAX: 120,
   DATE_PATTERN: /^20[2-4][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/,
 } as const;

@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
+  CalendarDays,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -26,6 +27,7 @@ import type {
   LabEquipmentDoc,
   NgssFilter,
   NonStudentDay,
+  SchoolEventDoc,
   SchoolYearConfigDoc,
   StandardDoc,
   SyncState,
@@ -63,6 +65,7 @@ import {
 } from './DayHoverPopover';
 import { DayTagBadge, getDayTagTheme } from './DayTagBadge';
 import { NgssToggle } from './NgssToggle';
+import { SchoolCalendarComparePane } from './SchoolCalendarComparePane';
 import { StandardCodePill } from './StandardBadge';
 import { WeekAgendaView } from './WeekAgendaView';
 
@@ -133,6 +136,8 @@ interface TeacherWorkspaceViewProps {
     }
   ) => Promise<void>;
   onDeleteCourseUnit?: (unitId: string) => Promise<void>;
+  schoolEvents?: SchoolEventDoc[];
+  onOpenSchoolCalendar?: () => void;
 }
 
 export function TeacherWorkspaceView({
@@ -160,6 +165,8 @@ export function TeacherWorkspaceView({
   onCreateCourseUnit,
   onUpdateCourseUnit,
   onDeleteCourseUnit,
+  schoolEvents = [],
+  onOpenSchoolCalendar,
 }: TeacherWorkspaceViewProps) {
   const calendarById = useMemo(() => {
     const map = new Map<string, CalendarDoc>();
@@ -252,6 +259,7 @@ export function TeacherWorkspaceView({
   const [selectedTeacherKey, setSelectedTeacherKey] = useState<string>('');
   const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
   const [compareColleagueOpen, setCompareColleagueOpen] = useState<boolean>(false);
+  const [compareSchoolCalendar, setCompareSchoolCalendar] = useState<boolean>(false);
   const [compareCourseId, setCompareCourseId] = useState<string>('');
   const [compareColleagueId, setCompareColleagueId] = useState<string>('');
   const [onboardingCourseId, setOnboardingCourseId] = useState<string>('');
@@ -864,10 +872,36 @@ export function TeacherWorkspaceView({
 
           {/* Right: Month Nav + Compare Colleague + Weekends + Sync */}
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCompareSchoolCalendar((prev) => {
+                  const next = !prev;
+                  if (next) setCompareColleagueOpen(false);
+                  return next;
+                });
+              }}
+              title="Show the School Calendar side-by-side for quick comparison"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                compareSchoolCalendar
+                  ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-indigo-50 hover:text-indigo-800 hover:border-indigo-300'
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              {compareSchoolCalendar ? 'Hide School Calendar' : 'School Calendar'}
+            </button>
+
             {isAdmin && assignmentsWithColleagues.length > 0 && (
               <button
                 type="button"
-                onClick={() => setCompareColleagueOpen((prev) => !prev)}
+                onClick={() =>
+                  setCompareColleagueOpen((prev) => {
+                    const next = !prev;
+                    if (next) setCompareSchoolCalendar(false);
+                    return next;
+                  })
+                }
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                   isSplitCompare
                     ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
@@ -1379,45 +1413,72 @@ export function TeacherWorkspaceView({
           ))}
         </div>
       ) : viewMode === 'week' ? (
-        <WeekAgendaView
-          mode="teacher"
-          yearConfig={yearConfig}
-          weekAnchorDate={weekAnchorDate}
-          onChangeWeekAnchorDate={handleWeekAnchorChange}
-          showWeekends={showWeekends}
-          ngssFilter={ngssFilter}
-          calendars={calendars}
-          entries={entries}
-          courseTeachers={courseTeachers}
-          teacherEntries={teacherEntries}
-          standards={standards}
-          labEquipment={labEquipment}
-          courseUnits={courseUnits}
-          teacherDisplayName={activeGroup.displayName}
-          teacherAssignments={visibleAssignments}
-          showSharedOverlay={showSharedOverlay}
-          teacherColleagueOverlays={
-            isAdmin
-              ? visibleColleagueOptions
-                  .filter((opt) => overlayColleagueKeySet.has(opt.key))
-                  .map((opt) => ({
-                    calendar: opt.calendar,
-                    colleague: opt.colleague,
-                  }))
-              : []
+        <div
+          className={
+            compareSchoolCalendar
+              ? 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'
+              : ''
           }
-          onOpenTeacherDay={onOpenDayEditor}
-          onOpenEmptyTeacherDay={(dateStr) => {
-            if (visibleAssignments.length === 1) {
-              const only = visibleAssignments[0];
-              onOpenDayEditor(only.calendar.id, dateStr, only.teacherDoc.id);
-            } else if (visibleAssignments.length > 1) {
-              setDayCoursePickerDate(dateStr);
+        >
+          <WeekAgendaView
+            mode="teacher"
+            yearConfig={yearConfig}
+            weekAnchorDate={weekAnchorDate}
+            onChangeWeekAnchorDate={handleWeekAnchorChange}
+            showWeekends={showWeekends}
+            ngssFilter={ngssFilter}
+            calendars={calendars}
+            entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
+            standards={standards}
+            labEquipment={labEquipment}
+            courseUnits={courseUnits}
+            teacherDisplayName={activeGroup.displayName}
+            teacherAssignments={visibleAssignments}
+            showSharedOverlay={showSharedOverlay}
+            teacherColleagueOverlays={
+              isAdmin
+                ? visibleColleagueOptions
+                    .filter((opt) => overlayColleagueKeySet.has(opt.key))
+                    .map((opt) => ({
+                      calendar: opt.calendar,
+                      colleague: opt.colleague,
+                    }))
+                : []
             }
-          }}
-        />
+            onOpenTeacherDay={onOpenDayEditor}
+            onOpenEmptyTeacherDay={(dateStr) => {
+              if (visibleAssignments.length === 1) {
+                const only = visibleAssignments[0];
+                onOpenDayEditor(only.calendar.id, dateStr, only.teacherDoc.id);
+              } else if (visibleAssignments.length > 1) {
+                setDayCoursePickerDate(dateStr);
+              }
+            }}
+          />
+          {compareSchoolCalendar && (
+            <SchoolCalendarComparePane
+              yearConfig={yearConfig}
+              schoolEvents={schoolEvents}
+              viewMode="week"
+              currentMonth={currentMonth}
+              weekAnchorDate={weekAnchorDate}
+              showWeekends={showWeekends}
+              onClose={() => setCompareSchoolCalendar(false)}
+              onOpenFullSchoolCalendar={onOpenSchoolCalendar}
+            />
+          )}
+        </div>
       ) : (
-        /* Unified Multi-Course Calendar for Active Teacher */
+        <div
+          className={
+            compareSchoolCalendar
+              ? 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'
+              : ''
+          }
+        >
+        {/* Unified Multi-Course Calendar for Active Teacher */}
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div
             className={`grid border-b border-slate-200 bg-slate-50 ${
@@ -1944,6 +2005,19 @@ export function TeacherWorkspaceView({
               </div>
             ))}
           </div>
+        </div>
+        {compareSchoolCalendar && (
+          <SchoolCalendarComparePane
+            yearConfig={yearConfig}
+            schoolEvents={schoolEvents}
+            viewMode="month"
+            currentMonth={currentMonth}
+            weekAnchorDate={weekAnchorDate}
+            showWeekends={showWeekends}
+            onClose={() => setCompareSchoolCalendar(false)}
+            onOpenFullSchoolCalendar={onOpenSchoolCalendar}
+          />
+        )}
         </div>
       )}
 

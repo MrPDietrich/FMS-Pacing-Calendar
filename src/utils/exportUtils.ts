@@ -8,12 +8,14 @@ import type {
   LabEquipmentDoc,
   NgssFilter,
   NonStudentDay,
+  SchoolEventDoc,
   SchoolYearConfigDoc,
   StandardDoc,
   TeacherEntryDoc,
 } from '../types/pacing';
 import {
   buildMonthGrid,
+  buildSchoolEventsByDateMap,
   buildSchoolYearMonths,
   entryHasAnyContent,
   formatShortDate,
@@ -911,3 +913,349 @@ export async function exportCalendarToGoogleSheets(
     title: spreadsheetTitle,
   };
 }
+
+// -----------------------------------------------------------------------------
+// School Calendar Export (.xlsx & Google Sheets)
+// -----------------------------------------------------------------------------
+
+interface SchoolExportContext {
+  yearConfig: SchoolYearConfigDoc;
+  schoolEvents: SchoolEventDoc[];
+  showWeekends: boolean;
+  scope: 'month' | 'year';
+  activeMonthKey: string;
+}
+
+function buildSchoolEventCellText(
+  dayNumber: number,
+  events: SchoolEventDoc[],
+  nonStudent: NonStudentDay | undefined
+): string {
+  const lines: string[] = [];
+  const headerParts: string[] = [String(dayNumber)];
+  if (nonStudent) {
+    const typeLabel =
+      nonStudent.type === 'pd'
+        ? 'PD DAY'
+        : nonStudent.type === 'holiday'
+        ? 'HOLIDAY'
+        : 'NO SCHOOL';
+    headerParts.push(`[${typeLabel}]`);
+  }
+  lines.push(headerParts.join('  '));
+  if (nonStudent) {
+    lines.push(nonStudent.label);
+  }
+  for (const ev of events) {
+    const tagPrefix = ev.tags.length > 0 ? `[${ev.tags.join(', ')}] ` : '';
+    const locSuffix = ev.location?.trim() ? ` (${ev.location.trim()})` : '';
+    lines.push(`• ${tagPrefix}${ev.title}${locSuffix}`);
+    if (ev.links && ev.links.length > 0) {
+      lines.push(`  Links: ${ev.links.map((l) => `${l.label}: ${l.url}`).join(' | ')}`);
+    }
+    if (ev.notes?.trim()) {
+      lines.push(`  Notes: ${ev.notes.trim().slice(0, 140)}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export async function exportSchoolCalendarToXlsx(ctx: SchoolExportContext): Promise<void> {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'School Calendar';
+  workbook.created = new Date();
+
+  const nonStudentMap = new Map<string, NonStudentDay>();
+  for (const ns of ctx.yearConfig.nonStudentDays) {
+    nonStudentMap.set(ns.date, ns);
+  }
+  const eventsByDate = buildSchoolEventsByDateMap(ctx.schoolEvents);
+  const allMonths = buildSchoolYearMonths(ctx.yearConfig.startMonth, ctx.yearConfig.endMonth);
+  const monthsToExport: SchoolMonth[] =
+    ctx.scope === 'month'
+      ? allMonths.filter((m) => m.key === ctx.activeMonthKey)
+      : allMonths;
+  const resolvedMonths = monthsToExport.length > 0 ? monthsToExport : allMonths.slice(0, 1);
+
+  const colCount = ctx.showWeekends ? 7 : 5;
+  const dayHeaders = ctx.showWeekends
+    ? ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+    : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+
+  for (const month of resolvedMonths) {
+    const ws = workbook.addWorksheet(month.shortLabel, {
+      pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+    });
+    ws.columns = Array.from({ length: colCount }, () => ({ width: 30 }));
+
+    ws.mergeCells(1, 1, 1, colCount);
+    const titleCell = ws.getCell(1, 1);
+    titleCell.value = `School Calendar — ${month.label} (${ctx.yearConfig.label})`;
+    titleCell.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
+    titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
+    titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
+    ws.getRow(1).height = 28;
+
+    const headerRow = ws.getRow(2);
+    headerRow.height = 22;
+    dayHeaders.forEach((h, idx) => {
+      const cell = headerRow.getCell(idx + 1);
+      cell.value = h;
+      cell.font = { bold: true, size: 10, color: { argb: 'FF334155' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      };
+    });
+
+    const weeks = buildMonthGrid(month.year, month.monthIndex, ctx.showWeekends);
+    weeks.forEach((week, wIdx) => {
+      const excelRow = ws.getRow(3 + wIdx);
+      excelRow.height = 98;
+      week.forEach((cellInfo, cIdx) => {
+        const cell = excelRow.getCell(cIdx + 1);
+        const dayEvents = eventsByDate.get(cellInfo.dateStr) || [];
+        const nonStudent = nonStudentMap.get(cellInfo.dateStr);
+        cell.value = buildSchoolEventCellText(cellInfo.dayNumber, dayEvents, nonStudent);
+        cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+        cell.font = {
+          size: 9.5,
+          color: { argb: cellInfo.isCurrentMonth ? 'FF0F172A' : 'FF64748B' },
+        };
+        const nsColor = nonStudent ? getTagExportColor(undefined, nonStudent) : null;
+        const fillArgb = nsColor
+          ? nsColor.argb
+          : dayEvents.length > 0
+          ? 'FFEEF2FF'
+          : cellInfo.isCurrentMonth
+          ? 'FFFFFFFF'
+          : 'FFF8FAFC';
+
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        };
+      });
+    });
+  }
+
+  // Event List sheet for easy scanning
+  const visibleEvents =
+    ctx.scope === 'month'
+      ? ctx.schoolEvents.filter((ev) =>
+          ev.dates.some((d) => d.startsWith(ctx.activeMonthKey))
+        )
+      : ctx.schoolEvents;
+
+  const listWs = workbook.addWorksheet('Event List', {
+    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+  listWs.columns = [
+    { width: 22 },
+    { width: 32 },
+    { width: 26 },
+    { width: 24 },
+    { width: 32 },
+    { width: 42 },
+  ];
+  listWs.mergeCells(1, 1, 1, 6);
+  const listTitle = listWs.getCell(1, 1);
+  listTitle.value = `School Calendar Events — ${ctx.yearConfig.label}`;
+  listTitle.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
+  listTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
+  listWs.getRow(1).height = 26;
+
+  const listHeader = listWs.getRow(2);
+  listHeader.height = 22;
+  ['Dates', 'Title', 'Tags', 'Location', 'Links', 'Notes'].forEach((h, i) => {
+    const c = listHeader.getCell(i + 1);
+    c.value = h;
+    c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+  });
+
+  visibleEvents
+    .slice()
+    .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title))
+    .forEach((ev, idx) => {
+      const r = listWs.getRow(3 + idx);
+      const dateSpan =
+        ev.startDate === ev.endDate
+          ? formatShortDate(ev.startDate)
+          : `${formatShortDate(ev.startDate)} – ${formatShortDate(ev.endDate)}`;
+      r.values = [
+        dateSpan,
+        ev.title,
+        ev.tags.join(', '),
+        ev.location || '',
+        (ev.links || []).map((l) => `${l.label}: ${l.url}`).join(' | '),
+        ev.notes || '',
+      ];
+      r.alignment = { vertical: 'top', wrapText: true };
+      r.height = 30;
+    });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const suffix = ctx.scope === 'month' ? ctx.activeMonthKey : ctx.yearConfig.schoolYear;
+  a.href = url;
+  a.download = `School_Calendar_${suffix}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export async function exportSchoolCalendarToGoogleSheets(
+  user: User,
+  ctx: SchoolExportContext
+): Promise<{ spreadsheetId: string; spreadsheetUrl: string; title: string }> {
+  const nonStudentMap = new Map<string, NonStudentDay>();
+  for (const ns of ctx.yearConfig.nonStudentDays) {
+    nonStudentMap.set(ns.date, ns);
+  }
+  const eventsByDate = buildSchoolEventsByDateMap(ctx.schoolEvents);
+  const allMonths = buildSchoolYearMonths(ctx.yearConfig.startMonth, ctx.yearConfig.endMonth);
+  const monthsToExport: SchoolMonth[] =
+    ctx.scope === 'month'
+      ? allMonths.filter((m) => m.key === ctx.activeMonthKey)
+      : allMonths;
+  const resolvedMonths = monthsToExport.length > 0 ? monthsToExport : allMonths.slice(0, 1);
+
+  const colCount = ctx.showWeekends ? 7 : 5;
+  const dayHeaders = ctx.showWeekends
+    ? ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+    : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+
+  const sheetsPayload: Record<string, unknown>[] = [];
+
+  resolvedMonths.forEach((month, mIdx) => {
+    const weeks = buildMonthGrid(month.year, month.monthIndex, ctx.showWeekends);
+    const titleRowCells = [
+      makeSheetTextCell(`School Calendar — ${month.label} (${ctx.yearConfig.label})`, {
+        bold: true,
+        fontSize: 12,
+        bg: { red: 0.933, green: 0.949, blue: 1 },
+        verticalAlignment: 'MIDDLE',
+      }),
+      ...Array.from({ length: colCount - 1 }, () =>
+        makeSheetTextCell('', { bg: { red: 0.933, green: 0.949, blue: 1 } })
+      ),
+    ];
+    const headerRowCells = dayHeaders.map((day) =>
+      makeSheetTextCell(day, {
+        bold: true,
+        fontSize: 10,
+        bg: { red: 0.973, green: 0.98, blue: 0.988 },
+        horizontalAlignment: 'CENTER',
+        verticalAlignment: 'MIDDLE',
+        bordered: true,
+      })
+    );
+    const weekRows = weeks.map((week) => ({
+      values: week.map((cellInfo) => {
+        const dayEvents = eventsByDate.get(cellInfo.dateStr) || [];
+        const nonStudent = nonStudentMap.get(cellInfo.dateStr);
+        const text = buildSchoolEventCellText(cellInfo.dayNumber, dayEvents, nonStudent);
+        const nsColor = nonStudent ? getTagExportColor(undefined, nonStudent) : null;
+        const defaultBg =
+          dayEvents.length > 0
+            ? { red: 0.933, green: 0.949, blue: 1 }
+            : cellInfo.isCurrentMonth
+            ? { red: 1, green: 1, blue: 1 }
+            : { red: 0.973, green: 0.98, blue: 0.988 };
+
+        return makeSheetTextCell(text, {
+          fontSize: 9,
+          bg: toSheetsColor(nsColor, defaultBg),
+          fg: cellInfo.isCurrentMonth
+            ? { red: 0.059, green: 0.09, blue: 0.165 }
+            : { red: 0.392, green: 0.455, blue: 0.545 },
+          bordered: true,
+        });
+      }),
+    }));
+
+    sheetsPayload.push({
+      properties: {
+        sheetId: mIdx + 1,
+        title: month.shortLabel,
+        gridProperties: {
+          rowCount: 2 + weeks.length,
+          columnCount: colCount,
+          frozenRowCount: 2,
+        },
+      },
+      data: [
+        {
+          startRow: 0,
+          startColumn: 0,
+          rowData: [{ values: titleRowCells }, { values: headerRowCells }, ...weekRows],
+          rowMetadata: [
+            { pixelSize: 34 },
+            { pixelSize: 28 },
+            ...weeks.map(() => ({ pixelSize: 122 })),
+          ],
+          columnMetadata: Array.from({ length: colCount }, () => ({ pixelSize: 220 })),
+        },
+      ],
+      merges: [
+        {
+          sheetId: mIdx + 1,
+          startRowIndex: 0,
+          endRowIndex: 1,
+          startColumnIndex: 0,
+          endColumnIndex: colCount,
+        },
+      ],
+    });
+  });
+
+  const spreadsheetTitle =
+    ctx.scope === 'month'
+      ? `School Calendar — ${resolvedMonths[0].label}`
+      : `School Calendar — ${ctx.yearConfig.label}`;
+
+  const createRequest = async (token: string) =>
+    fetch('https://sheets.googleapis.com/v4/spreadsheets', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        properties: { title: spreadsheetTitle },
+        sheets: sheetsPayload,
+      }),
+    });
+
+  let accessToken = await requestSheetsAccessToken(user);
+  let res = await createRequest(accessToken);
+  if (res.status === 401) {
+    clearCachedSheetsAccessToken();
+    accessToken = await requestSheetsAccessToken(user);
+    res = await createRequest(accessToken);
+  }
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Google Sheets export failed (${res.status}): ${errText.slice(0, 200)}`);
+  }
+  const data = (await res.json()) as { spreadsheetId: string; spreadsheetUrl: string };
+  return {
+    spreadsheetId: data.spreadsheetId,
+    spreadsheetUrl: data.spreadsheetUrl,
+    title: spreadsheetTitle,
+  };
+}
+

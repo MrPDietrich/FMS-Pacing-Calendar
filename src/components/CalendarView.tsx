@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -38,6 +39,7 @@ import type {
   LessonDockItemDoc,
   NgssFilter,
   NonStudentDay,
+  SchoolEventDoc,
   SchoolYearConfigDoc,
   StandardDoc,
   SyncState,
@@ -102,6 +104,7 @@ import { DayTagBadge, getDayTagTheme } from './DayTagBadge';
 import { LabEquipmentManagerModal } from './LabEquipmentManagerModal';
 import { LessonDockPanel } from './LessonDockPanel';
 import { NgssToggle } from './NgssToggle';
+import { SchoolCalendarComparePane } from './SchoolCalendarComparePane';
 import { StandardCodePill } from './StandardBadge';
 import { WeekAgendaView } from './WeekAgendaView';
 
@@ -187,6 +190,8 @@ interface CalendarViewProps {
     dockDeletes: string[];
   }) => Promise<void>;
   onDeleteLessonDockItem?: (itemId: string) => Promise<void>;
+  schoolEvents?: SchoolEventDoc[];
+  onOpenSchoolCalendar?: () => void;
 }
 
 export function CalendarView({
@@ -226,6 +231,8 @@ export function CalendarView({
   onSeedStarterLabEquipment,
   onExecuteArrangeOperations,
   onDeleteLessonDockItem,
+  schoolEvents = [],
+  onOpenSchoolCalendar,
 }: CalendarViewProps) {
   const months = useMemo(
     () => buildSchoolYearMonths(yearConfig.startMonth, yearConfig.endMonth),
@@ -326,6 +333,7 @@ export function CalendarView({
     usesTeacherSubCalendars && resolvedViewTeacherId === null && calCourseTeachers.length > 0
   );
   const [compareColleagueId, setCompareColleagueId] = useState<string | null>(null);
+  const [compareSchoolCalendar, setCompareSchoolCalendar] = useState<boolean>(false);
   const colleagueOptions = useMemo(
     () =>
       activeTeacher
@@ -1463,11 +1471,42 @@ export function CalendarView({
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => {
+              setCompareSchoolCalendar((prev) => {
+                const next = !prev;
+                if (next) {
+                  setArrangeMode(false);
+                  setDragSource(null);
+                  setPickedSource(null);
+                  setDragOverDate(null);
+                  setDockDropOver(false);
+                  setCompareColleagueId(null);
+                }
+                return next;
+              });
+            }}
+            title="Show the School Calendar side-by-side for quick comparison"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              compareSchoolCalendar
+                ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-indigo-50 hover:text-indigo-800 hover:border-indigo-300'
+            }`}
+          >
+            <CalendarDays className="w-3.5 h-3.5" />
+            {compareSchoolCalendar ? 'Hide School Calendar' : 'School Calendar'}
+          </button>
+
           {viewMode === 'month' && canUseArrangeMode && (
             <button
               type="button"
               onClick={() => {
-                setArrangeMode((prev) => !prev);
+                setArrangeMode((prev) => {
+                  const next = !prev;
+                  if (next) setCompareSchoolCalendar(false);
+                  return next;
+                });
                 setDragSource(null);
                 setPickedSource(null);
                 setDragOverDate(null);
@@ -1633,7 +1672,11 @@ export function CalendarView({
                   <select
                     id="course-compare-colleague"
                     value={compareColleague?.id || ''}
-                    onChange={(e) => setCompareColleagueId(e.target.value || null)}
+                    onChange={(e) => {
+                      const val = e.target.value || null;
+                      setCompareColleagueId(val);
+                      if (val) setCompareSchoolCalendar(false);
+                    }}
                     className="px-2.5 py-1 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-indigo-600 cursor-pointer"
                   >
                     <option value="">Off (Single View)</option>
@@ -1904,36 +1947,57 @@ export function CalendarView({
       )}
 
       {viewMode === 'week' ? (
-        <WeekAgendaView
-          mode="course"
-          yearConfig={yearConfig}
-          weekAnchorDate={weekAnchorDate}
-          onChangeWeekAnchorDate={handleWeekAnchorChange}
-          showWeekends={showWeekends}
-          ngssFilter={ngssFilter}
-          calendars={calendars}
-          entries={entries}
-          courseTeachers={courseTeachers}
-          teacherEntries={teacherEntries}
-          standards={standards}
-          labEquipment={labEquipment}
-          courseUnits={courseUnits}
-          calendar={calendar}
-          resolvedViewTeacherId={resolvedViewTeacherId}
-          activeTeacher={activeTeacher}
-          isRollUpMode={isRollUpMode}
-          overlayShowShared={overlayShowShared}
-          overlayColleagueIds={overlayColleagueIds}
-          onSelectDate={onSelectDate}
-        />
+        <div
+          className={
+            compareSchoolCalendar
+              ? 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'
+              : ''
+          }
+        >
+          <WeekAgendaView
+            mode="course"
+            yearConfig={yearConfig}
+            weekAnchorDate={weekAnchorDate}
+            onChangeWeekAnchorDate={handleWeekAnchorChange}
+            showWeekends={showWeekends}
+            ngssFilter={ngssFilter}
+            calendars={calendars}
+            entries={entries}
+            courseTeachers={courseTeachers}
+            teacherEntries={teacherEntries}
+            standards={standards}
+            labEquipment={labEquipment}
+            courseUnits={courseUnits}
+            calendar={calendar}
+            resolvedViewTeacherId={resolvedViewTeacherId}
+            activeTeacher={activeTeacher}
+            isRollUpMode={isRollUpMode}
+            overlayShowShared={overlayShowShared}
+            overlayColleagueIds={overlayColleagueIds}
+            onSelectDate={onSelectDate}
+          />
+          {compareSchoolCalendar && (
+            <SchoolCalendarComparePane
+              yearConfig={yearConfig}
+              schoolEvents={schoolEvents}
+              viewMode="week"
+              currentMonth={currentMonth}
+              weekAnchorDate={weekAnchorDate}
+              showWeekends={showWeekends}
+              onClose={() => setCompareSchoolCalendar(false)}
+              onOpenFullSchoolCalendar={onOpenSchoolCalendar}
+            />
+          )}
+        </div>
       ) : (
         <>
-          {/* Calendar Grid + Optional Lesson Dock / Colleague Split Workspace */}
+          {/* Calendar Grid + Optional Lesson Dock / Colleague or School Calendar Split Workspace */}
           <div
             className={
               arrangeMode && !arrangeDisabledInRollUp && calendar
                 ? 'flex flex-col lg:flex-row gap-4 items-start'
-                : activeTeacher && compareColleague && !arrangeMode
+                : (compareSchoolCalendar && !arrangeMode) ||
+                  (activeTeacher && compareColleague && !arrangeMode)
                 ? 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'
                 : ''
             }
@@ -3143,6 +3207,20 @@ export function CalendarView({
               ))}
             </div>
           </div>
+        )}
+
+        {/* Synchronized Side-by-Side School Calendar Reference */}
+        {compareSchoolCalendar && !arrangeMode && !compareColleague && (
+          <SchoolCalendarComparePane
+            yearConfig={yearConfig}
+            schoolEvents={schoolEvents}
+            viewMode="month"
+            currentMonth={currentMonth}
+            weekAnchorDate={weekAnchorDate}
+            showWeekends={showWeekends}
+            onClose={() => setCompareSchoolCalendar(false)}
+            onOpenFullSchoolCalendar={onOpenSchoolCalendar}
+          />
         )}
 
         {arrangeMode && !arrangeDisabledInRollUp && calendar && onDeleteLessonDockItem && (

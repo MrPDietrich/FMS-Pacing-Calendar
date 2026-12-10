@@ -1,20 +1,22 @@
-import type {
-  CalendarDoc,
-  CourseTeacherDoc,
-  CourseUnitDoc,
-  EntryDoc,
-  LabEquipmentDoc,
-  LabRoomId,
-  LessonLink,
-  NgssFilter,
-  NgssModel,
-  NonStudentDay,
-  QuarterRange,
-  SchoolYearConfigDoc,
-  SchoolYearQuarters,
-  StandardDoc,
-  TeacherColorKey,
-  TeacherEntryDoc,
+import {
+  DEFAULT_SCHOOL_CALENDAR_TAGS,
+  type CalendarDoc,
+  type CourseTeacherDoc,
+  type CourseUnitDoc,
+  type EntryDoc,
+  type LabEquipmentDoc,
+  type LabRoomId,
+  type LessonLink,
+  type NgssFilter,
+  type NgssModel,
+  type NonStudentDay,
+  type QuarterRange,
+  type SchoolEventDoc,
+  type SchoolYearConfigDoc,
+  type SchoolYearQuarters,
+  type StandardDoc,
+  type TeacherColorKey,
+  type TeacherEntryDoc,
 } from '../types/pacing';
 
 export interface SchoolMonth {
@@ -2297,3 +2299,174 @@ export function getNonStudentCellStyle(ns: NonStudentDay) {
     short: ns.type === 'holiday' ? 'Holiday' : 'No School',
   };
 }
+
+// -----------------------------------------------------------------------------
+// School Calendar Helpers
+// -----------------------------------------------------------------------------
+
+export function resolveSchoolCalendarTags(
+  yearConfig?: Pick<SchoolYearConfigDoc, 'schoolCalendarTags'> | null
+): string[] {
+  if (yearConfig && Array.isArray(yearConfig.schoolCalendarTags)) {
+    return yearConfig.schoolCalendarTags;
+  }
+  return [...DEFAULT_SCHOOL_CALENDAR_TAGS];
+}
+
+export interface SchoolEventTagTheme {
+  badgeClasses: string;
+  cardClasses: string;
+  accentBarClass: string;
+  dotClass: string;
+}
+
+const SCHOOL_EVENT_TAG_PALETTE: SchoolEventTagTheme[] = [
+  {
+    badgeClasses: 'bg-indigo-600 text-white border border-indigo-600',
+    cardClasses: 'bg-indigo-50/85 border-indigo-200 hover:bg-indigo-100/80',
+    accentBarClass: 'bg-indigo-600',
+    dotClass: 'bg-indigo-600',
+  },
+  {
+    badgeClasses: 'bg-emerald-600 text-white border border-emerald-600',
+    cardClasses: 'bg-emerald-50/85 border-emerald-200 hover:bg-emerald-100/80',
+    accentBarClass: 'bg-emerald-600',
+    dotClass: 'bg-emerald-600',
+  },
+  {
+    badgeClasses: 'bg-amber-600 text-white border border-amber-600',
+    cardClasses: 'bg-amber-50/85 border-amber-200 hover:bg-amber-100/80',
+    accentBarClass: 'bg-amber-500',
+    dotClass: 'bg-amber-600',
+  },
+  {
+    badgeClasses: 'bg-rose-600 text-white border border-rose-600',
+    cardClasses: 'bg-rose-50/85 border-rose-200 hover:bg-rose-100/80',
+    accentBarClass: 'bg-rose-600',
+    dotClass: 'bg-rose-600',
+  },
+  {
+    badgeClasses: 'bg-sky-600 text-white border border-sky-600',
+    cardClasses: 'bg-sky-50/85 border-sky-200 hover:bg-sky-100/80',
+    accentBarClass: 'bg-sky-600',
+    dotClass: 'bg-sky-600',
+  },
+  {
+    badgeClasses: 'bg-violet-600 text-white border border-violet-600',
+    cardClasses: 'bg-violet-50/85 border-violet-200 hover:bg-violet-100/80',
+    accentBarClass: 'bg-violet-600',
+    dotClass: 'bg-violet-600',
+  },
+  {
+    badgeClasses: 'bg-teal-600 text-white border border-teal-600',
+    cardClasses: 'bg-teal-50/85 border-teal-200 hover:bg-teal-100/80',
+    accentBarClass: 'bg-teal-600',
+    dotClass: 'bg-teal-600',
+  },
+  {
+    badgeClasses: 'bg-cyan-700 text-white border border-cyan-700',
+    cardClasses: 'bg-cyan-50/85 border-cyan-200 hover:bg-cyan-100/80',
+    accentBarClass: 'bg-cyan-600',
+    dotClass: 'bg-cyan-600',
+  },
+];
+
+const SCHOOL_TAG_THEME_OVERRIDES: Record<string, SchoolEventTagTheme> = {
+  'PBIS RALLY': SCHOOL_EVENT_TAG_PALETTE[2],
+  'HONOR ROLL ASSEMBLY': SCHOOL_EVENT_TAG_PALETTE[1],
+  'SPIRIT DAY': SCHOOL_EVENT_TAG_PALETTE[3],
+  'PARENT CONFERENCES': SCHOOL_EVENT_TAG_PALETTE[6],
+  'I-READY INFORM': SCHOOL_EVENT_TAG_PALETTE[4],
+  'ELA SBAC': SCHOOL_EVENT_TAG_PALETTE[0],
+  'MATH SBAC': SCHOOL_EVENT_TAG_PALETTE[5],
+  CAST: SCHOOL_EVENT_TAG_PALETTE[7],
+  ELPAC: {
+    badgeClasses: 'bg-orange-600 text-white border border-orange-600',
+    cardClasses: 'bg-orange-50/85 border-orange-200 hover:bg-orange-100/80',
+    accentBarClass: 'bg-orange-500',
+    dotClass: 'bg-orange-600',
+  },
+};
+
+const DEFAULT_SCHOOL_EVENT_THEME: SchoolEventTagTheme = {
+  badgeClasses: 'bg-slate-700 text-white border border-slate-700',
+  cardClasses: 'bg-slate-50/90 border-slate-200 hover:bg-slate-100/80',
+  accentBarClass: 'bg-slate-600',
+  dotClass: 'bg-slate-700',
+};
+
+export function getSchoolEventTagTheme(tag: string): SchoolEventTagTheme {
+  const upper = tag.trim().toUpperCase();
+  if (!upper) return DEFAULT_SCHOOL_EVENT_THEME;
+  const direct = SCHOOL_TAG_THEME_OVERRIDES[upper];
+  if (direct) return direct;
+  let hash = 0;
+  for (let i = 0; i < upper.length; i++) {
+    hash = (hash * 31 + upper.charCodeAt(i)) >>> 0;
+  }
+  return SCHOOL_EVENT_TAG_PALETTE[hash % SCHOOL_EVENT_TAG_PALETTE.length];
+}
+
+export function getPrimarySchoolEventTheme(tags: string[]): SchoolEventTagTheme {
+  if (!tags || tags.length === 0) return DEFAULT_SCHOOL_EVENT_THEME;
+  return getSchoolEventTagTheme(tags[0]);
+}
+
+export function buildSchoolEventsByDateMap(
+  events: SchoolEventDoc[]
+): Map<string, SchoolEventDoc[]> {
+  const map = new Map<string, SchoolEventDoc[]>();
+  for (const ev of events) {
+    const uniqueDates = Array.from(new Set(ev.dates || []));
+    for (const d of uniqueDates) {
+      const list = map.get(d) || [];
+      list.push(ev);
+      map.set(d, list);
+    }
+  }
+  for (const [dateStr, list] of map.entries()) {
+    list.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title));
+    map.set(dateStr, list);
+  }
+  return map;
+}
+
+export function getPreviousSchoolYear(schoolYear: string): string | null {
+  const [startStr, endStr] = schoolYear.split('-');
+  const start = Number(startStr);
+  const end = Number(endStr);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start <= 2020) {
+    return null;
+  }
+  return `${start - 1}-${end - 1}`;
+}
+
+export function getMatchingPriorYearMonthKey(
+  activeMonthKey: string,
+  activeSchoolYear: string,
+  priorYearConfig: Pick<SchoolYearConfigDoc, 'schoolYear' | 'startMonth' | 'endMonth'>
+): string {
+  const priorMonths = buildSchoolYearMonths(priorYearConfig.startMonth, priorYearConfig.endMonth);
+  if (priorMonths.length === 0) return priorYearConfig.startMonth;
+
+  const [, mStr] = activeMonthKey.split('-');
+  const activeStartYear = Number(activeSchoolYear.split('-')[0]);
+  const currentYearNum = Number(activeMonthKey.split('-')[0]);
+  const priorStartYear = Number(priorYearConfig.schoolYear.split('-')[0]);
+
+  if (
+    Number.isFinite(activeStartYear) &&
+    Number.isFinite(currentYearNum) &&
+    Number.isFinite(priorStartYear) &&
+    mStr
+  ) {
+    const yearDelta = priorStartYear - activeStartYear;
+    const candidateKey = `${currentYearNum + yearDelta}-${mStr}`;
+    const exact = priorMonths.find((m) => m.key === candidateKey);
+    if (exact) return exact.key;
+  }
+
+  const sameCalendarMonth = priorMonths.find((m) => m.key.slice(5, 7) === mStr);
+  return sameCalendarMonth ? sameCalendarMonth.key : priorMonths[0].key;
+}
+

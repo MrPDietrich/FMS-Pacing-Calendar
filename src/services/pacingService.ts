@@ -30,6 +30,7 @@ import {
   type LessonDockDayPayload,
   type LessonLink,
   type NgssModel,
+  type SchoolEventDoc,
   type SchoolYearConfigDoc,
   type StandardDoc,
   type StandardType,
@@ -223,6 +224,23 @@ export async function seedInitialDataIfNeeded(user: User): Promise<void> {
   }
 }
 
+export function sanitizeSchoolCalendarTags(rawTags?: string[]): string[] {
+  if (!Array.isArray(rawTags)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of rawTags) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim().slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_TAG_MAX);
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    cleaned.push(trimmed);
+    if (cleaned.length >= VALIDATION_LIMITS.SCHOOL_CALENDAR_TAGS_MAX) break;
+  }
+  return cleaned;
+}
+
 export async function saveSchoolYearConfig(
   user: User,
   config: Omit<SchoolYearConfigDoc, 'updatedBy' | 'updatedByUid' | 'updatedAt'>
@@ -238,7 +256,7 @@ export async function saveSchoolYearConfig(
       }))
       .sort((a, b) => a.date.localeCompare(b.date));
 
-    await setDoc(doc(db, 'schoolYears', config.schoolYear), {
+    const payload: Record<string, unknown> = {
       schoolYear: config.schoolYear,
       label: config.label.trim().slice(0, 32),
       startMonth: config.startMonth,
@@ -248,7 +266,12 @@ export async function saveSchoolYearConfig(
       updatedBy: getStaffAttribution(user),
       updatedByUid: user.uid,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (Array.isArray(config.schoolCalendarTags)) {
+      payload.schoolCalendarTags = sanitizeSchoolCalendarTags(config.schoolCalendarTags);
+    }
+
+    await setDoc(doc(db, 'schoolYears', config.schoolYear), payload, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -434,8 +457,15 @@ export async function createNewSchoolYear(params: {
   );
   const existingTargetCalIds = new Set(existingTargetSnap.docs.map((d) => d.id));
 
-  // 1. Save target schoolYearConfig
-  await saveSchoolYearConfig(user, targetConfig);
+  // 1. Save target schoolYearConfig (preserving School Calendar tags from source year if unset)
+  const inheritedSchoolTags =
+    targetConfig.schoolCalendarTags !== undefined
+      ? targetConfig.schoolCalendarTags
+      : sourceBundle.config?.schoolCalendarTags;
+  await saveSchoolYearConfig(user, {
+    ...targetConfig,
+    ...(inheritedSchoolTags !== undefined ? { schoolCalendarTags: inheritedSchoolTags } : {}),
+  });
 
   // 2. Create calendars (preserving courseKey across years)
   const calendarIdMap = new Map<string, string>();
@@ -1382,24 +1412,35 @@ export async function copyCoursePacingFromPriorYear(params: {
 
 export async function exportFullBackupPayload(): Promise<Record<string, unknown>> {
   try {
-    const [yearsSnap, calSnap, stdSnap, entrySnap, labSnap, dockSnap, ctSnap, teSnap, unitSnap] =
-      await Promise.all([
-        getDocs(query(collection(db, 'schoolYears'), where('schoolYear', '>=', '2020'))),
-        getDocs(query(collection(db, 'calendars'), where('schoolYear', '>=', '2020'))),
-        getDocs(query(collection(db, 'standards'), where('schoolYear', '>=', '2020'))),
-        getDocs(query(collection(db, 'entries'), where('schoolYear', '>=', '2020'))),
-        getDocs(
-          query(
-            collection(db, 'labEquipment'),
-            where('labRoom', 'in', ['6th-lab', '7-8-lab']),
-            limit(200)
-          )
-        ),
-        getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '>=', '2020'))),
-        getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '>=', '2020'))),
-        getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '>=', '2020'))),
-        getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '>=', '2020'))),
-      ]);
+    const [
+      yearsSnap,
+      calSnap,
+      stdSnap,
+      entrySnap,
+      schoolEventSnap,
+      labSnap,
+      dockSnap,
+      ctSnap,
+      teSnap,
+      unitSnap,
+    ] = await Promise.all([
+      getDocs(query(collection(db, 'schoolYears'), where('schoolYear', '>=', '2020'))),
+      getDocs(query(collection(db, 'calendars'), where('schoolYear', '>=', '2020'))),
+      getDocs(query(collection(db, 'standards'), where('schoolYear', '>=', '2020'))),
+      getDocs(query(collection(db, 'entries'), where('schoolYear', '>=', '2020'))),
+      getDocs(query(collection(db, 'schoolEvents'), where('schoolYear', '>=', '2020'))),
+      getDocs(
+        query(
+          collection(db, 'labEquipment'),
+          where('labRoom', 'in', ['6th-lab', '7-8-lab']),
+          limit(200)
+        )
+      ),
+      getDocs(query(collection(db, 'lessonDockItems'), where('schoolYear', '>=', '2020'))),
+      getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '>=', '2020'))),
+      getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '>=', '2020'))),
+      getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '>=', '2020'))),
+    ]);
 
     return {
       exportedAt: new Date().toISOString(),
@@ -1408,6 +1449,7 @@ export async function exportFullBackupPayload(): Promise<Record<string, unknown>
       calendars: calSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       standards: stdSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       entries: entrySnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      schoolEvents: schoolEventSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       labEquipment: labSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       lessonDockItems: dockSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       courseTeachers: ctSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
@@ -1426,6 +1468,7 @@ export interface FullBackupPayload {
   calendars: Array<Record<string, unknown>>;
   standards: Array<Record<string, unknown>>;
   entries: Array<Record<string, unknown>>;
+  schoolEvents?: Array<Record<string, unknown>>;
   labEquipment?: Array<Record<string, unknown>>;
   lessonDockItems?: Array<Record<string, unknown>>;
   courseTeachers?: Array<Record<string, unknown>>;
@@ -1456,6 +1499,9 @@ export function parseFullBackupJson(rawText: string): FullBackupPayload {
   const entries = Array.isArray(obj.entries)
     ? (obj.entries.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
     : [];
+  const schoolEvents = Array.isArray(obj.schoolEvents)
+    ? (obj.schoolEvents.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
+    : [];
   const labEquipment = Array.isArray(obj.labEquipment)
     ? (obj.labEquipment.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>)
     : [];
@@ -1477,13 +1523,14 @@ export function parseFullBackupJson(rawText: string): FullBackupPayload {
     calendars.length === 0 &&
     standards.length === 0 &&
     entries.length === 0 &&
+    schoolEvents.length === 0 &&
     labEquipment.length === 0 &&
     lessonDockItems.length === 0 &&
     courseTeachers.length === 0 &&
     teacherEntries.length === 0 &&
     courseUnits.length === 0
   ) {
-    throw new Error('Backup file does not contain any school years, calendars, standards, entries, or lab equipment.');
+    throw new Error('Backup file does not contain any school years, calendars, standards, entries, school events, or lab equipment.');
   }
 
   return {
@@ -1493,6 +1540,7 @@ export function parseFullBackupJson(rawText: string): FullBackupPayload {
     calendars,
     standards,
     entries,
+    schoolEvents,
     labEquipment,
     lessonDockItems,
     courseTeachers,
@@ -1510,6 +1558,7 @@ export async function importFullBackupPayload(
   calendarsRestored: number;
   standardsRestored: number;
   entriesRestored: number;
+  schoolEventsRestored: number;
   labEquipmentRestored: number;
   lessonDockItemsRestored: number;
   courseTeachersRestored: number;
@@ -1537,6 +1586,7 @@ export async function importFullBackupPayload(
     existingCalsSnap,
     existingStdsSnap,
     existingEntriesSnap,
+    existingSchoolEventsSnap,
     existingLabSnap,
     existingDockSnap,
     existingCtSnap,
@@ -1547,6 +1597,7 @@ export async function importFullBackupPayload(
     getDocs(query(collection(db, 'calendars'), where('schoolYear', '>=', '2020'))),
     getDocs(query(collection(db, 'standards'), where('schoolYear', '>=', '2020'))),
     getDocs(query(collection(db, 'entries'), where('schoolYear', '>=', '2020'))),
+    getDocs(query(collection(db, 'schoolEvents'), where('schoolYear', '>=', '2020'))),
     getDocs(
       query(
         collection(db, 'labEquipment'),
@@ -1564,6 +1615,7 @@ export async function importFullBackupPayload(
   const existingCalIds = new Set(existingCalsSnap.docs.map((d) => d.id));
   const existingStdIds = new Set(existingStdsSnap.docs.map((d) => d.id));
   const existingEntryIds = new Set(existingEntriesSnap.docs.map((d) => d.id));
+  const existingSchoolEventIds = new Set(existingSchoolEventsSnap.docs.map((d) => d.id));
   const existingLabIds = new Set(existingLabSnap.docs.map((d) => d.id));
   const existingDockIds = new Set(existingDockSnap.docs.map((d) => d.id));
   const existingCtIds = new Set(existingCtSnap.docs.map((d) => d.id));
@@ -1574,6 +1626,7 @@ export async function importFullBackupPayload(
   let calendarsRestored = 0;
   let standardsRestored = 0;
   let entriesRestored = 0;
+  let schoolEventsRestored = 0;
   let labEquipmentRestored = 0;
   let lessonDockItemsRestored = 0;
   let courseTeachersRestored = 0;
@@ -1643,6 +1696,9 @@ export async function importFullBackupPayload(
         q4: pickQ('q4'),
       },
       nonStudentDays,
+      ...(Array.isArray(raw.schoolCalendarTags)
+        ? { schoolCalendarTags: sanitizeSchoolCalendarTags(raw.schoolCalendarTags as string[]) }
+        : {}),
     });
     existingYearIds.add(sy);
     schoolYearsRestored++;
@@ -2524,11 +2580,110 @@ export async function importFullBackupPayload(
     handleFirestoreError(error, OperationType.WRITE, 'courseUnits');
   }
 
+  // 10. Restore School Calendar events (if present in backup)
+  const schoolEventCreates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const schoolEventUpdates: Array<{ id: string; data: Record<string, unknown> }> = [];
+  for (const raw of payload.schoolEvents || []) {
+    const id = String(raw.id || '').trim();
+    const sy = String(raw.schoolYear || '').trim();
+    if (!validIdRe.test(id) || !validYearRe.test(sy) || !existingYearIds.has(sy)) continue;
+
+    const title = String(raw.title || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_TITLE_MAX);
+    if (!title) continue;
+    const rawDates = Array.isArray(raw.dates) ? raw.dates : [];
+    const cleanDates = Array.from(
+      new Set(rawDates.filter((d): d is string => typeof d === 'string' && validDateRe.test(d)))
+    )
+      .sort()
+      .slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_DATES_MAX);
+    if (cleanDates.length === 0) continue;
+
+    const location =
+      typeof raw.location === 'string'
+        ? raw.location.trim().slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_LOCATION_MAX)
+        : '';
+    const notes = String(raw.notes || '')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_NOTES_MAX);
+    const cleanTags = sanitizeSchoolCalendarTags(
+      Array.isArray(raw.tags) ? (raw.tags as string[]) : []
+    ).slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_TAGS_MAX);
+    const cleanLinks = sanitizeLessonLinks(
+      Array.isArray(raw.links) ? (raw.links as LessonLink[]) : undefined
+    );
+    const startDate = cleanDates[0];
+    const endDate = cleanDates[cleanDates.length - 1];
+
+    if (!existingSchoolEventIds.has(id)) {
+      schoolEventCreates.push({
+        id,
+        data: {
+          id,
+          schoolYear: sy,
+          title,
+          ...(location ? { location } : {}),
+          tags: cleanTags,
+          ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
+          notes,
+          dates: cleanDates,
+          startDate,
+          endDate,
+          createdByUid: user.uid,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+      existingSchoolEventIds.add(id);
+    } else if (mode === 'merge-overwrite') {
+      schoolEventUpdates.push({
+        id,
+        data: {
+          title,
+          location: location || deleteField(),
+          tags: cleanTags,
+          links: cleanLinks.length > 0 ? cleanLinks : deleteField(),
+          notes,
+          dates: cleanDates,
+          startDate,
+          endDate,
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  try {
+    for (let i = 0; i < schoolEventCreates.length; i += 15) {
+      const batch = writeBatch(db);
+      for (const item of schoolEventCreates.slice(i, i + 15)) {
+        batch.set(doc(db, 'schoolEvents', item.id), item.data);
+      }
+      await batch.commit();
+      schoolEventsRestored += Math.min(15, schoolEventCreates.length - i);
+    }
+    for (let i = 0; i < schoolEventUpdates.length; i += 100) {
+      const batch = writeBatch(db);
+      for (const item of schoolEventUpdates.slice(i, i + 100)) {
+        batch.update(doc(db, 'schoolEvents', item.id), item.data);
+      }
+      await batch.commit();
+      schoolEventsRestored += Math.min(100, schoolEventUpdates.length - i);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'schoolEvents');
+  }
+
   return {
     schoolYearsRestored,
     calendarsRestored,
     standardsRestored,
     entriesRestored,
+    schoolEventsRestored,
     labEquipmentRestored,
     lessonDockItemsRestored,
     courseTeachersRestored,
@@ -3999,7 +4154,7 @@ export async function deleteSchoolYear(schoolYear: string): Promise<void> {
   }
   const path = `schoolYears/${schoolYear}`;
   try {
-    const [entrySnap, stdSnap, calSnap, dockSnap, ctSnap, teSnap, unitSnap] = await Promise.all([
+    const [entrySnap, stdSnap, calSnap, dockSnap, ctSnap, teSnap, unitSnap, schoolEventSnap] = await Promise.all([
       getDocs(query(collection(db, 'entries'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'standards'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'calendars'), where('schoolYear', '==', schoolYear))),
@@ -4007,9 +4162,11 @@ export async function deleteSchoolYear(schoolYear: string): Promise<void> {
       getDocs(query(collection(db, 'courseTeachers'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'teacherEntries'), where('schoolYear', '==', schoolYear))),
       getDocs(query(collection(db, 'courseUnits'), where('schoolYear', '==', schoolYear))),
+      getDocs(query(collection(db, 'schoolEvents'), where('schoolYear', '==', schoolYear))),
     ]);
 
     const refsToDelete = [
+      ...schoolEventSnap.docs.map((d) => d.ref),
       ...teSnap.docs.map((d) => d.ref),
       ...unitSnap.docs.map((d) => d.ref),
       ...ctSnap.docs.map((d) => d.ref),
@@ -4119,6 +4276,203 @@ export async function revokeScienceTeacherByEmail(targetEmail: string): Promise<
     await deleteDoc(doc(db, 'scienceTeacherEmails', cleanEmail));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function grantSchoolCalendarEditorAccess(
+  currentUser: User,
+  targetEmail: string
+): Promise<void> {
+  const cleanEmail = targetEmail.trim().toLowerCase().slice(0, 120);
+  const domainSuffix = ALLOWED_DOMAIN ? `@${ALLOWED_DOMAIN.toLowerCase()}` : '';
+  if (domainSuffix && !cleanEmail.endsWith(domainSuffix)) {
+    throw new Error(`School Calendar editor email must end with ${domainSuffix}.`);
+  }
+  const emailPath = `schoolCalendarEditors/${cleanEmail}`;
+  try {
+    await setDoc(doc(db, 'schoolCalendarEditors', cleanEmail), {
+      email: cleanEmail,
+      grantedBy: getStaffAttribution(currentUser),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, emailPath);
+  }
+}
+
+export async function revokeSchoolCalendarEditorByEmail(targetEmail: string): Promise<void> {
+  const cleanEmail = targetEmail.trim().toLowerCase();
+  const path = `schoolCalendarEditors/${cleanEmail}`;
+  try {
+    await deleteDoc(doc(db, 'schoolCalendarEditors', cleanEmail));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// School Calendar Events & Event Tags CRUD
+// -----------------------------------------------------------------------------
+
+function makeSchoolEventId(): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `se_${Date.now()}_${rand}`.slice(0, VALIDATION_LIMITS.ID_MAX);
+}
+
+export async function updateSchoolCalendarTags(
+  user: User,
+  schoolYear: string,
+  tags: string[]
+): Promise<void> {
+  const path = `schoolYears/${schoolYear}`;
+  const cleanTags = sanitizeSchoolCalendarTags(tags);
+  try {
+    await updateDoc(doc(db, 'schoolYears', schoolYear), {
+      schoolCalendarTags: cleanTags,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface SchoolEventInput {
+  schoolYear: string;
+  title: string;
+  location?: string;
+  tags: string[];
+  links?: LessonLink[];
+  notes: string;
+  dates: string[];
+}
+
+function sanitizeSchoolEventPayload(input: SchoolEventInput) {
+  const title = input.title.trim().slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_TITLE_MAX);
+  if (!title) {
+    throw new Error('Event title is required.');
+  }
+  const cleanDates = Array.from(
+    new Set(
+      (input.dates || []).filter((d) => VALIDATION_LIMITS.DATE_PATTERN.test(d))
+    )
+  )
+    .sort()
+    .slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_DATES_MAX);
+  if (cleanDates.length === 0) {
+    throw new Error('At least one valid date is required.');
+  }
+  const location = (input.location || '')
+    .trim()
+    .slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_LOCATION_MAX);
+  const notes = (input.notes || '').trim().slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_NOTES_MAX);
+  const tags = sanitizeSchoolCalendarTags(input.tags).slice(
+    0,
+    VALIDATION_LIMITS.SCHOOL_EVENT_TAGS_MAX
+  );
+  const links = sanitizeLessonLinks(input.links);
+
+  return {
+    title,
+    location,
+    tags,
+    links,
+    notes,
+    dates: cleanDates,
+    startDate: cleanDates[0],
+    endDate: cleanDates[cleanDates.length - 1],
+  };
+}
+
+export async function createSchoolEvent(
+  user: User,
+  input: SchoolEventInput
+): Promise<string> {
+  const id = makeSchoolEventId();
+  const path = `schoolEvents/${id}`;
+  const clean = sanitizeSchoolEventPayload(input);
+  try {
+    await setDoc(doc(db, 'schoolEvents', id), {
+      id,
+      schoolYear: input.schoolYear,
+      title: clean.title,
+      ...(clean.location ? { location: clean.location } : {}),
+      tags: clean.tags,
+      ...(clean.links.length > 0 ? { links: clean.links } : {}),
+      notes: clean.notes,
+      dates: clean.dates,
+      startDate: clean.startDate,
+      endDate: clean.endDate,
+      createdByUid: user.uid,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSchoolEvent(
+  user: User,
+  eventId: string,
+  input: Omit<SchoolEventInput, 'schoolYear'> & { schoolYear?: string }
+): Promise<void> {
+  const path = `schoolEvents/${eventId}`;
+  const clean = sanitizeSchoolEventPayload({
+    ...input,
+    schoolYear: input.schoolYear || SCHOOL_YEAR,
+  });
+  try {
+    await updateDoc(doc(db, 'schoolEvents', eventId), {
+      title: clean.title,
+      location: clean.location || deleteField(),
+      tags: clean.tags,
+      links: clean.links.length > 0 ? clean.links : deleteField(),
+      notes: clean.notes,
+      dates: clean.dates,
+      startDate: clean.startDate,
+      endDate: clean.endDate,
+      updatedBy: getStaffAttribution(user),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSchoolEvent(eventId: string): Promise<void> {
+  const path = `schoolEvents/${eventId}`;
+  try {
+    await deleteDoc(doc(db, 'schoolEvents', eventId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchSchoolCalendarYearData(schoolYear: string): Promise<{
+  yearConfig: SchoolYearConfigDoc | null;
+  schoolEvents: SchoolEventDoc[];
+}> {
+  try {
+    const [yearSnap, eventsSnap] = await Promise.all([
+      getDoc(doc(db, 'schoolYears', schoolYear)),
+      getDocs(query(collection(db, 'schoolEvents'), where('schoolYear', '==', schoolYear))),
+    ]);
+
+    const yearConfig = yearSnap.exists()
+      ? (yearSnap.data() as SchoolYearConfigDoc)
+      : null;
+    const schoolEvents = eventsSnap.docs
+      .map((d) => ({ ...(d.data() as Omit<SchoolEventDoc, 'id'>), id: d.id }))
+      .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title));
+
+    return { yearConfig, schoolEvents };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `schoolEvents (${schoolYear})`);
   }
 }
 

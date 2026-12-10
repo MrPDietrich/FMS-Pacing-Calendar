@@ -34,6 +34,10 @@
           "type": "array",
           "description": "Up to 120 district PD days, holidays, and break dates."
         },
+        "schoolCalendarTags": {
+          "type": "array",
+          "description": "Customizable list of up to 40 School Calendar event tags for this school year."
+        },
         "updatedBy": {
           "type": "string",
           "minLength": 1,
@@ -983,12 +987,112 @@
         "updatedByUid",
         "updatedAt"
       ]
+    },
+    "SchoolEvent": {
+      "title": "SchoolEvent",
+      "description": "Campus-wide school calendar event spanning one or more dates for a specific academic school year.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolYear": {
+          "type": "string",
+          "pattern": "^20[2-4][0-9]-20[2-4][0-9]$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "location": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 12 School Calendar event tags."
+        },
+        "links": {
+          "type": "array",
+          "description": "Up to 8 optional HTTPS/HTTP resource links."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "dates": {
+          "type": "array",
+          "description": "1 to 60 ISO YYYY-MM-DD dates covered by this event."
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[2-4][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "schoolYear",
+        "title",
+        "tags",
+        "notes",
+        "dates",
+        "startDate",
+        "endDate",
+        "createdByUid",
+        "updatedBy",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "SchoolCalendarEditorEmail": {
+      "title": "SchoolCalendarEditorEmail",
+      "description": "Designated district email permitted to create, edit, and delete School Calendar events and event tags.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "grantedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "grantedBy", "createdAt"]
     }
   },
   "firestore": {
     "/schoolYears/{schoolYear}": {
       "schema": { "$ref": "#/entities/SchoolYearConfig" },
-      "description": "District-wide school year quarter/semester dates and non-student days."
+      "description": "District-wide school year quarter/semester dates, non-student days, and School Calendar event tags."
     },
     "/calendars/{calendarId}": {
       "schema": { "$ref": "#/entities/Calendar" },
@@ -1001,6 +1105,10 @@
     "/entries/{entryId}": {
       "schema": { "$ref": "#/entities/Entry" },
       "description": "Daily pacing entries (and subject-wide shared events) keyed deterministically as {calendarId}__{YYYY-MM-DD}."
+    },
+    "/schoolEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/SchoolEvent" },
+      "description": "Campus-wide School Calendar events scoped by schoolYear."
     },
     "/courseTeachers/{teacherDocId}": {
       "schema": { "$ref": "#/entities/CourseTeacher" },
@@ -1033,6 +1141,10 @@
     "/scienceTeacherEmails/{email}": {
       "schema": { "$ref": "#/entities/ScienceTeacherEmail" },
       "description": "Designated Science teacher email grants permitted to edit shared Lab Equipment."
+    },
+    "/schoolCalendarEditors/{email}": {
+      "schema": { "$ref": "#/entities/SchoolCalendarEditorEmail" },
+      "description": "Designated School Calendar editor email grants permitted to manage School Calendar events and tags."
     },
     "/staffProfiles/{uid}": {
       "schema": { "$ref": "#/entities/StaffProfile" },

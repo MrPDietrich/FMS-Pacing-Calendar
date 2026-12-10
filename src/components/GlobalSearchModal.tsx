@@ -1,8 +1,10 @@
 import {
   BookOpen,
   Calendar as CalendarIcon,
+  CalendarDays,
   ChevronRight,
   GraduationCap,
+  MapPin,
   Search,
   X,
 } from 'lucide-react';
@@ -11,6 +13,7 @@ import type {
   CalendarDoc,
   CourseTeacherDoc,
   EntryDoc,
+  SchoolEventDoc,
   SchoolYearConfigDoc,
   StandardDoc,
   TeacherEntryDoc,
@@ -19,6 +22,7 @@ import type {
 import {
   entryHasAnyContent,
   formatShortDate,
+  getSchoolEventTagTheme,
   isCourseUsingTeacherSubCalendars,
   TEACHER_COLOR_THEMES,
 } from '../utils/calendarUtils';
@@ -35,15 +39,23 @@ interface GlobalSearchModalProps {
   entries: EntryDoc[];
   courseTeachers: CourseTeacherDoc[];
   teacherEntries: TeacherEntryDoc[];
+  schoolEvents?: SchoolEventDoc[];
   onSelectCourseTab: (calendarId: string, tab: ViewTab) => void;
   onJumpToDay: (
     calendarId: string,
     dateStr: string,
     targetTeacherId?: string | 'shared'
   ) => void;
+  onJumpToSchoolEvent?: (dateStr: string, eventId?: string) => void;
 }
 
-type SearchScope = 'all' | 'courses' | 'standards' | 'lessons';
+type SearchScope =
+  | 'all'
+  | 'pacing'
+  | 'school'
+  | 'courses'
+  | 'standards'
+  | 'lessons';
 
 interface CourseSearchResult {
   kind: 'course';
@@ -76,10 +88,17 @@ interface LessonSearchResult {
   linkLabels: string[];
 }
 
+interface SchoolEventSearchResult {
+  kind: 'school-event';
+  id: string;
+  event: SchoolEventDoc;
+}
+
 type AnySearchResult =
   | CourseSearchResult
   | StandardSearchResult
-  | LessonSearchResult;
+  | LessonSearchResult
+  | SchoolEventSearchResult;
 
 function matchesAllTerms(haystack: string, terms: string[]): boolean {
   if (terms.length === 0) return true;
@@ -96,8 +115,10 @@ export function GlobalSearchModal({
   entries,
   courseTeachers,
   teacherEntries,
+  schoolEvents = [],
   onSelectCourseTab,
   onJumpToDay,
+  onJumpToSchoolEvent,
 }: GlobalSearchModalProps) {
   const [queryText, setQueryText] = useState('');
   const [scope, setScope] = useState<SearchScope>('all');
@@ -157,6 +178,7 @@ export function GlobalSearchModal({
     const courseMatches: CourseSearchResult[] = [];
     const standardMatches: StandardSearchResult[] = [];
     const lessonMatches: LessonSearchResult[] = [];
+    const schoolEventMatches: SchoolEventSearchResult[] = [];
 
     const stdCountByCal = new Map<string, number>();
     for (const s of standards) {
@@ -307,16 +329,41 @@ export function GlobalSearchModal({
       );
     }
 
+    // 5. School Calendar Events (available both when browsing School Calendar scope and typing queries)
+    const sortedSchoolEvents = schoolEvents
+      .slice()
+      .sort(
+        (a, b) =>
+          a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
+      );
+    for (const ev of sortedSchoolEvents) {
+      const startShort = formatShortDate(ev.startDate);
+      const endShort =
+        ev.endDate !== ev.startDate ? formatShortDate(ev.endDate) : '';
+      const dateHay = `${ev.startDate} ${ev.endDate} ${startShort} ${endShort} ${(ev.dates || []).join(' ')}`;
+      const linkHay = (ev.links || []).map((l) => l.label).join(' ');
+      const hay = `${ev.title} ${ev.location || ''} ${(ev.tags || []).join(' ')} ${ev.notes || ''} ${dateHay} ${linkHay} school calendar`;
+      if (matchesAllTerms(hay, terms)) {
+        schoolEventMatches.push({
+          kind: 'school-event',
+          id: `school-${ev.id}`,
+          event: ev,
+        });
+      }
+    }
+
     return {
       courses: courseMatches,
       standards: standardMatches,
       lessons: lessonMatches,
+      schoolEvents: schoolEventMatches,
     };
   }, [
     calendars,
     standards,
     entries,
     teacherEntries,
+    schoolEvents,
     teachersByCalId,
     calendarById,
     standardById,
@@ -326,7 +373,7 @@ export function GlobalSearchModal({
 
   const visibleCourses = useMemo(
     () =>
-      scope === 'all'
+      scope === 'all' || scope === 'pacing'
         ? searchResults.courses.slice(0, terms.length === 0 ? 8 : 6)
         : scope === 'courses'
         ? searchResults.courses.slice(0, 25)
@@ -336,7 +383,7 @@ export function GlobalSearchModal({
 
   const visibleStandards = useMemo(
     () =>
-      scope === 'all'
+      scope === 'all' || scope === 'pacing'
         ? searchResults.standards.slice(0, 10)
         : scope === 'standards'
         ? searchResults.standards.slice(0, 35)
@@ -346,7 +393,7 @@ export function GlobalSearchModal({
 
   const visibleLessons = useMemo(
     () =>
-      scope === 'all'
+      scope === 'all' || scope === 'pacing'
         ? searchResults.lessons.slice(0, 12)
         : scope === 'lessons'
         ? searchResults.lessons.slice(0, 35)
@@ -354,9 +401,24 @@ export function GlobalSearchModal({
     [scope, searchResults.lessons]
   );
 
+  const visibleSchoolEvents = useMemo(
+    () =>
+      scope === 'school'
+        ? searchResults.schoolEvents.slice(0, 40)
+        : scope === 'all' && terms.length > 0
+        ? searchResults.schoolEvents.slice(0, 10)
+        : [],
+    [scope, searchResults.schoolEvents, terms.length]
+  );
+
   const flatResults = useMemo<AnySearchResult[]>(
-    () => [...visibleCourses, ...visibleStandards, ...visibleLessons],
-    [visibleCourses, visibleStandards, visibleLessons]
+    () => [
+      ...visibleCourses,
+      ...visibleStandards,
+      ...visibleLessons,
+      ...visibleSchoolEvents,
+    ],
+    [visibleCourses, visibleStandards, visibleLessons, visibleSchoolEvents]
   );
 
   useEffect(() => {
@@ -368,6 +430,8 @@ export function GlobalSearchModal({
       onSelectCourseTab(item.calendar.id, 'calendar');
     } else if (item.kind === 'standard') {
       onSelectCourseTab(item.calendar.id, 'triage');
+    } else if (item.kind === 'school-event') {
+      onJumpToSchoolEvent?.(item.event.startDate, item.event.id);
     } else {
       onJumpToDay(item.calendar.id, item.dateStr, item.targetTeacherId);
     }
@@ -430,8 +494,24 @@ export function GlobalSearchModal({
         terms.length > 0
           ? searchResults.courses.length +
             searchResults.standards.length +
+            searchResults.lessons.length +
+            searchResults.schoolEvents.length
+          : searchResults.courses.length,
+    },
+    {
+      id: 'pacing',
+      label: 'Pacing Calendars',
+      count:
+        terms.length > 0
+          ? searchResults.courses.length +
+            searchResults.standards.length +
             searchResults.lessons.length
           : searchResults.courses.length,
+    },
+    {
+      id: 'school',
+      label: 'School Calendar',
+      count: searchResults.schoolEvents.length,
     },
     { id: 'courses', label: 'Courses', count: searchResults.courses.length },
     { id: 'standards', label: 'Standards', count: searchResults.standards.length },
@@ -464,7 +544,7 @@ export function GlobalSearchModal({
             type="text"
             value={queryText}
             onChange={(e) => setQueryText(e.target.value)}
-            placeholder={`Search ${yearConfig.label} courses, standards (L.7.1.a), lessons, or dates (2026-10-14)...`}
+            placeholder={`Search ${yearConfig.label} courses, standards, lessons, or school events (PBIS, SBAC)...`}
             className="flex-1 text-sm text-slate-900 placeholder:text-slate-400 bg-transparent focus:outline-none"
           />
           {queryText && (
@@ -517,12 +597,12 @@ export function GlobalSearchModal({
           ref={resultsContainerRef}
           className="flex-1 overflow-y-auto divide-y divide-slate-100"
         >
-          {terms.length === 0 && scope !== 'courses' && (
+          {terms.length === 0 && scope !== 'courses' && scope !== 'school' && (
             <div className="px-4 py-3 bg-indigo-50/50 border-b border-indigo-100 text-xs text-indigo-900">
               Type a keyword, standard code (e.g. <span className="font-mono font-semibold">L.7.1.a</span> or{' '}
-              <span className="font-mono font-semibold">8.EE</span>), assessment tag (e.g.{' '}
+              <span className="font-mono font-semibold">8.EE</span>), tag (e.g.{' '}
               <span className="font-mono font-semibold">BM1</span> or{' '}
-              <span className="font-mono font-semibold">Lab</span>), or date (e.g.{' '}
+              <span className="font-mono font-semibold">PBIS</span>), or date (e.g.{' '}
               <span className="font-mono font-semibold">Oct 14</span>) to jump straight there.
             </div>
           )}
@@ -533,12 +613,16 @@ export function GlobalSearchModal({
                 {terms.length === 0
                   ? scope === 'standards'
                     ? `Search ${yearConfig.label} Standards`
+                    : scope === 'school'
+                    ? `No School Calendar events scheduled yet in ${yearConfig.label}`
                     : `Search ${yearConfig.label} Lessons & Assessments`
                   : `No matches in ${yearConfig.label}`}
               </p>
               <p className="text-xs text-slate-500">
                 {terms.length === 0
-                  ? 'Start typing above to filter across every course.'
+                  ? scope === 'school'
+                    ? 'Events added to the School Calendar will appear here for quick lookup.'
+                    : 'Start typing above to filter across every course.'
                   : 'Try fewer keywords or switch to All Results above.'}
               </p>
             </div>
@@ -738,6 +822,75 @@ export function GlobalSearchModal({
                           </div>
                           <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-indigo-700 shrink-0 mt-0.5">
                             Open Day
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* School Calendar Section */}
+              {visibleSchoolEvents.length > 0 && (
+                <div className="p-2">
+                  <div className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-slate-400 flex items-center gap-1.5">
+                    <CalendarDays className="w-3.5 h-3.5" />
+                    School Calendar Events ({searchResults.schoolEvents.length})
+                  </div>
+                  <div className="space-y-1 mt-1">
+                    {visibleSchoolEvents.map((item) => {
+                      const idx = indexMap.get(item.id) ?? -1;
+                      const isActive = idx === activeIndex;
+                      const ev = item.event;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-search-result-idx={idx}
+                          onMouseEnter={() => idx >= 0 && setActiveIndex(idx)}
+                          onClick={() => triggerResult(item)}
+                          className={`w-full text-left px-3 py-2 rounded-lg transition-colors flex items-start justify-between gap-3 cursor-pointer ${
+                            isActive ? 'bg-indigo-50' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-indigo-700 tabular-nums">
+                                {formatShortDate(ev.startDate)}
+                                {ev.endDate !== ev.startDate
+                                  ? ` – ${formatShortDate(ev.endDate)}`
+                                  : ''}
+                              </span>
+                              {(ev.tags || []).map((tag) => {
+                                const tTheme = getSchoolEventTagTheme(tag);
+                                return (
+                                  <span
+                                    key={tag}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${tTheme.badgeClasses}`}
+                                  >
+                                    {tag}
+                                  </span>
+                                );
+                              })}
+                              {ev.location && (
+                                <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                                  <MapPin className="w-3 h-3" />
+                                  {ev.location}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs font-semibold text-slate-900">
+                              {ev.title}
+                            </p>
+                            {ev.notes && (
+                              <p className="text-xs text-slate-600 line-clamp-2">
+                                {ev.notes}
+                              </p>
+                            )}
+                          </div>
+                          <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-indigo-700 shrink-0 mt-0.5">
+                            School Calendar
                             <ChevronRight className="w-3.5 h-3.5" />
                           </span>
                         </button>

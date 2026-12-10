@@ -25,6 +25,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { HeaderBar } from './components/HeaderBar';
 import { LandingDirectoryView } from './components/LandingDirectoryView';
+import { SchoolCalendarView } from './components/SchoolCalendarView';
 import { SettingsView } from './components/SettingsView';
 import { StandardsTriageView } from './components/StandardsTriageView';
 import { TeacherWorkspaceView } from './components/TeacherWorkspaceView';
@@ -57,6 +58,7 @@ import {
   createCustomCalendar,
   createLabEquipmentItem,
   createNewSchoolYear,
+  createSchoolEvent,
   createStandard,
   deleteCalendar,
   deleteCourseTeacher,
@@ -65,6 +67,7 @@ import {
   deleteEntry,
   deleteLabEquipmentItem,
   deleteLessonDockItem,
+  deleteSchoolEvent,
   deleteSchoolYear,
   deleteStandard,
   deleteTeacherEntriesRange,
@@ -73,6 +76,7 @@ import {
   exportFullBackupPayload,
   fetchYearBundle,
   grantAdminAccess,
+  grantSchoolCalendarEditorAccess,
   grantScienceTeacherAccess,
   importFullBackupPayload,
   migrateLegacyPeComboEntriesToSubCalendars,
@@ -82,6 +86,7 @@ import {
   resetStandardPacingAndEntries,
   revokeAdminByEmail,
   revokeAdminByUid,
+  revokeSchoolCalendarEditorByEmail,
   revokeScienceTeacherByEmail,
   sanitizeOwnerEmailForStorage,
   saveEntry,
@@ -94,6 +99,8 @@ import {
   updateCourseTeacher,
   updateCourseUnit,
   updateLabEquipmentItem,
+  updateSchoolCalendarTags,
+  updateSchoolEvent,
   updateStandard,
   updateStandardPacingPlan,
   updateStandardType,
@@ -102,6 +109,7 @@ import {
   type BatchEntryOperation,
   type EntryLabSelection,
   type LessonDockCreateInput,
+  type SchoolEventInput,
 } from './services/pacingService';
 import type {
   AdminDoc,
@@ -116,6 +124,8 @@ import type {
   LessonDockItemDoc,
   LessonLink,
   NgssFilter,
+  SchoolCalendarEditorEmailDoc,
+  SchoolEventDoc,
   SchoolYearConfigDoc,
   ScienceTeacherEmailDoc,
   StaffProfileDoc,
@@ -141,6 +151,7 @@ function PacingWorkspace() {
   const [domainBlockedEmail, setDomainBlockedEmail] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isScienceTeacher, setIsScienceTeacher] = useState(false);
+  const [isSchoolCalendarEditor, setIsSchoolCalendarEditor] = useState(false);
 
   const [dataLoading, setDataLoading] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
@@ -153,12 +164,16 @@ function PacingWorkspace() {
   const [admins, setAdmins] = useState<AdminDoc[]>([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmailDoc[]>([]);
   const [scienceTeacherEmails, setScienceTeacherEmails] = useState<ScienceTeacherEmailDoc[]>([]);
+  const [schoolCalendarEditorEmails, setSchoolCalendarEditorEmails] = useState<
+    SchoolCalendarEditorEmailDoc[]
+  >([]);
   const [staffProfiles, setStaffProfiles] = useState<StaffProfileDoc[]>([]);
   const [labEquipment, setLabEquipment] = useState<LabEquipmentDoc[]>([]);
   const [lessonDockItems, setLessonDockItems] = useState<LessonDockItemDoc[]>([]);
   const [courseTeachers, setCourseTeachers] = useState<CourseTeacherDoc[]>([]);
   const [teacherEntries, setTeacherEntries] = useState<TeacherEntryDoc[]>([]);
   const [courseUnits, setCourseUnits] = useState<CourseUnitDoc[]>([]);
+  const [schoolEvents, setSchoolEvents] = useState<SchoolEventDoc[]>([]);
 
   const [selectedCalendarId, setSelectedCalendarId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ViewTab>('home');
@@ -172,6 +187,10 @@ function PacingWorkspace() {
     calendarId: string;
     dateStr: string;
     initialTeacherId?: string | 'shared';
+  } | null>(null);
+  const [schoolJumpTarget, setSchoolJumpTarget] = useState<{
+    dateStr: string;
+    eventId?: string;
   } | null>(null);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [syncState, setSyncState] = useState<SyncState>('idle');
@@ -254,6 +273,7 @@ function PacingWorkspace() {
         setDomainBlockedEmail(null);
         setIsAdmin(false);
         setIsScienceTeacher(false);
+        setIsSchoolCalendarEditor(false);
         setSelectedCalendarId(null);
         preferredCourseKeyRef.current = null;
         setActiveTab('home');
@@ -267,6 +287,7 @@ function PacingWorkspace() {
         setDomainBlockedEmail(nextUser.email || 'Unknown account');
         setIsAdmin(false);
         setIsScienceTeacher(false);
+        setIsSchoolCalendarEditor(false);
         setAuthLoading(false);
         return;
       }
@@ -312,9 +333,11 @@ function PacingWorkspace() {
       setAdmins([]);
       setAdminEmails([]);
       setScienceTeacherEmails([]);
+      setSchoolCalendarEditorEmails([]);
       setStaffProfiles([]);
       setLabEquipment([]);
       setIsScienceTeacher(false);
+      setIsSchoolCalendarEditor(false);
       return;
     }
 
@@ -356,6 +379,7 @@ function PacingWorkspace() {
 
     const lowerEmail = user.email?.trim().toLowerCase() || '';
     let unsubOwnScienceRole: (() => void) | undefined;
+    let unsubOwnSchoolEditorRole: (() => void) | undefined;
     if (lowerEmail) {
       unsubOwnScienceRole = onSnapshot(
         doc(db, 'scienceTeacherEmails', lowerEmail),
@@ -366,13 +390,24 @@ function PacingWorkspace() {
           setIsScienceTeacher(false);
         }
       );
+      unsubOwnSchoolEditorRole = onSnapshot(
+        doc(db, 'schoolCalendarEditors', lowerEmail),
+        (snap) => {
+          setIsSchoolCalendarEditor(snap.exists());
+        },
+        () => {
+          setIsSchoolCalendarEditor(false);
+        }
+      );
     } else {
       setIsScienceTeacher(false);
+      setIsSchoolCalendarEditor(false);
     }
 
     let unsubAdmins: (() => void) | undefined;
     let unsubAdminEmails: (() => void) | undefined;
     let unsubScienceTeachers: (() => void) | undefined;
+    let unsubSchoolCalendarEditors: (() => void) | undefined;
     let unsubStaffProfiles: (() => void) | undefined;
 
     if (isAdmin) {
@@ -409,6 +444,19 @@ function PacingWorkspace() {
         }
       );
 
+      unsubSchoolCalendarEditors = onSnapshot(
+        collection(db, 'schoolCalendarEditors'),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as SchoolCalendarEditorEmailDoc)
+            .sort((a, b) => a.email.localeCompare(b.email));
+          setSchoolCalendarEditorEmails(list);
+        },
+        () => {
+          // Non-fatal if schoolCalendarEditors list is restricted
+        }
+      );
+
       unsubStaffProfiles = onSnapshot(
         collection(db, 'staffProfiles'),
         (snap) => {
@@ -420,6 +468,7 @@ function PacingWorkspace() {
       );
     } else {
       setScienceTeacherEmails([]);
+      setSchoolCalendarEditorEmails([]);
     }
 
     const labQuery = query(
@@ -452,9 +501,11 @@ function PacingWorkspace() {
       unsubYears();
       unsubLabEquipment();
       if (unsubOwnScienceRole) unsubOwnScienceRole();
+      if (unsubOwnSchoolEditorRole) unsubOwnSchoolEditorRole();
       if (unsubAdmins) unsubAdmins();
       if (unsubAdminEmails) unsubAdminEmails();
       if (unsubScienceTeachers) unsubScienceTeachers();
+      if (unsubSchoolCalendarEditors) unsubSchoolCalendarEditors();
       if (unsubStaffProfiles) unsubStaffProfiles();
     };
   }, [user, isAdmin]);
@@ -469,6 +520,7 @@ function PacingWorkspace() {
       setCourseTeachers([]);
       setTeacherEntries([]);
       setCourseUnits([]);
+      setSchoolEvents([]);
       return;
     }
 
@@ -695,6 +747,30 @@ function PacingWorkspace() {
       }
     );
 
+    const schoolEventsQuery = query(
+      collection(db, 'schoolEvents'),
+      where('schoolYear', '==', activeSchoolYear)
+    );
+    const unsubSchoolEvents = onSnapshot(
+      schoolEventsQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<SchoolEventDoc, 'id'>), id: d.id }))
+          .sort(
+            (a, b) =>
+              a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
+          );
+        setSchoolEvents(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'schoolEvents');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
     return () => {
       unsubCalendars();
       unsubStandards();
@@ -703,6 +779,7 @@ function PacingWorkspace() {
       if (unsubCourseTeachers) unsubCourseTeachers();
       if (unsubTeacherEntries) unsubTeacherEntries();
       unsubCourseUnits();
+      unsubSchoolEvents();
     };
   }, [user, isAdmin, activeSchoolYear]);
 
@@ -874,6 +951,7 @@ function PacingWorkspace() {
         : undefined;
       preferredCourseKeyRef.current = currentCal ? getCourseKey(currentCal) : null;
       setEditorTarget(null);
+      setSchoolJumpTarget(null);
       setTeacherModalCalendarId(null);
       setViewTeacherIdByCal({});
       setActiveSchoolYear(nextYear);
@@ -960,6 +1038,7 @@ function PacingWorkspace() {
   }, [isAdmin]);
 
   const canEditLabEquipment = isAdmin || isScienceTeacher;
+  const canEditSchoolCalendar = isAdmin || isSchoolCalendarEditor;
 
   const courseTeacherOwnerById = useMemo(() => {
     const map = new Map<string, string>();
@@ -1108,6 +1187,8 @@ function PacingWorkspace() {
       ? 'settings'
       : activeTab === 'compare'
       ? 'compare'
+      : activeTab === 'school'
+      ? 'school'
       : activeTab === 'teacher'
       ? 'teacher'
       : activeTab === 'home' || !selectedCalendar
@@ -1190,6 +1271,55 @@ function PacingWorkspace() {
               setActiveTab('compare');
             }}
           />
+        ) : effectiveTab === 'school' ? (
+          <SchoolCalendarView
+            user={user}
+            canEdit={canEditSchoolCalendar}
+            yearConfig={activeYearConfig}
+            availableSchoolYears={availableSchoolYears}
+            schoolEvents={schoolEvents}
+            monthKey={monthKey}
+            onChangeMonth={setMonthKey}
+            showWeekends={showWeekends}
+            onToggleWeekends={() => setShowWeekends((prev) => !prev)}
+            syncState={syncState}
+            requestedJumpTarget={schoolJumpTarget}
+            onConsumeJumpTarget={() => setSchoolJumpTarget(null)}
+            onCreateEvent={(input: Omit<SchoolEventInput, 'schoolYear'>) =>
+              runWithSync(
+                () =>
+                  createSchoolEvent(user, {
+                    ...input,
+                    schoolYear: activeSchoolYear,
+                  }),
+                { inlineErrorHandling: true }
+              )
+            }
+            onUpdateEvent={(
+              eventId: string,
+              input: Omit<SchoolEventInput, 'schoolYear'>
+            ) =>
+              runWithSync(
+                () =>
+                  updateSchoolEvent(user, eventId, {
+                    ...input,
+                    schoolYear: activeSchoolYear,
+                  }),
+                { inlineErrorHandling: true }
+              )
+            }
+            onDeleteEvent={(eventId: string) =>
+              runWithSync(() => deleteSchoolEvent(eventId), {
+                inlineErrorHandling: true,
+              })
+            }
+            onUpdateTags={(nextTags: string[]) =>
+              runWithSync(
+                () => updateSchoolCalendarTags(user, activeSchoolYear, nextTags),
+                { inlineErrorHandling: true }
+              )
+            }
+          />
         ) : effectiveTab === 'teacher' ? (
           <TeacherWorkspaceView
             user={user}
@@ -1226,6 +1356,11 @@ function PacingWorkspace() {
             onCreateCourseUnit={handleCreateCourseUnit}
             onUpdateCourseUnit={handleUpdateCourseUnit}
             onDeleteCourseUnit={handleDeleteCourseUnit}
+            schoolEvents={schoolEvents}
+            onOpenSchoolCalendar={() => {
+              setEditorTarget(null);
+              setActiveTab('school');
+            }}
           />
         ) : effectiveTab === 'calendar' ? (
           <CalendarView
@@ -1332,6 +1467,11 @@ function PacingWorkspace() {
                 inlineErrorHandling: true,
               })
             }
+            schoolEvents={schoolEvents}
+            onOpenSchoolCalendar={() => {
+              setEditorTarget(null);
+              setActiveTab('school');
+            }}
           />
         ) : effectiveTab === 'triage' ? (
           <StandardsTriageView
@@ -1596,6 +1736,7 @@ function PacingWorkspace() {
             admins={admins}
             adminEmails={adminEmails}
             scienceTeacherEmails={scienceTeacherEmails}
+            schoolCalendarEditorEmails={schoolCalendarEditorEmails}
             staffProfiles={staffProfiles}
             onChangeSchoolYear={handleChangeSchoolYear}
             onSaveYearConfig={(cfg) =>
@@ -1688,6 +1829,16 @@ function PacingWorkspace() {
             }
             onRevokeScienceTeacher={(email) =>
               runWithSync(() => revokeScienceTeacherByEmail(email), {
+                inlineErrorHandling: true,
+              })
+            }
+            onGrantSchoolCalendarEditor={(email) =>
+              runWithSync(() => grantSchoolCalendarEditorAccess(user, email), {
+                inlineErrorHandling: true,
+              })
+            }
+            onRevokeSchoolCalendarEditor={(email) =>
+              runWithSync(() => revokeSchoolCalendarEditorByEmail(email), {
                 inlineErrorHandling: true,
               })
             }
@@ -2116,6 +2267,7 @@ function PacingWorkspace() {
         entries={entries}
         courseTeachers={courseTeachers}
         teacherEntries={teacherEntries}
+        schoolEvents={schoolEvents}
         onSelectCourseTab={(calId, tab) => {
           setEditorTarget(null);
           handleSelectCourse(calId, tab);
@@ -2139,6 +2291,12 @@ function PacingWorkspace() {
             dateStr,
             initialTeacherId: targetTeacherId,
           });
+        }}
+        onJumpToSchoolEvent={(dateStr, eventId) => {
+          setEditorTarget(null);
+          setActiveTab('school');
+          setMonthKey(dateStr.slice(0, 7));
+          setSchoolJumpTarget({ dateStr, eventId });
         }}
       />
     </div>

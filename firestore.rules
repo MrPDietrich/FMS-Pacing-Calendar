@@ -101,6 +101,11 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/scienceTeacherEmails/$(request.auth.token.email.lower()));
     }
 
+    function isSchoolCalendarEditor() {
+      return isAuthorizedStaff() &&
+        exists(/databases/$(database)/documents/schoolCalendarEditors/$(request.auth.token.email.lower()));
+    }
+
     function isSeedCalendarId(id) {
       return id in [
         '6th-grade-math',
@@ -173,7 +178,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'schoolYear', 'label', 'startMonth', 'endMonth', 'quarters',
-          'nonStudentDays', 'updatedBy', 'updatedByUid', 'updatedAt'
+          'nonStudentDays', 'schoolCalendarTags', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         isValidSchoolYear(data.schoolYear) &&
         data.schoolYear == docYear &&
@@ -189,6 +194,15 @@ service cloud.firestore {
         isValidQuarterRange(data.quarters.q4) &&
         data.nonStudentDays is list && data.nonStudentDays.size() <= 120 &&
         (data.nonStudentDays.size() == 0 || isValidNonStudentDayItem(data.nonStudentDays[0])) &&
+        (!('schoolCalendarTags' in data) || (
+          data.schoolCalendarTags is list &&
+          data.schoolCalendarTags.size() <= 40 &&
+          (data.schoolCalendarTags.size() == 0 || (
+            data.schoolCalendarTags[0] is string &&
+            data.schoolCalendarTags[0].size() >= 1 &&
+            data.schoolCalendarTags[0].size() <= 40
+          ))
+        )) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120 &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
         data.updatedAt is timestamp && data.updatedAt == request.time;
@@ -486,6 +500,41 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
+    function isValidSchoolEvent(data, eventId) {
+      return data.keys().hasAll([
+          'id', 'schoolYear', 'title', 'tags', 'notes', 'dates', 'startDate', 'endDate',
+          'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolYear', 'title', 'location', 'tags', 'links', 'notes',
+          'dates', 'startDate', 'endDate',
+          'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == eventId &&
+        isValidSchoolYear(data.schoolYear) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+        data.tags is list && data.tags.size() <= 12 &&
+        (data.tags.size() == 0 || (
+          data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 40
+        )) &&
+        (!('links' in data) || (
+          data.links is list &&
+          data.links.size() <= 8 &&
+          (data.links.size() == 0 || isValidLessonLink(data.links[0]))
+        )) &&
+        data.notes is string && data.notes.size() <= 2000 &&
+        data.dates is list && data.dates.size() >= 1 && data.dates.size() <= 60 &&
+        isValidDateStr(data.dates[0]) &&
+        isValidDateStr(data.startDate) &&
+        isValidDateStr(data.endDate) &&
+        data.endDate >= data.startDate &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120 &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
     function isValidAdmin(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
         data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
@@ -519,14 +568,24 @@ service cloud.firestore {
       allow create: if isValidSchoolYear(schoolYear) &&
         isValidSchoolYearConfig(incoming(), schoolYear) &&
         (isAdmin() || (isAuthorizedStaff() && schoolYear == '2026-2027'));
-      allow update: if isAdmin() &&
-        isValidSchoolYear(schoolYear) &&
+      allow update: if isValidSchoolYear(schoolYear) &&
         isValidSchoolYearConfig(incoming(), schoolYear) &&
         incoming().schoolYear == existing().schoolYear &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'label', 'startMonth', 'endMonth', 'quarters', 'nonStudentDays',
-          'updatedBy', 'updatedByUid', 'updatedAt'
-        ]);
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'label', 'startMonth', 'endMonth', 'quarters', 'nonStudentDays',
+              'schoolCalendarTags', 'updatedBy', 'updatedByUid', 'updatedAt'
+            ])
+          ) ||
+          (
+            isSchoolCalendarEditor() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'schoolCalendarTags', 'updatedBy', 'updatedByUid', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if isAdmin() && isValidSchoolYear(schoolYear) && schoolYear != '2026-2027';
     }
 
@@ -898,7 +957,36 @@ service cloud.firestore {
         email != request.auth.token.email.lower();
     }
 
+    match /schoolEvents/{eventId} {
+      allow get: if isAuthorizedStaff() && isValidId(eventId);
+      allow list: if isAuthorizedStaff() && resource.data.schoolYear >= '2020';
+      allow create: if (isAdmin() || isSchoolCalendarEditor()) &&
+        isValidId(eventId) &&
+        isValidSchoolEvent(incoming(), eventId) &&
+        incoming().createdByUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/schoolYears/$(incoming().schoolYear));
+      allow update: if (isAdmin() || isSchoolCalendarEditor()) &&
+        isValidId(eventId) &&
+        isValidSchoolEvent(incoming(), eventId) &&
+        incoming().id == existing().id &&
+        incoming().schoolYear == existing().schoolYear &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'location', 'tags', 'links', 'notes', 'dates', 'startDate', 'endDate',
+          'updatedBy', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if (isAdmin() || isSchoolCalendarEditor()) && isValidId(eventId);
+    }
+
     match /scienceTeacherEmails/{email} {
+      allow get: if isAuthorizedStaff() && isValidEmailId(email) && (request.auth.token.email.lower() == email || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidEmailId(email) && isValidEmailGrant(incoming(), email);
+      allow update: if false;
+      allow delete: if isAdmin() && isValidEmailId(email);
+    }
+
+    match /schoolCalendarEditors/{email} {
       allow get: if isAuthorizedStaff() && isValidEmailId(email) && (request.auth.token.email.lower() == email || isAdmin());
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidEmailId(email) && isValidEmailGrant(incoming(), email);
