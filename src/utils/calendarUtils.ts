@@ -2470,3 +2470,159 @@ export function getMatchingPriorYearMonthKey(
   return sameCalendarMonth ? sameCalendarMonth.key : priorMonths[0].key;
 }
 
+export interface SchoolWeekEventSegment {
+  event: SchoolEventDoc;
+  lane: number;
+  startCol: number;
+  endCol: number;
+  span: number;
+  startDateStr: string;
+  endDateStr: string;
+  continuesFromPrevWeek: boolean;
+  continuesToNextWeek: boolean;
+}
+
+/**
+ * Assigns school events appearing in a single calendar week row into fixed horizontal lanes
+ * and merges consecutive days into continuous horizontal spanning segments so multi-day
+ * events stay aligned on the same horizontal row instead of staircasing.
+ */
+export function buildSchoolWeekLanes(
+  weekCells: ReadonlyArray<{ dateStr: string }>,
+  events: ReadonlyArray<SchoolEventDoc>
+): SchoolWeekEventSegment[][] {
+  const colCount = weekCells.length;
+  if (colCount === 0 || events.length === 0) return [];
+
+  const colByDate = new Map<string, number>();
+  for (let i = 0; i < colCount; i++) {
+    colByDate.set(weekCells[i].dateStr, i);
+  }
+
+  const weekFirstDate = weekCells[0].dateStr;
+  const weekLastDate = weekCells[colCount - 1].dateStr;
+
+  interface WeekEventItem {
+    event: SchoolEventDoc;
+    cols: number[];
+    firstCol: number;
+    spanInWeek: number;
+    isMultiDay: boolean;
+    runs: Array<{ startCol: number; endCol: number }>;
+  }
+
+  const weekItems: WeekEventItem[] = [];
+
+  for (const ev of events) {
+    const colSet = new Set<number>();
+    for (const d of ev.dates || []) {
+      const col = colByDate.get(d);
+      if (col !== undefined) colSet.add(col);
+    }
+    if (colSet.size === 0) continue;
+
+    const cols = Array.from(colSet).sort((a, b) => a - b);
+    const runs: Array<{ startCol: number; endCol: number }> = [];
+    let runStart = cols[0];
+    let runPrev = cols[0];
+    for (let i = 1; i < cols.length; i++) {
+      if (cols[i] === runPrev + 1) {
+        runPrev = cols[i];
+      } else {
+        runs.push({ startCol: runStart, endCol: runPrev });
+        runStart = cols[i];
+        runPrev = cols[i];
+      }
+    }
+    runs.push({ startCol: runStart, endCol: runPrev });
+
+    weekItems.push({
+      event: ev,
+      cols,
+      firstCol: cols[0],
+      spanInWeek: cols.length,
+      isMultiDay: (ev.dates?.length || 0) > 1 || cols.length > 1,
+      runs,
+    });
+  }
+
+  // Place multi-day events first (left-to-right, widest span first), then single-day events
+  weekItems.sort(
+    (a, b) =>
+      Number(b.isMultiDay) - Number(a.isMultiDay) ||
+      a.firstCol - b.firstCol ||
+      b.spanInWeek - a.spanInWeek ||
+      a.event.startDate.localeCompare(b.event.startDate) ||
+      a.event.title.localeCompare(b.event.title)
+  );
+
+  const laneOccupiedCols: Array<Set<number>> = [];
+  const lanes: SchoolWeekEventSegment[][] = [];
+
+  for (const item of weekItems) {
+    let targetLane = -1;
+    for (let l = 0; l < laneOccupiedCols.length; l++) {
+      const occupied = laneOccupiedCols[l];
+      const hasCollision = item.cols.some((c) => occupied.has(c));
+      if (!hasCollision) {
+        targetLane = l;
+        break;
+      }
+    }
+
+    if (targetLane === -1) {
+      targetLane = lanes.length;
+      laneOccupiedCols.push(new Set<number>());
+      lanes.push([]);
+    }
+
+    const occupied = laneOccupiedCols[targetLane];
+    for (const c of item.cols) occupied.add(c);
+
+    for (const run of item.runs) {
+      lanes[targetLane].push({
+        event: item.event,
+        lane: targetLane,
+        startCol: run.startCol,
+        endCol: run.endCol,
+        span: run.endCol - run.startCol + 1,
+        startDateStr: weekCells[run.startCol].dateStr,
+        endDateStr: weekCells[run.endCol].dateStr,
+        continuesFromPrevWeek:
+          run.startCol === 0 && item.event.startDate < weekFirstDate,
+        continuesToNextWeek:
+          run.endCol === colCount - 1 && item.event.endDate > weekLastDate,
+      });
+    }
+  }
+
+  for (const lane of lanes) {
+    lane.sort((a, b) => a.startCol - b.startCol);
+  }
+
+  return lanes;
+}
+
+export function buildSuggestedCopyDateForActiveYear(
+  priorStartDate: string,
+  priorSchoolYear: string,
+  activeSchoolYear: string
+): string {
+  const [, mPart, dPart] = priorStartDate.split('-');
+  const activeStartYr = Number(activeSchoolYear.split('-')[0]);
+  const priorStartYr = Number(priorSchoolYear.split('-')[0]);
+  const evYr = Number(priorStartDate.slice(0, 4));
+  const shiftedYr =
+    Number.isFinite(activeStartYr) &&
+    Number.isFinite(priorStartYr) &&
+    Number.isFinite(evYr)
+      ? evYr + (activeStartYr - priorStartYr)
+      : activeStartYr;
+  const isLeapShifted =
+    (shiftedYr % 4 === 0 && shiftedYr % 100 !== 0) || shiftedYr % 400 === 0;
+  const safeDay =
+    mPart === '02' && dPart === '29' && !isLeapShifted ? '28' : dPart;
+  return `${shiftedYr}-${mPart}-${safeDay}`;
+}
+
+

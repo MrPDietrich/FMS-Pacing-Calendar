@@ -7,11 +7,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
-  Copy,
   Download,
   ExternalLink,
   FileSpreadsheet,
-  Link2,
   Loader2,
   MapPin,
   Plus,
@@ -34,6 +32,7 @@ import {
   buildMonthGrid,
   buildSchoolEventsByDateMap,
   buildSchoolYearMonths,
+  buildSuggestedCopyDateForActiveYear,
   buildWeekCells,
   formatSchoolYearLabel,
   formatShortDate,
@@ -59,6 +58,7 @@ import {
   type DayHoverItem,
 } from './DayHoverPopover';
 import { SchoolEventDrawer } from './SchoolEventDrawer';
+import { SchoolEventWeekGrid } from './SchoolEventWeekGrid';
 
 interface SchoolCalendarViewProps {
   user: User;
@@ -1032,203 +1032,41 @@ export function SchoolCalendarView({
               </div>
             )}
 
-            <div
-              className={`grid border-b border-slate-200 bg-slate-50 ${
-                showWeekends ? 'grid-cols-7' : 'grid-cols-5'
-              }`}
-            >
-              {dayHeaders.map((day) => (
-                <div
-                  key={day}
-                  className="px-3 py-2 text-xs font-semibold text-slate-600 border-r last:border-r-0 border-slate-200"
-                >
-                  {day}
-                </div>
-              ))}
-            </div>
-
-            <div className="divide-y divide-slate-200">
-              {weeks.map((week, wIdx) => (
-                <div
-                  key={wIdx}
-                  className={`grid ${
-                    showWeekends ? 'grid-cols-7' : 'grid-cols-5'
-                  } divide-x divide-slate-200`}
-                >
-                  {week.map((cell) => {
-                    const nonStudent = nonStudentMap.get(cell.dateStr);
-                    const nsStyle = nonStudent ? getNonStudentCellStyle(nonStudent) : null;
-                    const dayEvents = eventsByDate.get(cell.dateStr) || [];
-                    const isToday = cell.dateStr === todayIso;
-
-                    const cellSurface = nsStyle
-                      ? nsStyle.cell
-                      : cell.isCurrentMonth
-                      ? cell.isWeekend
-                        ? 'bg-slate-50/60 hover:bg-slate-100/70'
-                        : 'bg-white hover:bg-slate-50/80'
-                      : 'bg-slate-50/90 text-slate-400 hover:bg-slate-100/70';
-
-                    return (
-                      <div
-                        key={cell.dateStr}
-                        onClick={() => {
-                          clearPreview();
-                          if (dayEvents.length === 0 && !canEdit) return;
-                          setDrawerState({
-                            open: true,
-                            dateStr: cell.dateStr,
-                            createNew: dayEvents.length === 0 && canEdit,
-                          });
-                        }}
-                        onMouseEnter={(e) =>
-                          schedulePreview(e.currentTarget, () =>
-                            buildDayHoverPayload(cell.dateStr, nonStudent, dayEvents)
-                          )
-                        }
-                        onMouseLeave={clearPreview}
-                        className={`group relative min-h-[144px] p-2 flex flex-col gap-1.5 transition-colors ${
-                          dayEvents.length > 0 || canEdit ? 'cursor-pointer' : ''
-                        } ${cellSurface} ${!cell.isCurrentMonth ? 'opacity-80' : ''}`}
-                      >
-                        {nsStyle && (
-                          <span
-                            aria-hidden="true"
-                            className={`absolute top-0 left-0 right-0 h-1 ${nsStyle.stripe}`}
-                          />
-                        )}
-
-                        <div className="flex items-center justify-between gap-1">
-                          <span
-                            className={`inline-flex items-center justify-center text-xs font-semibold tabular-nums ${
-                              isToday
-                                ? 'w-6 h-6 rounded-full bg-indigo-600 text-white'
-                                : cell.isCurrentMonth
-                                ? 'text-slate-900'
-                                : 'text-slate-500'
-                            }`}
-                          >
-                            {cell.dayNumber}
-                          </span>
-
-                          <div className="flex items-center gap-1">
-                            {nsStyle && (
-                              <span
-                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap ${nsStyle.badge}`}
-                              >
-                                {nsStyle.short}
-                              </span>
-                            )}
-                            {canEdit && (
-                              <button
-                                type="button"
-                                title={`Add event on ${formatShortDate(cell.dateStr)}`}
-                                aria-label={`Add event on ${formatShortDate(cell.dateStr)}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  clearPreview();
-                                  setDrawerState({
-                                    open: true,
-                                    dateStr: cell.dateStr,
-                                    createNew: true,
-                                  });
-                                }}
-                                className="no-print opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center justify-center w-5 h-5 rounded bg-white/90 border border-slate-200 text-slate-600 hover:text-indigo-700 hover:border-indigo-300 transition-opacity cursor-pointer"
-                              >
-                                <Plus className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {nonStudent && (
-                          <p
-                            data-hover-truncate="true"
-                            className="text-[11px] font-semibold text-slate-700 leading-snug line-clamp-2"
-                          >
-                            {nonStudent.label}
-                          </p>
-                        )}
-
-                        <div className="space-y-1">
-                          {dayEvents.map((ev) => {
-                            const theme = getPrimarySchoolEventTheme(ev.tags);
-                            const isMulti = ev.dates.length > 1;
-                            const dayIdx = isMulti ? ev.dates.indexOf(cell.dateStr) + 1 : 0;
-                            return (
-                              <button
-                                key={ev.id}
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  clearPreview();
-                                  setDrawerState({
-                                    open: true,
-                                    dateStr: cell.dateStr,
-                                    eventId: ev.id,
-                                  });
-                                }}
-                                className={`w-full text-left rounded-md border px-2 py-1 space-y-0.5 transition-colors cursor-pointer ${theme.cardClasses}`}
-                              >
-                                {ev.tags.length > 0 && (
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    {ev.tags.slice(0, 2).map((tag) => {
-                                      const tTheme = getSchoolEventTagTheme(tag);
-                                      return (
-                                        <span
-                                          key={tag}
-                                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold leading-none ${tTheme.badgeClasses}`}
-                                        >
-                                          {tag}
-                                        </span>
-                                      );
-                                    })}
-                                    {ev.tags.length > 2 && (
-                                      <span className="text-[9px] font-semibold text-slate-500">
-                                        +{ev.tags.length - 2}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-
-                                <p
-                                  data-hover-truncate="true"
-                                  className="text-xs font-semibold text-slate-900 leading-snug line-clamp-2"
-                                >
-                                  {ev.title}
-                                </p>
-
-                                {(ev.location || isMulti || (ev.links?.length || 0) > 0) && (
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-600">
-                                    {ev.location && (
-                                      <span className="inline-flex items-center gap-0.5 truncate max-w-full">
-                                        <MapPin className="w-2.5 h-2.5 shrink-0" />
-                                        <span className="truncate">{ev.location}</span>
-                                      </span>
-                                    )}
-                                    {isMulti && (
-                                      <span className="font-medium text-slate-500 tabular-nums">
-                                        Day {dayIdx}/{ev.dates.length}
-                                      </span>
-                                    )}
-                                    {ev.links && ev.links.length > 0 && (
-                                      <span className="inline-flex items-center gap-0.5 text-indigo-700 font-medium">
-                                        <Link2 className="w-2.5 h-2.5" />
-                                        {ev.links.length}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
+            <SchoolEventWeekGrid
+              weeks={weeks}
+              dayHeaders={dayHeaders}
+              showWeekends={showWeekends}
+              events={filteredEvents}
+              eventsByDate={eventsByDate}
+              nonStudentMap={nonStudentMap}
+              todayIso={todayIso}
+              canEdit={canEdit}
+              keyPrefix="cur"
+              onDayClick={(dateStr, dayEvents) => {
+                setDrawerState({
+                  open: true,
+                  dateStr,
+                  createNew: dayEvents.length === 0 && canEdit,
+                });
+              }}
+              onAddDayClick={(dateStr) => {
+                setDrawerState({
+                  open: true,
+                  dateStr,
+                  createNew: true,
+                });
+              }}
+              onEventClick={(ev, dateStr) => {
+                setDrawerState({
+                  open: true,
+                  dateStr,
+                  eventId: ev.id,
+                });
+              }}
+              onScheduleHover={schedulePreview}
+              onClearHover={clearPreview}
+              buildDayHoverPayload={buildDayHoverPayload}
+            />
           </div>
 
           {/* Synchronized Prior Year Comparison Grid */}
@@ -1268,176 +1106,35 @@ export function SchoolCalendarView({
                   </p>
                 </div>
               ) : (
-                <>
-                  <div
-                    className={`grid border-b border-slate-200 bg-slate-50 ${
-                      showWeekends ? 'grid-cols-7' : 'grid-cols-5'
-                    }`}
-                  >
-                    {dayHeaders.map((day) => (
-                      <div
-                        key={`prior-${day}`}
-                        className="px-3 py-2 text-xs font-semibold text-slate-600 border-r last:border-r-0 border-slate-200"
-                      >
-                        {day}
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="divide-y divide-slate-200">
-                    {priorWeeks.map((week, wIdx) => (
-                      <div
-                        key={`prior-w-${wIdx}`}
-                        className={`grid ${
-                          showWeekends ? 'grid-cols-7' : 'grid-cols-5'
-                        } divide-x divide-slate-200`}
-                      >
-                        {week.map((cell) => {
-                          const nonStudent = priorNonStudentMap.get(cell.dateStr);
-                          const nsStyle = nonStudent
-                            ? getNonStudentCellStyle(nonStudent)
-                            : null;
-                          const dayEvents = priorEventsByDate.get(cell.dateStr) || [];
-
-                          const cellSurface = nsStyle
-                            ? nsStyle.cell
-                            : cell.isCurrentMonth
-                            ? cell.isWeekend
-                              ? 'bg-slate-50/60'
-                              : 'bg-white'
-                            : 'bg-slate-50/90 text-slate-400';
-
-                          return (
-                            <div
-                              key={`prior-${cell.dateStr}`}
-                              onMouseEnter={(e) =>
-                                schedulePreview(e.currentTarget, () =>
-                                  buildDayHoverPayload(cell.dateStr, nonStudent, dayEvents)
-                                )
-                              }
-                              onMouseLeave={clearPreview}
-                              className={`relative min-h-[144px] p-2 flex flex-col gap-1.5 ${cellSurface} ${
-                                !cell.isCurrentMonth ? 'opacity-80' : ''
-                              }`}
-                            >
-                              {nsStyle && (
-                                <span
-                                  aria-hidden="true"
-                                  className={`absolute top-0 left-0 right-0 h-1 ${nsStyle.stripe}`}
-                                />
-                              )}
-
-                              <div className="flex items-center justify-between gap-1">
-                                <span
-                                  className={`text-xs font-semibold tabular-nums ${
-                                    cell.isCurrentMonth ? 'text-slate-900' : 'text-slate-500'
-                                  }`}
-                                >
-                                  {cell.dayNumber}
-                                </span>
-                                {nsStyle && (
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap ${nsStyle.badge}`}
-                                  >
-                                    {nsStyle.short}
-                                  </span>
-                                )}
-                              </div>
-
-                              {nonStudent && (
-                                <p
-                                  data-hover-truncate="true"
-                                  className="text-[11px] font-semibold text-slate-700 leading-snug line-clamp-2"
-                                >
-                                  {nonStudent.label}
-                                </p>
-                              )}
-
-                              <div className="space-y-1">
-                                {dayEvents.map((ev) => {
-                                  const theme = getPrimarySchoolEventTheme(ev.tags);
-                                  return (
-                                    <div
-                                      key={ev.id}
-                                      className={`rounded-md border px-2 py-1 space-y-0.5 ${theme.cardClasses}`}
-                                    >
-                                      {ev.tags.length > 0 && (
-                                        <div className="flex flex-wrap gap-1">
-                                          {ev.tags.slice(0, 2).map((tag) => {
-                                            const tTheme = getSchoolEventTagTheme(tag);
-                                            return (
-                                              <span
-                                                key={tag}
-                                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold leading-none ${tTheme.badgeClasses}`}
-                                              >
-                                                {tag}
-                                              </span>
-                                            );
-                                          })}
-                                        </div>
-                                      )}
-                                      <p
-                                        data-hover-truncate="true"
-                                        className="text-xs font-semibold text-slate-900 leading-snug line-clamp-2"
-                                      >
-                                        {ev.title}
-                                      </p>
-                                      {ev.location && (
-                                        <p className="text-[10px] text-slate-600 truncate flex items-center gap-0.5">
-                                          <MapPin className="w-2.5 h-2.5 shrink-0" />
-                                          <span className="truncate">{ev.location}</span>
-                                        </p>
-                                      )}
-                                      {canEdit && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            clearPreview();
-                                            const [, mPart, dPart] = ev.startDate.split('-');
-                                            const activeStartYr = Number(
-                                              yearConfig.schoolYear.split('-')[0]
-                                            );
-                                            const priorStartYr = Number(
-                                              selectedPriorYear.split('-')[0]
-                                            );
-                                            const evYr = Number(ev.startDate.slice(0, 4));
-                                            const shiftedYr =
-                                              Number.isFinite(activeStartYr) &&
-                                              Number.isFinite(priorStartYr) &&
-                                              Number.isFinite(evYr)
-                                                ? evYr + (activeStartYr - priorStartYr)
-                                                : activeStartYr;
-                                            const isLeapShifted =
-                                              (shiftedYr % 4 === 0 && shiftedYr % 100 !== 0) ||
-                                              shiftedYr % 400 === 0;
-                                            const safeDay =
-                                              mPart === '02' && dPart === '29' && !isLeapShifted
-                                                ? '28'
-                                                : dPart;
-                                            const suggestedDate = `${shiftedYr}-${mPart}-${safeDay}`;
-                                            setDrawerState({
-                                              open: true,
-                                              dateStr: suggestedDate,
-                                              copySourceEvent: ev,
-                                            });
-                                          }}
-                                          className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50 cursor-pointer"
-                                        >
-                                          <Copy className="w-2.5 h-2.5" />
-                                          Copy to {yearConfig.label}
-                                        </button>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
+                <SchoolEventWeekGrid
+                  weeks={priorWeeks}
+                  dayHeaders={dayHeaders}
+                  showWeekends={showWeekends}
+                  events={priorEventsFiltered}
+                  eventsByDate={priorEventsByDate}
+                  nonStudentMap={priorNonStudentMap}
+                  keyPrefix="prior"
+                  copyActionLabel={canEdit ? `Copy to ${yearConfig.label}` : undefined}
+                  onCopyEvent={
+                    canEdit
+                      ? (ev) => {
+                          const suggestedDate = buildSuggestedCopyDateForActiveYear(
+                            ev.startDate,
+                            selectedPriorYear,
+                            yearConfig.schoolYear
                           );
-                        })}
-                      </div>
-                    ))}
-                  </div>
-                </>
+                          setDrawerState({
+                            open: true,
+                            dateStr: suggestedDate,
+                            copySourceEvent: ev,
+                          });
+                        }
+                      : undefined
+                  }
+                  onScheduleHover={schedulePreview}
+                  onClearHover={clearPreview}
+                  buildDayHoverPayload={buildDayHoverPayload}
+                />
               )}
             </div>
           )}
