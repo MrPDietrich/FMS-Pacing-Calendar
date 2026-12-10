@@ -1028,7 +1028,7 @@
         },
         "dates": {
           "type": "array",
-          "description": "1 to 60 ISO YYYY-MM-DD dates covered by this event."
+          "description": "1 to 370 ISO YYYY-MM-DD dates covered by this event."
         },
         "startDate": {
           "type": "string",

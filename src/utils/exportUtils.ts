@@ -14,6 +14,7 @@ import type {
   TeacherEntryDoc,
 } from '../types/pacing';
 import {
+  analyzeSchoolEventSchedule,
   buildMonthGrid,
   buildSchoolEventsByDateMap,
   buildSchoolYearMonths,
@@ -1058,7 +1059,7 @@ export async function exportSchoolCalendarToXlsx(ctx: SchoolExportContext): Prom
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
   listWs.columns = [
-    { width: 22 },
+    { width: 34 },
     { width: 32 },
     { width: 26 },
     { width: 24 },
@@ -1081,15 +1082,16 @@ export async function exportSchoolCalendarToXlsx(ctx: SchoolExportContext): Prom
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
   });
 
+  const nonStudentDateSet = new Set(nonStudentMap.keys());
   visibleEvents
     .slice()
     .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title))
     .forEach((ev, idx) => {
       const r = listWs.getRow(3 + idx);
       const dateSpan =
-        ev.startDate === ev.endDate
-          ? formatShortDate(ev.startDate)
-          : `${formatShortDate(ev.startDate)} – ${formatShortDate(ev.endDate)}`;
+        ev.dates.length > 1
+          ? analyzeSchoolEventSchedule(ev.dates, nonStudentDateSet).summaryLabel
+          : formatShortDate(ev.startDate);
       r.values = [
         dateSpan,
         ev.title,

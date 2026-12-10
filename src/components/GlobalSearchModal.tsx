@@ -20,6 +20,7 @@ import type {
   ViewTab,
 } from '../types/pacing';
 import {
+  analyzeSchoolEventSchedule,
   entryHasAnyContent,
   formatShortDate,
   getSchoolEventTagTheme,
@@ -92,6 +93,7 @@ interface SchoolEventSearchResult {
   kind: 'school-event';
   id: string;
   event: SchoolEventDoc;
+  scheduleLabel: string;
 }
 
 type AnySearchResult =
@@ -163,6 +165,11 @@ export function GlobalSearchModal({
     }
     return map;
   }, [courseTeachers]);
+
+  const nonStudentDateSet = useMemo(
+    () => new Set((yearConfig.nonStudentDays || []).map((d) => d.date)),
+    [yearConfig.nonStudentDays]
+  );
 
   const terms = useMemo(
     () =>
@@ -337,10 +344,20 @@ export function GlobalSearchModal({
           a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title)
       );
     for (const ev of sortedSchoolEvents) {
+      const schedule = analyzeSchoolEventSchedule(ev.dates, nonStudentDateSet);
+      const scheduleLabel =
+        (ev.dates || []).length > 1
+          ? schedule.summaryLabel
+          : formatShortDate(ev.startDate);
+      const weekdayFullNames = schedule.weekdays
+        .map((w) => ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][w] || '')
+        .join(' ');
       const startShort = formatShortDate(ev.startDate);
       const endShort =
         ev.endDate !== ev.startDate ? formatShortDate(ev.endDate) : '';
-      const dateHay = `${ev.startDate} ${ev.endDate} ${startShort} ${endShort} ${(ev.dates || []).join(' ')}`;
+      const dateHay = `${ev.startDate} ${ev.endDate} ${startShort} ${endShort} ${schedule.summaryLabel} ${weekdayFullNames} ${
+        schedule.kind === 'repeat' ? 'repeat repeating recurring' : ''
+      } ${(ev.dates || []).join(' ')}`;
       const linkHay = (ev.links || []).map((l) => l.label).join(' ');
       const hay = `${ev.title} ${ev.location || ''} ${(ev.tags || []).join(' ')} ${ev.notes || ''} ${dateHay} ${linkHay} school calendar`;
       if (matchesAllTerms(hay, terms)) {
@@ -348,6 +365,7 @@ export function GlobalSearchModal({
           kind: 'school-event',
           id: `school-${ev.id}`,
           event: ev,
+          scheduleLabel,
         });
       }
     }
@@ -364,6 +382,7 @@ export function GlobalSearchModal({
     entries,
     teacherEntries,
     schoolEvents,
+    nonStudentDateSet,
     teachersByCalId,
     calendarById,
     standardById,
@@ -857,10 +876,7 @@ export function GlobalSearchModal({
                           <div className="min-w-0 space-y-1">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-xs font-bold text-indigo-700 tabular-nums">
-                                {formatShortDate(ev.startDate)}
-                                {ev.endDate !== ev.startDate
-                                  ? ` – ${formatShortDate(ev.endDate)}`
-                                  : ''}
+                                {item.scheduleLabel}
                               </span>
                               {(ev.tags || []).map((tag) => {
                                 const tTheme = getSchoolEventTagTheme(tag);

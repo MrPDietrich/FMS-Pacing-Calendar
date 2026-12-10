@@ -2482,6 +2482,26 @@ export interface SchoolWeekEventSegment {
   continuesToNextWeek: boolean;
 }
 
+function hasAdjacentEventDayAcrossBoundary(
+  eventDateSet: Set<string>,
+  boundaryDateStr: string,
+  direction: -1 | 1,
+  showWeekends: boolean,
+  nonStudentDateSet?: Set<string>
+): boolean {
+  for (let step = 1; step <= 6; step++) {
+    const candidate = shiftIsoDate(boundaryDateStr, direction * step);
+    if (eventDateSet.has(candidate)) {
+      return true;
+    }
+    if ((!showWeekends && isWeekendIso(candidate)) || nonStudentDateSet?.has(candidate)) {
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
 /**
  * Assigns school events appearing in a single calendar week row into fixed horizontal lanes
  * and merges consecutive days into continuous horizontal spanning segments so multi-day
@@ -2489,7 +2509,9 @@ export interface SchoolWeekEventSegment {
  */
 export function buildSchoolWeekLanes(
   weekCells: ReadonlyArray<{ dateStr: string }>,
-  events: ReadonlyArray<SchoolEventDoc>
+  events: ReadonlyArray<SchoolEventDoc>,
+  showWeekends = false,
+  nonStudentDateSet?: Set<string>
 ): SchoolWeekEventSegment[][] {
   const colCount = weekCells.length;
   if (colCount === 0 || events.length === 0) return [];
@@ -2504,6 +2526,7 @@ export function buildSchoolWeekLanes(
 
   interface WeekEventItem {
     event: SchoolEventDoc;
+    dateSet: Set<string>;
     cols: number[];
     firstCol: number;
     spanInWeek: number;
@@ -2514,8 +2537,9 @@ export function buildSchoolWeekLanes(
   const weekItems: WeekEventItem[] = [];
 
   for (const ev of events) {
+    const dateSet = new Set(ev.dates || []);
     const colSet = new Set<number>();
-    for (const d of ev.dates || []) {
+    for (const d of dateSet) {
       const col = colByDate.get(d);
       if (col !== undefined) colSet.add(col);
     }
@@ -2538,10 +2562,11 @@ export function buildSchoolWeekLanes(
 
     weekItems.push({
       event: ev,
+      dateSet,
       cols,
       firstCol: cols[0],
       spanInWeek: cols.length,
-      isMultiDay: (ev.dates?.length || 0) > 1 || cols.length > 1,
+      isMultiDay: dateSet.size > 1 || cols.length > 1,
       runs,
     });
   }
@@ -2589,9 +2614,23 @@ export function buildSchoolWeekLanes(
         startDateStr: weekCells[run.startCol].dateStr,
         endDateStr: weekCells[run.endCol].dateStr,
         continuesFromPrevWeek:
-          run.startCol === 0 && item.event.startDate < weekFirstDate,
+          run.startCol === 0 &&
+          hasAdjacentEventDayAcrossBoundary(
+            item.dateSet,
+            weekFirstDate,
+            -1,
+            showWeekends,
+            nonStudentDateSet
+          ),
         continuesToNextWeek:
-          run.endCol === colCount - 1 && item.event.endDate > weekLastDate,
+          run.endCol === colCount - 1 &&
+          hasAdjacentEventDayAcrossBoundary(
+            item.dateSet,
+            weekLastDate,
+            1,
+            showWeekends,
+            nonStudentDateSet
+          ),
       });
     }
   }
@@ -2601,6 +2640,267 @@ export function buildSchoolWeekLanes(
   }
 
   return lanes;
+}
+
+export const SCHOOL_EVENT_WEEKDAY_OPTIONS: ReadonlyArray<{ value: number; short: string }> = [
+  { value: 1, short: 'Mon' },
+  { value: 2, short: 'Tue' },
+  { value: 3, short: 'Wed' },
+  { value: 4, short: 'Thu' },
+  { value: 5, short: 'Fri' },
+  { value: 6, short: 'Sat' },
+  { value: 0, short: 'Sun' },
+];
+
+const WEEKDAY_SHORT_BY_DOW: Record<number, string> = {
+  0: 'Sun',
+  1: 'Mon',
+  2: 'Tue',
+  3: 'Wed',
+  4: 'Thu',
+  5: 'Fri',
+  6: 'Sat',
+};
+
+const MON_FIRST_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
+
+function getUtcWeekDiffFromMondays(anchorDateStr: string, targetDateStr: string): number {
+  const anchorMon = getMondayOfWeek(anchorDateStr);
+  const targetMon = getMondayOfWeek(targetDateStr);
+  const [ay, am, ad] = anchorMon.split('-').map(Number);
+  const [ty, tm, td] = targetMon.split('-').map(Number);
+  if (!ay || !am || !ad || !ty || !tm || !td) return 0;
+  const diffDays = Math.round(
+    (Date.UTC(ty, tm - 1, td) - Date.UTC(ay, am - 1, ad)) / 86_400_000
+  );
+  return Math.round(diffDays / 7);
+}
+
+export function getSchoolYearInstructionalBounds(
+  config: Pick<SchoolYearConfigDoc, 'startMonth' | 'endMonth' | 'quarters'> | undefined
+): {
+  minDate: string;
+  maxDate: string;
+  schoolStart: string;
+  schoolEnd: string;
+} {
+  const { minDate, maxDate } = getSchoolYearDateBounds(config);
+  const isoPattern = /^\d{4}-\d{2}-\d{2}$/;
+  const rawStart = config?.quarters?.q1?.start || '';
+  const rawEnd = config?.quarters?.q4?.end || '';
+
+  const schoolStart =
+    isoPattern.test(rawStart) && rawStart >= minDate && rawStart <= maxDate
+      ? rawStart
+      : minDate;
+  const schoolEnd =
+    isoPattern.test(rawEnd) && rawEnd >= schoolStart && rawEnd <= maxDate
+      ? rawEnd
+      : maxDate;
+
+  return { minDate, maxDate, schoolStart, schoolEnd };
+}
+
+export interface GenerateRepeatingSchoolDatesParams {
+  startDate: string;
+  endDate: string;
+  weekdays: number[]; // 0=Sun, 1=Mon, ..., 6=Sat
+  intervalWeeks: 1 | 2;
+  minDate: string;
+  maxDate: string;
+  skipDatesSet?: Set<string>;
+  phaseAnchorDate?: string;
+}
+
+export function generateRepeatingSchoolDates(
+  params: GenerateRepeatingSchoolDatesParams
+): { dates: string[]; skippedNonStudentDates: string[] } {
+  const {
+    startDate,
+    endDate,
+    weekdays,
+    intervalWeeks,
+    minDate,
+    maxDate,
+    skipDatesSet,
+    phaseAnchorDate,
+  } = params;
+
+  if (!startDate || !endDate || weekdays.length === 0) {
+    return { dates: [], skippedNonStudentDates: [] };
+  }
+
+  const clampedStart = startDate < minDate ? minDate : startDate;
+  const clampedEnd = endDate > maxDate ? maxDate : endDate;
+  if (clampedEnd < clampedStart) {
+    return { dates: [], skippedNonStudentDates: [] };
+  }
+
+  const [sy, sm, sd] = clampedStart.split('-').map(Number);
+  const [ey, em, ed] = clampedEnd.split('-').map(Number);
+  if (!sy || !sm || !sd || !ey || !em || !ed) {
+    return { dates: [], skippedNonStudentDates: [] };
+  }
+
+  const start = new Date(sy, sm - 1, sd);
+  const end = new Date(ey, em - 1, ed);
+  const weekdaySet = new Set(weekdays);
+  const anchorForPhase = phaseAnchorDate || clampedStart;
+
+  const dates: string[] = [];
+  const skippedNonStudentDates: string[] = [];
+  const cursor = new Date(start);
+  let safety = 0;
+
+  while (cursor <= end && safety < 450) {
+    const dow = cursor.getDay();
+    if (weekdaySet.has(dow)) {
+      const y = cursor.getFullYear();
+      const m = String(cursor.getMonth() + 1).padStart(2, '0');
+      const d = String(cursor.getDate()).padStart(2, '0');
+      const iso = `${y}-${m}-${d}`;
+
+      const weekDiff = intervalWeeks === 2 ? getUtcWeekDiffFromMondays(anchorForPhase, iso) : 0;
+      const matchesCadence = intervalWeeks === 1 || ((weekDiff % 2) + 2) % 2 === 0;
+
+      if (matchesCadence) {
+        if (skipDatesSet && skipDatesSet.has(iso)) {
+          skippedNonStudentDates.push(iso);
+        } else {
+          dates.push(iso);
+        }
+      }
+    }
+    cursor.setDate(cursor.getDate() + 1);
+    safety++;
+  }
+
+  return { dates, skippedNonStudentDates };
+}
+
+export type SchoolEventScheduleKind = 'single' | 'range' | 'repeat' | 'custom';
+
+export interface SchoolEventScheduleInfo {
+  kind: SchoolEventScheduleKind;
+  weekdays: number[];
+  intervalWeeks: 1 | 2;
+  summaryLabel: string;
+  shortRepeatLabel: string | null;
+}
+
+export function formatWeekdayListShort(weekdays: number[]): string {
+  const ordered = MON_FIRST_ORDER.filter((d) => weekdays.includes(d));
+  if (ordered.length === 0) return '';
+  if (
+    ordered.length === 5 &&
+    ordered[0] === 1 &&
+    ordered[1] === 2 &&
+    ordered[2] === 3 &&
+    ordered[3] === 4 &&
+    ordered[4] === 5
+  ) {
+    return 'Mon–Fri';
+  }
+  return ordered.map((d) => WEEKDAY_SHORT_BY_DOW[d]).join(', ');
+}
+
+export function analyzeSchoolEventSchedule(
+  rawDates: ReadonlyArray<string> | undefined,
+  nonStudentDateSet?: Set<string>
+): SchoolEventScheduleInfo {
+  const dates = Array.from(new Set(rawDates || [])).sort();
+  if (dates.length === 0) {
+    return {
+      kind: 'single',
+      weekdays: [],
+      intervalWeeks: 1,
+      summaryLabel: '',
+      shortRepeatLabel: null,
+    };
+  }
+
+  const dowSet = new Set<number>();
+  const weekKeySet = new Set<string>();
+  for (const iso of dates) {
+    const [y, m, d] = iso.split('-').map(Number);
+    if (!y || !m || !d) continue;
+    dowSet.add(new Date(y, m - 1, d).getDay());
+    weekKeySet.add(getMondayOfWeek(iso));
+  }
+  const weekdays = MON_FIRST_ORDER.filter((d) => dowSet.has(d));
+
+  if (dates.length === 1) {
+    return {
+      kind: 'single',
+      weekdays,
+      intervalWeeks: 1,
+      summaryLabel: formatShortDate(dates[0]),
+      shortRepeatLabel: null,
+    };
+  }
+
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  const hasWeekend = weekdays.some((w) => w === 0 || w === 6);
+  const contiguousExpected = getDatesInRange(
+    first,
+    last,
+    hasWeekend,
+    first,
+    last,
+    nonStudentDateSet
+  );
+  const contiguousDensity =
+    contiguousExpected.length > 0 ? dates.length / contiguousExpected.length : 0;
+
+  if (
+    (weekKeySet.size === 1 && (contiguousDensity >= 0.7 || weekdays.length >= 3)) ||
+    (weekKeySet.size <= 4 && contiguousDensity >= 0.85 && weekdays.length >= 4)
+  ) {
+    return {
+      kind: 'range',
+      weekdays,
+      intervalWeeks: 1,
+      summaryLabel: `${formatShortDate(first)} – ${formatShortDate(last)} (${dates.length}d)`,
+      shortRepeatLabel: null,
+    };
+  }
+
+  if (
+    weekKeySet.size >= 2 &&
+    weekdays.length <= 5 &&
+    (weekdays.length === 1 || dates.length >= weekdays.length * 2)
+  ) {
+    let allEvenWeeks = true;
+    let hasLaterWeek = false;
+    for (const d of dates) {
+      const diff = getUtcWeekDiffFromMondays(first, d);
+      if (diff > 0) hasLaterWeek = true;
+      if (diff % 2 !== 0) {
+        allEvenWeeks = false;
+        break;
+      }
+    }
+    const intervalWeeks: 1 | 2 = allEvenWeeks && hasLaterWeek ? 2 : 1;
+    const weekdayText = formatWeekdayListShort(weekdays);
+    const shortRepeatLabel =
+      intervalWeeks === 2 ? `Every 2 wks (${weekdayText})` : `Every ${weekdayText}`;
+    return {
+      kind: 'repeat',
+      weekdays,
+      intervalWeeks,
+      shortRepeatLabel,
+      summaryLabel: `${shortRepeatLabel} · ${formatShortDate(first)} – ${formatShortDate(last)} (${dates.length} dates)`,
+    };
+  }
+
+  return {
+    kind: 'custom',
+    weekdays,
+    intervalWeeks: 1,
+    shortRepeatLabel: null,
+    summaryLabel: `${dates.length} dates · ${formatShortDate(first)} – ${formatShortDate(last)}`,
+  };
 }
 
 export function buildSuggestedCopyDateForActiveYear(
@@ -2624,5 +2924,6 @@ export function buildSuggestedCopyDateForActiveYear(
     mPart === '02' && dPart === '29' && !isLeapShifted ? '28' : dPart;
   return `${shiftedYr}-${mPart}-${safeDay}`;
 }
+
 
 

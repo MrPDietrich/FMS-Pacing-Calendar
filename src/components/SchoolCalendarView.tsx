@@ -14,6 +14,7 @@ import {
   MapPin,
   Plus,
   Printer,
+  Repeat,
   Table2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -28,6 +29,7 @@ import type {
   SyncState,
 } from '../types/pacing';
 import {
+  analyzeSchoolEventSchedule,
   buildDefaultSchoolYearConfig,
   buildMonthGrid,
   buildSchoolEventsByDateMap,
@@ -292,6 +294,11 @@ export function SchoolCalendarView({
     return map;
   }, [yearConfig.nonStudentDays]);
 
+  const nonStudentDateSet = useMemo(
+    () => new Set(nonStudentMap.keys()),
+    [nonStudentMap]
+  );
+
   const tagFilterOptions = useMemo(() => {
     const seen = new Set<string>();
     const list: string[] = [];
@@ -409,17 +416,23 @@ export function SchoolCalendarView({
     [priorEventsFiltered]
   );
 
-  const buildDayHoverPayload = (
+  const priorNonStudentDateSet = useMemo(
+    () => new Set(priorNonStudentMap.keys()),
+    [priorNonStudentMap]
+  );
+
+  const buildHoverPayloadWithSet = (
     dateStr: string,
     nonStudent: NonStudentDay | undefined,
-    dayEvents: SchoolEventDoc[]
+    dayEvents: SchoolEventDoc[],
+    nsSet: Set<string>
   ) => {
     const items: DayHoverItem[] = dayEvents.map((ev) => {
       const theme = getPrimarySchoolEventTheme(ev.tags);
       const locationPrefix = ev.location?.trim() ? `@ ${ev.location.trim()}` : '';
       const spanSuffix =
         ev.dates.length > 1
-          ? `${formatShortDate(ev.startDate)}–${formatShortDate(ev.endDate)}`
+          ? analyzeSchoolEventSchedule(ev.dates, nsSet).summaryLabel
           : '';
       const combinedNotes = [locationPrefix, spanSuffix, ev.notes?.trim()]
         .filter(Boolean)
@@ -449,6 +462,18 @@ export function SchoolCalendarView({
       items,
     };
   };
+
+  const buildDayHoverPayload = (
+    dateStr: string,
+    nonStudent: NonStudentDay | undefined,
+    dayEvents: SchoolEventDoc[]
+  ) => buildHoverPayloadWithSet(dateStr, nonStudent, dayEvents, nonStudentDateSet);
+
+  const buildPriorDayHoverPayload = (
+    dateStr: string,
+    nonStudent: NonStudentDay | undefined,
+    dayEvents: SchoolEventDoc[]
+  ) => buildHoverPayloadWithSet(dateStr, nonStudent, dayEvents, priorNonStudentDateSet);
 
   const handleExportXlsx = async (scope: 'month' | 'year') => {
     setExportMenuOpen(false);
@@ -959,13 +984,22 @@ export function SchoolCalendarView({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                            {ev.dates.length > 1 && (
-                              <span className="inline-flex items-center gap-1 tabular-nums font-medium">
-                                <CalendarRange className="w-3.5 h-3.5" />
-                                {formatShortDate(ev.startDate)} –{' '}
-                                {formatShortDate(ev.endDate)} ({ev.dates.length}d)
-                              </span>
-                            )}
+                            {ev.dates.length > 1 && (() => {
+                              const schedule = analyzeSchoolEventSchedule(
+                                ev.dates,
+                                nonStudentDateSet
+                              );
+                              return (
+                                <span className="inline-flex items-center gap-1 tabular-nums font-medium">
+                                  {schedule.kind === 'repeat' ? (
+                                    <Repeat className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <CalendarRange className="w-3.5 h-3.5" />
+                                  )}
+                                  {schedule.summaryLabel}
+                                </span>
+                              );
+                            })()}
                             {ev.location && (
                               <span className="inline-flex items-center gap-1 font-medium">
                                 <MapPin className="w-3.5 h-3.5" />
@@ -1133,7 +1167,7 @@ export function SchoolCalendarView({
                   }
                   onScheduleHover={schedulePreview}
                   onClearHover={clearPreview}
-                  buildDayHoverPayload={buildDayHoverPayload}
+                  buildDayHoverPayload={buildPriorDayHoverPayload}
                 />
               )}
             </div>

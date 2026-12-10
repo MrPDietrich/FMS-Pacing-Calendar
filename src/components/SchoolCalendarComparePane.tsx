@@ -1,4 +1,4 @@
-import { CalendarDays, Link2, MapPin, X } from 'lucide-react';
+import { CalendarDays, CalendarRange, Link2, MapPin, Repeat, X } from 'lucide-react';
 import { useMemo } from 'react';
 import type {
   NonStudentDay,
@@ -6,6 +6,7 @@ import type {
   SchoolYearConfigDoc,
 } from '../types/pacing';
 import {
+  analyzeSchoolEventSchedule,
   buildMonthGrid,
   buildSchoolEventsByDateMap,
   buildWeekCells,
@@ -57,6 +58,11 @@ export function SchoolCalendarComparePane({
     return map;
   }, [yearConfig.nonStudentDays]);
 
+  const nonStudentDateSet = useMemo(
+    () => new Set(nonStudentMap.keys()),
+    [nonStudentMap]
+  );
+
   const eventsByDate = useMemo(
     () => buildSchoolEventsByDateMap(schoolEvents),
     [schoolEvents]
@@ -86,7 +92,7 @@ export function SchoolCalendarComparePane({
       const locationPrefix = ev.location?.trim() ? `@ ${ev.location.trim()}` : '';
       const spanSuffix =
         ev.dates.length > 1
-          ? `${formatShortDate(ev.startDate)}–${formatShortDate(ev.endDate)}`
+          ? analyzeSchoolEventSchedule(ev.dates, nonStudentDateSet).summaryLabel
           : '';
       const combinedNotes = [locationPrefix, spanSuffix, ev.notes?.trim()]
         .filter(Boolean)
@@ -236,6 +242,22 @@ export function SchoolCalendarComparePane({
                           </div>
                           <div className="text-xs font-bold text-slate-900">{ev.title}</div>
                           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+                            {ev.dates.length > 1 && (() => {
+                              const schedule = analyzeSchoolEventSchedule(
+                                ev.dates,
+                                nonStudentDateSet
+                              );
+                              return (
+                                <span className="inline-flex items-center gap-1 font-medium tabular-nums">
+                                  {schedule.kind === 'repeat' ? (
+                                    <Repeat className="w-3 h-3" />
+                                  ) : (
+                                    <CalendarRange className="w-3 h-3" />
+                                  )}
+                                  {schedule.summaryLabel}
+                                </span>
+                              );
+                            })()}
                             {ev.location && (
                               <span className="inline-flex items-center gap-1">
                                 <MapPin className="w-3 h-3" />

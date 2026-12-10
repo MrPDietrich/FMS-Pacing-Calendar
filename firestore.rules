@@ -524,7 +524,7 @@ service cloud.firestore {
           (data.links.size() == 0 || isValidLessonLink(data.links[0]))
         )) &&
         data.notes is string && data.notes.size() <= 2000 &&
-        data.dates is list && data.dates.size() >= 1 && data.dates.size() <= 60 &&
+        data.dates is list && data.dates.size() >= 1 && data.dates.size() <= 370 &&
         isValidDateStr(data.dates[0]) &&
         isValidDateStr(data.startDate) &&
         isValidDateStr(data.endDate) &&

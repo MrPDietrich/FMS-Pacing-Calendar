@@ -1,13 +1,15 @@
-import { Copy, Link2, MapPin, Plus } from 'lucide-react';
+import { Copy, Link2, MapPin, Plus, Repeat } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { NonStudentDay, SchoolEventDoc } from '../types/pacing';
 import {
+  analyzeSchoolEventSchedule,
   buildSchoolWeekLanes,
   formatShortDate,
   getNonStudentCellStyle,
   getPrimarySchoolEventTheme,
   getSchoolEventTagTheme,
   type CalendarCell,
+  type SchoolEventScheduleInfo,
 } from '../utils/calendarUtils';
 import type { DayHoverPreviewData } from './DayHoverPopover';
 
@@ -82,10 +84,26 @@ export function SchoolEventWeekGrid({
 }: SchoolEventWeekGridProps) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
 
-  const weekLanesList = useMemo(
-    () => weeks.map((week) => buildSchoolWeekLanes(week, events)),
-    [weeks, events]
+  const nonStudentDateSet = useMemo(
+    () => new Set(nonStudentMap.keys()),
+    [nonStudentMap]
   );
+
+  const weekLanesList = useMemo(
+    () =>
+      weeks.map((week) =>
+        buildSchoolWeekLanes(week, events, showWeekends, nonStudentDateSet)
+      ),
+    [weeks, events, showWeekends, nonStudentDateSet]
+  );
+
+  const scheduleInfoByEventId = useMemo(() => {
+    const map = new Map<string, SchoolEventScheduleInfo>();
+    for (const ev of events) {
+      map.set(ev.id, analyzeSchoolEventSchedule(ev.dates, nonStudentDateSet));
+    }
+    return map;
+  }, [events, nonStudentDateSet]);
 
   const gridColsClass = showWeekends ? 'grid-cols-7' : 'grid-cols-5';
 
@@ -276,11 +294,13 @@ export function SchoolEventWeekGrid({
                         {laneSegments.map((seg) => {
                           const ev = seg.event;
                           const theme = getPrimarySchoolEventTheme(ev.tags);
+                          const scheduleInfo = scheduleInfoByEventId.get(ev.id);
+                          const isRepeatingEvent = scheduleInfo?.kind === 'repeat';
                           const isMultiSpan = seg.span >= 2;
                           const isMultiDayEvent = (ev.dates?.length || 0) > 1;
                           const maxTagsToShow = compact && seg.span <= 2 ? 1 : 2;
                           const dayIdx =
-                            isMultiDayEvent && !isMultiSpan
+                            isMultiDayEvent && !isRepeatingEvent && !isMultiSpan
                               ? ev.dates.indexOf(seg.startDateStr) + 1
                               : 0;
 
@@ -328,14 +348,24 @@ export function SchoolEventWeekGrid({
                                     <span className="truncate">{ev.location}</span>
                                   </span>
                                 )}
-                                {isMultiDayEvent && (
+                                {isRepeatingEvent ? (
+                                  <span
+                                    title={scheduleInfo?.summaryLabel}
+                                    className="inline-flex items-center gap-0.5 font-medium text-slate-500 whitespace-nowrap"
+                                  >
+                                    <Repeat className="w-2.5 h-2.5 shrink-0" />
+                                    {!compact && scheduleInfo?.shortRepeatLabel ? (
+                                      <span>{scheduleInfo.shortRepeatLabel}</span>
+                                    ) : null}
+                                  </span>
+                                ) : isMultiDayEvent ? (
                                   <span className="font-medium text-slate-500 whitespace-nowrap">
                                     {seg.continuesFromPrevWeek ||
                                     seg.continuesToNextWeek
                                       ? `${formatShortDate(ev.startDate)}–${formatShortDate(ev.endDate)}`
                                       : `${ev.dates.length}d`}
                                   </span>
-                                )}
+                                ) : null}
                                 {ev.links && ev.links.length > 0 && (
                                   <span className="inline-flex items-center gap-0.5 text-indigo-700 font-medium">
                                     <Link2 className="w-2.5 h-2.5" />
@@ -390,17 +420,30 @@ export function SchoolEventWeekGrid({
                                 </div>
                               )}
 
-                              <p
-                                data-hover-truncate="true"
-                                className={`${
-                                  compact ? 'text-[11px]' : 'text-xs'
-                                } font-semibold text-slate-900 leading-snug line-clamp-2`}
-                              >
-                                {ev.title}
-                              </p>
+                              <div className="flex items-start justify-between gap-1">
+                                <p
+                                  data-hover-truncate="true"
+                                  className={`${
+                                    compact ? 'text-[11px]' : 'text-xs'
+                                  } font-semibold text-slate-900 leading-snug line-clamp-2 min-w-0`}
+                                >
+                                  {ev.title}
+                                </p>
+                                {isRepeatingEvent && (
+                                  <span
+                                    title={scheduleInfo?.summaryLabel}
+                                    aria-label={
+                                      scheduleInfo?.shortRepeatLabel || 'Repeating event'
+                                    }
+                                    className="shrink-0 mt-0.5 text-slate-400"
+                                  >
+                                    <Repeat className="w-2.5 h-2.5" />
+                                  </span>
+                                )}
+                              </div>
 
                               {(ev.location ||
-                                isMultiDayEvent ||
+                                (!isRepeatingEvent && isMultiDayEvent) ||
                                 (ev.links?.length || 0) > 0) && (
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-600 tabular-nums">
                                   {ev.location && (
@@ -409,7 +452,7 @@ export function SchoolEventWeekGrid({
                                       <span className="truncate">{ev.location}</span>
                                     </span>
                                   )}
-                                  {isMultiDayEvent && dayIdx > 0 && (
+                                  {!isRepeatingEvent && isMultiDayEvent && dayIdx > 0 && (
                                     <span className="font-medium text-slate-500">
                                       Day {dayIdx}/{ev.dates.length}
                                     </span>
