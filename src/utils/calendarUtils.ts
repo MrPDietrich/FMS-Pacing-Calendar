@@ -2390,7 +2390,8 @@ const SCHOOL_TAG_THEME_OVERRIDES: Record<string, SchoolEventTagTheme> = {
 
 const DEFAULT_SCHOOL_EVENT_THEME: SchoolEventTagTheme = {
   badgeClasses: 'bg-slate-700 text-white border border-slate-700',
-  cardClasses: 'bg-slate-50/90 border-slate-200 hover:bg-slate-100/80',
+  cardClasses:
+    'bg-slate-200/80 border-slate-400/75 hover:bg-slate-200 hover:border-slate-400',
   accentBarClass: 'bg-slate-600',
   dotClass: 'bg-slate-700',
 };
