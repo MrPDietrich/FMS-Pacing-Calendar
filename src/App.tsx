@@ -47,6 +47,7 @@ import {
   applyEntryToDateRange,
   applyTeacherEntryToDateRange,
   backfillSubCalendarOwnership,
+  batchUpdateSchoolEventDates,
   batchVerifyStandards,
   bulkImportStandards,
   bulkUpdateSchoolEventColor,
@@ -145,6 +146,7 @@ import {
   getTodayIso,
   normalizeStandardCode,
 } from './utils/calendarUtils';
+import type { SchoolEventDateUpdate } from './utils/schoolArrangeUtils';
 
 function PacingWorkspace() {
   const [authLoading, setAuthLoading] = useState(true);
@@ -1329,6 +1331,12 @@ function PacingWorkspace() {
             }
             onFetchPreviousYearMatchingEvents={(title: string) =>
               fetchPreviousYearMatchingSchoolEvents(title, activeSchoolYear)
+            }
+            onBatchUpdateEventDates={(updates: SchoolEventDateUpdate[]) =>
+              runWithSync(
+                () => batchUpdateSchoolEventDates(user, updates),
+                { inlineErrorHandling: true }
+              )
             }
           />
         ) : effectiveTab === 'teacher' ? (

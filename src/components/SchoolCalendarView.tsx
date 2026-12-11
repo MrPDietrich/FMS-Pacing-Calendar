@@ -1,5 +1,6 @@
 import type { User } from 'firebase/auth';
 import {
+  ArrowLeftRight,
   CalendarDays,
   CalendarRange,
   CheckCircle2,
@@ -10,14 +11,24 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Layers,
   Loader2,
   MapPin,
   Plus,
   Printer,
   Repeat,
+  RotateCcw,
   Table2,
+  X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from 'react';
 import {
   fetchSchoolCalendarYearData,
   type SchoolEventInput,
@@ -36,6 +47,7 @@ import {
   buildSchoolYearMonths,
   buildSuggestedCopyDateForActiveYear,
   buildWeekCells,
+  formatLongDate,
   formatSchoolYearLabel,
   formatShortDate,
   getDefaultWeekStartForMonth,
@@ -54,6 +66,14 @@ import {
   exportSchoolCalendarToGoogleSheets,
   exportSchoolCalendarToXlsx,
 } from '../utils/exportUtils';
+import {
+  computeSchoolEventArrangePlan,
+  type SchoolArrangeDropMode,
+  type SchoolArrangeUndoSnapshot,
+  type SchoolArrangeUnitMode,
+  type SchoolArrangeUnitPreference,
+  type SchoolEventDateUpdate,
+} from '../utils/schoolArrangeUtils';
 import {
   DayHoverPopover,
   useDayHoverPreview,
@@ -84,6 +104,7 @@ interface SchoolCalendarViewProps {
   onUpdateTags: (nextTags: string[]) => Promise<void>;
   onBulkUpdateEventColor: (eventIds: string[], color?: string) => Promise<number>;
   onFetchPreviousYearMatchingEvents: (title: string) => Promise<SchoolEventDoc[]>;
+  onBatchUpdateEventDates?: (updates: SchoolEventDateUpdate[]) => Promise<void>;
 }
 
 interface CachedPriorYearData {
@@ -92,6 +113,22 @@ interface CachedPriorYearData {
   existsInDb: boolean;
   yearConfig: SchoolYearConfigDoc;
   schoolEvents: SchoolEventDoc[];
+}
+
+function formatArrangeErrorMessage(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) return fallback;
+  const msg = err.message.trim();
+  if (msg.startsWith('{') && msg.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(msg) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error;
+      }
+    } catch {
+      // Fall back to raw message
+    }
+  }
+  return msg || fallback;
 }
 
 export function SchoolCalendarView({
@@ -113,6 +150,7 @@ export function SchoolCalendarView({
   onUpdateTags,
   onBulkUpdateEventColor,
   onFetchPreviousYearMatchingEvents,
+  onBatchUpdateEventDates,
 }: SchoolCalendarViewProps) {
   const todayIso = getTodayIso();
   const [viewMode, setViewMode] = useState<'month' | 'week'>('month');
@@ -153,6 +191,37 @@ export function SchoolCalendarView({
     copySourceEvent?: SchoolEventDoc | null;
   }>({ open: false, dateStr: null });
 
+  // Arrange Dates state
+  const [arrangeMode, setArrangeMode] = useState(false);
+  const [unitPreference, setUnitPreference] =
+    useState<SchoolArrangeUnitPreference>('ask');
+  const [dropMode, setDropMode] = useState<SchoolArrangeDropMode>('swap');
+  const [arrangeBusy, setArrangeBusy] = useState(false);
+  const [arrangeError, setArrangeError] = useState<string | null>(null);
+  const [arrangeNotice, setArrangeNotice] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<SchoolArrangeUndoSnapshot[]>([]);
+  const [dragSource, setDragSource] = useState<{
+    eventId: string;
+    anchorDate: string;
+  } | null>(null);
+  const [pickedSource, setPickedSource] = useState<{
+    eventId: string;
+    anchorDate: string;
+  } | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<{
+    dateStr: string;
+    eventId?: string;
+  } | null>(null);
+  const [pendingMultiDayChoice, setPendingMultiDayChoice] = useState<{
+    sourceEventId: string;
+    sourceAnchorDate: string;
+    eventTitle: string;
+    eventDates: string[];
+    targetDate: string;
+    targetEventId?: string;
+  } | null>(null);
+  const [rememberMultiDayChoice, setRememberMultiDayChoice] = useState(false);
+
   // Export state
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
@@ -167,7 +236,7 @@ export function SchoolCalendarView({
     preview: hoverPreview,
     schedulePreview,
     clearPreview,
-  } = useDayHoverPreview(drawerState.open);
+  } = useDayHoverPreview(drawerState.open || arrangeMode);
 
   const availableTags = useMemo(
     () => resolveSchoolCalendarTags(yearConfig),
@@ -182,14 +251,32 @@ export function SchoolCalendarView({
     );
   }, [monthKey, todayIso]);
 
-  // Close prior-year split comparison when active school year changes
+  // Close prior-year split comparison & arrange state when active school year changes
   useEffect(() => {
     setComparePriorOpen(false);
+    setArrangeMode(false);
+    setDragSource(null);
+    setPickedSource(null);
+    setDragOverTarget(null);
+    setPendingMultiDayChoice(null);
+    setArrangeError(null);
+    setArrangeNotice(null);
     const defaultPrior =
       priorYearOptions[0] || getPreviousSchoolYear(yearConfig.schoolYear) || '';
     setSelectedPriorYear(defaultPrior);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [yearConfig.schoolYear]);
+
+  // Exit arrange mode if user loses edit permission or switches to week view
+  useEffect(() => {
+    if (!canEdit || viewMode !== 'month') {
+      setArrangeMode(false);
+      setDragSource(null);
+      setPickedSource(null);
+      setDragOverTarget(null);
+      setPendingMultiDayChoice(null);
+    }
+  }, [canEdit, viewMode]);
 
   // Keep selectedPriorYear valid if availableSchoolYears updates
   useEffect(() => {
@@ -199,11 +286,24 @@ export function SchoolCalendarView({
     );
   }, [priorYearOptions]);
 
+  // Clear pickedSource if the picked event was deleted externally
+  useEffect(() => {
+    if (!pickedSource) return;
+    if (!schoolEvents.some((ev) => ev.id === pickedSource.eventId)) {
+      setPickedSource(null);
+    }
+  }, [pickedSource, schoolEvents]);
+
   // Open requested jump target (e.g. from Global Search)
   useEffect(() => {
     if (!requestedJumpTarget) return;
     const { dateStr, eventId } = requestedJumpTarget;
     if (dateStr) {
+      setArrangeMode(false);
+      setPickedSource(null);
+      setDragSource(null);
+      setDragOverTarget(null);
+      setPendingMultiDayChoice(null);
       onChangeMonth(dateStr.slice(0, 7));
       setWeekAnchorDate(getMondayOfWeek(dateStr));
       setDrawerState({
@@ -545,6 +645,359 @@ export function SchoolCalendarView({
     }
   };
 
+  // Arrange Dates logic & handlers
+  const yearUndoStack = useMemo(
+    () => undoStack.filter((u) => u.schoolYear === yearConfig.schoolYear),
+    [undoStack, yearConfig.schoolYear]
+  );
+
+  const activeArrangeSource = dragSource || pickedSource;
+  const activeArrangeEvent = useMemo(
+    () =>
+      activeArrangeSource
+        ? schoolEvents.find((ev) => ev.id === activeArrangeSource.eventId)
+        : undefined,
+    [activeArrangeSource, schoolEvents]
+  );
+
+  const highlightedEventId = useMemo(() => {
+    if (
+      !arrangeMode ||
+      !activeArrangeSource ||
+      !activeArrangeEvent ||
+      (activeArrangeEvent.dates?.length || 0) <= 1 ||
+      unitPreference !== 'block'
+    ) {
+      return null;
+    }
+    return activeArrangeSource.eventId;
+  }, [arrangeMode, activeArrangeSource, activeArrangeEvent, unitPreference]);
+
+  const executeArrangeMove = useCallback(
+    async (params: {
+      sourceEventId: string;
+      sourceAnchorDate: string;
+      targetDate: string;
+      targetEventId?: string;
+      unitMode: SchoolArrangeUnitMode;
+    }) => {
+      if (!onBatchUpdateEventDates || arrangeBusy) return;
+      const plan = computeSchoolEventArrangePlan({
+        yearConfig,
+        schoolEvents,
+        sourceEventId: params.sourceEventId,
+        sourceAnchorDate: params.sourceAnchorDate,
+        targetDate: params.targetDate,
+        targetEventId: params.targetEventId,
+        unitMode: params.unitMode,
+        targetUnitMode:
+          unitPreference === 'block'
+            ? 'block'
+            : unitPreference === 'single'
+            ? 'single'
+            : undefined,
+        dropMode,
+      });
+
+      if (plan.blockedReason) {
+        setArrangeError(plan.blockedReason);
+        return;
+      }
+      if (plan.updates.length === 0) return;
+
+      setArrangeBusy(true);
+      setArrangeError(null);
+      try {
+        await onBatchUpdateEventDates(plan.updates);
+        setUndoStack((prev) => [plan.undoSnapshot, ...prev].slice(0, 25));
+        setArrangeNotice(plan.summary);
+      } catch (err) {
+        setArrangeError(
+          formatArrangeErrorMessage(err, 'Unable to save arranged event dates.')
+        );
+      } finally {
+        setArrangeBusy(false);
+      }
+    },
+    [
+      onBatchUpdateEventDates,
+      arrangeBusy,
+      yearConfig,
+      schoolEvents,
+      unitPreference,
+      dropMode,
+    ]
+  );
+
+  const handleArrangeMoveRequest = useCallback(
+    (
+      sourceEventId: string,
+      sourceAnchorDate: string,
+      targetDate: string,
+      targetEventId?: string
+    ) => {
+      if (arrangeBusy) return;
+      const sourceEvent = schoolEvents.find((ev) => ev.id === sourceEventId);
+      if (!sourceEvent) return;
+      if (
+        targetDate === sourceAnchorDate &&
+        (!targetEventId || targetEventId === sourceEventId)
+      ) {
+        return;
+      }
+
+      const sortedDates = Array.from(new Set(sourceEvent.dates || [])).sort();
+      if (sortedDates.length > 1 && unitPreference === 'ask') {
+        setPendingMultiDayChoice({
+          sourceEventId,
+          sourceAnchorDate,
+          eventTitle: sourceEvent.title,
+          eventDates: sortedDates,
+          targetDate,
+          targetEventId,
+        });
+        setRememberMultiDayChoice(false);
+        return;
+      }
+
+      const unitMode: SchoolArrangeUnitMode =
+        sortedDates.length <= 1
+          ? 'single'
+          : unitPreference === 'block'
+          ? 'block'
+          : 'single';
+
+      void executeArrangeMove({
+        sourceEventId,
+        sourceAnchorDate,
+        targetDate,
+        targetEventId,
+        unitMode,
+      });
+    },
+    [arrangeBusy, schoolEvents, unitPreference, executeArrangeMove]
+  );
+
+  const handleResolveMultiDayChoice = (chosenUnit: SchoolArrangeUnitMode) => {
+    if (!pendingMultiDayChoice || arrangeBusy) return;
+    const {
+      sourceEventId,
+      sourceAnchorDate,
+      targetDate,
+      targetEventId,
+    } = pendingMultiDayChoice;
+    if (rememberMultiDayChoice) {
+      setUnitPreference(chosenUnit);
+    }
+    setPendingMultiDayChoice(null);
+    setRememberMultiDayChoice(false);
+    void executeArrangeMove({
+      sourceEventId,
+      sourceAnchorDate,
+      targetDate,
+      targetEventId,
+      unitMode: chosenUnit,
+    });
+  };
+
+  const handleUndoLastArrange = useCallback(async () => {
+    const latest = yearUndoStack[0];
+    if (!latest || !onBatchUpdateEventDates || arrangeBusy) return;
+    const existingIds = new Set(schoolEvents.map((ev) => ev.id));
+    const validUpdates = latest.previousEvents.filter((item) =>
+      existingIds.has(item.eventId)
+    );
+    if (validUpdates.length === 0) {
+      setUndoStack((prev) => prev.filter((u) => u.id !== latest.id));
+      setArrangeNotice('Nothing to undo — the arranged event was deleted.');
+      return;
+    }
+    setArrangeBusy(true);
+    setArrangeError(null);
+    setPickedSource(null);
+    try {
+      await onBatchUpdateEventDates(validUpdates);
+      setUndoStack((prev) => prev.filter((u) => u.id !== latest.id));
+      setArrangeNotice(`Undid: ${latest.label}`);
+    } catch (err) {
+      setArrangeError(
+        formatArrangeErrorMessage(err, 'Unable to undo last arrangement.')
+      );
+    } finally {
+      setArrangeBusy(false);
+    }
+  }, [yearUndoStack, schoolEvents, onBatchUpdateEventDates, arrangeBusy]);
+
+  useEffect(() => {
+    if (!arrangeMode) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (pendingMultiDayChoice && !arrangeBusy) {
+          setPendingMultiDayChoice(null);
+          return;
+        }
+        if (pickedSource) {
+          setPickedSource(null);
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (
+          !arrangeBusy &&
+          !pendingMultiDayChoice &&
+          !drawerState.open &&
+          yearUndoStack.length > 0
+        ) {
+          e.preventDefault();
+          void handleUndoLastArrange();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [
+    arrangeMode,
+    arrangeBusy,
+    pendingMultiDayChoice,
+    pickedSource,
+    drawerState.open,
+    yearUndoStack.length,
+    handleUndoLastArrange,
+  ]);
+
+  const handleEventDragStart = (
+    e: DragEvent<HTMLElement>,
+    event: SchoolEventDoc,
+    anchorDate: string
+  ) => {
+    if (!arrangeMode || arrangeBusy) {
+      e.preventDefault();
+      return;
+    }
+    const payload = { eventId: event.id, anchorDate };
+    setDragSource(payload);
+    setPickedSource(null);
+    setArrangeError(null);
+    setArrangeNotice(null);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', JSON.stringify(payload));
+  };
+
+  const handleEventDragEnd = () => {
+    setDragSource(null);
+    setDragOverTarget(null);
+  };
+
+  const resolveDraggedSource = (
+    e: DragEvent<HTMLElement>
+  ): { eventId: string; anchorDate: string } | null => {
+    if (dragSource) return dragSource;
+    const raw = e.dataTransfer.getData('text/plain');
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as {
+        eventId?: string;
+        anchorDate?: string;
+      };
+      if (parsed.eventId && parsed.anchorDate) {
+        return { eventId: parsed.eventId, anchorDate: parsed.anchorDate };
+      }
+    } catch {
+      // Ignore malformed external drop text
+    }
+    return null;
+  };
+
+  const handleDayDragOver = (e: DragEvent<HTMLElement>, dateStr: string) => {
+    if (!arrangeMode || arrangeBusy) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOverTarget((prev) =>
+      prev && prev.dateStr === dateStr && !prev.eventId ? prev : { dateStr }
+    );
+  };
+
+  const handleDayDragLeave = (e: DragEvent<HTMLElement>, dateStr: string) => {
+    const nextTarget = e.relatedTarget as Node | null;
+    if (nextTarget && e.currentTarget.contains(nextTarget)) return;
+    setDragOverTarget((prev) =>
+      prev && prev.dateStr === dateStr && !prev.eventId ? null : prev
+    );
+  };
+
+  const handleDayDrop = (e: DragEvent<HTMLElement>, dateStr: string) => {
+    if (!arrangeMode || arrangeBusy) return;
+    e.preventDefault();
+    const src = resolveDraggedSource(e);
+    setDragSource(null);
+    setDragOverTarget(null);
+    if (!src) return;
+    handleArrangeMoveRequest(src.eventId, src.anchorDate, dateStr, undefined);
+  };
+
+  const handleEventDragOver = (
+    e: DragEvent<HTMLElement>,
+    dateStr: string,
+    eventId: string
+  ) => {
+    if (!arrangeMode || arrangeBusy) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (
+      dragSource &&
+      dragSource.eventId === eventId &&
+      dragSource.anchorDate === dateStr
+    ) {
+      setDragOverTarget(null);
+      return;
+    }
+    setDragOverTarget((prev) =>
+      prev && prev.dateStr === dateStr && prev.eventId === eventId
+        ? prev
+        : { dateStr, eventId }
+    );
+  };
+
+  const handleEventDrop = (
+    e: DragEvent<HTMLElement>,
+    dateStr: string,
+    eventId: string
+  ) => {
+    if (!arrangeMode || arrangeBusy) return;
+    e.preventDefault();
+    const src = resolveDraggedSource(e);
+    setDragSource(null);
+    setDragOverTarget(null);
+    if (!src) return;
+    handleArrangeMoveRequest(src.eventId, src.anchorDate, dateStr, eventId);
+  };
+
+  const handleArrangeEventClick = (
+    ev: SchoolEventDoc,
+    anchorDate: string
+  ) => {
+    if (!arrangeMode || arrangeBusy) return;
+    if (!pickedSource) {
+      setPickedSource({ eventId: ev.id, anchorDate });
+      setArrangeError(null);
+      setArrangeNotice(null);
+      return;
+    }
+    if (
+      pickedSource.eventId === ev.id &&
+      pickedSource.anchorDate === anchorDate
+    ) {
+      setPickedSource(null);
+      return;
+    }
+    const src = pickedSource;
+    setPickedSource(null);
+    handleArrangeMoveRequest(src.eventId, src.anchorDate, anchorDate, ev.id);
+  };
+
   return (
     <div className="space-y-4">
       {/* Control Toolbar */}
@@ -572,6 +1025,13 @@ export function SchoolCalendarView({
               <button
                 type="button"
                 onClick={() => {
+                  if (arrangeMode) {
+                    setArrangeMode(false);
+                    setPickedSource(null);
+                    setDragSource(null);
+                    setDragOverTarget(null);
+                    setPendingMultiDayChoice(null);
+                  }
                   const defaultDate = todayIso.startsWith(currentMonth.key)
                     ? todayIso
                     : `${currentMonth.key}-01`;
@@ -588,11 +1048,46 @@ export function SchoolCalendarView({
               </button>
             )}
 
+            {viewMode === 'month' && canEdit && onBatchUpdateEventDates && (
+              <button
+                type="button"
+                onClick={() => {
+                  setArrangeMode((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setComparePriorOpen(false);
+                    }
+                    return next;
+                  });
+                  setDragSource(null);
+                  setPickedSource(null);
+                  setDragOverTarget(null);
+                  setArrangeError(null);
+                  setArrangeNotice(null);
+                  setPendingMultiDayChoice(null);
+                }}
+                title="Rearrange event dates by dragging or clicking events"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  arrangeMode
+                    ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-indigo-50 hover:text-indigo-800 hover:border-indigo-300'
+                }`}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                {arrangeMode ? 'Done Arranging' : 'Arrange Dates'}
+              </button>
+            )}
+
             {priorYearOptions.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
                   setViewMode('month');
+                  setArrangeMode(false);
+                  setPickedSource(null);
+                  setDragSource(null);
+                  setDragOverTarget(null);
+                  setPendingMultiDayChoice(null);
                   setComparePriorOpen((prev) => !prev);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
@@ -831,6 +1326,11 @@ export function SchoolCalendarView({
                 type="button"
                 onClick={() => {
                   setComparePriorOpen(false);
+                  setArrangeMode(false);
+                  setPickedSource(null);
+                  setDragSource(null);
+                  setDragOverTarget(null);
+                  setPendingMultiDayChoice(null);
                   setViewMode('week');
                 }}
                 className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
@@ -897,6 +1397,195 @@ export function SchoolCalendarView({
           </div>
         )}
       </div>
+
+      {/* Arrange Dates Control Bar */}
+      {arrangeMode && viewMode === 'month' && canEdit && (
+        <div className="no-print bg-indigo-50/90 border border-indigo-200 rounded-xl p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Ask / Single Day / Whole Event */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-bold text-indigo-950 uppercase tracking-wide">
+                  Move Unit:
+                </span>
+                <div className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5">
+                  <button
+                    type="button"
+                    disabled={arrangeBusy}
+                    onClick={() => setUnitPreference('ask')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      unitPreference === 'ask'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Ask on Multi-Day
+                  </button>
+                  <button
+                    type="button"
+                    disabled={arrangeBusy}
+                    onClick={() => setUnitPreference('single')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      unitPreference === 'single'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Single Day
+                  </button>
+                  <button
+                    type="button"
+                    disabled={arrangeBusy}
+                    onClick={() => setUnitPreference('block')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      unitPreference === 'block'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Whole Event
+                  </button>
+                </div>
+              </div>
+
+              {/* Swap / Keep Both / Bump Forward */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-bold text-indigo-950 uppercase tracking-wide">
+                  On Overlap:
+                </span>
+                <div className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5">
+                  <button
+                    type="button"
+                    disabled={arrangeBusy}
+                    onClick={() => setDropMode('swap')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      dropMode === 'swap'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Swap Places
+                  </button>
+                  <button
+                    type="button"
+                    disabled={arrangeBusy}
+                    onClick={() => setDropMode('stack')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      dropMode === 'stack'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Keep Both
+                  </button>
+                  <button
+                    type="button"
+                    disabled={arrangeBusy}
+                    onClick={() => setDropMode('bump')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      dropMode === 'bump'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Bump Forward
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {arrangeBusy && (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Updating...
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={yearUndoStack.length === 0 || arrangeBusy}
+                onClick={() => void handleUndoLastArrange()}
+                title={
+                  yearUndoStack.length > 0
+                    ? `Undo: ${yearUndoStack[0].label} (Ctrl+Z)`
+                    : 'Nothing to undo yet'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-indigo-200 rounded-lg hover:bg-indigo-100/60 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Undo
+              </button>
+            </div>
+          </div>
+
+          {pickedSource ? (
+            <div className="bg-indigo-600 text-white rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium">
+                {(() => {
+                  const ev = schoolEvents.find(
+                    (item) => item.id === pickedSource.eventId
+                  );
+                  const label = ev ? `"${ev.title}"` : 'Selected event';
+                  const spanInfo =
+                    ev && ev.dates.length > 1
+                      ? unitPreference === 'block'
+                        ? ` (${ev.dates.length} days)`
+                        : ` (${formatShortDate(pickedSource.anchorDate)} · ${ev.dates.length}-day event)`
+                      : ` (${formatShortDate(pickedSource.anchorDate)})`;
+                  return `Picked up ${label}${spanInfo} — click any date cell or event bar to place${
+                    dropMode === 'swap' ? ' or swap' : ''
+                  }.`;
+                })()}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPickedSource(null)}
+                className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white font-semibold cursor-pointer"
+              >
+                Cancel (Esc)
+              </button>
+            </div>
+          ) : (
+            <p className="text-[11px] text-indigo-900/80">
+              Drag any event bar onto another date or event (or click to pick &amp; place).{' '}
+              {dropMode === 'swap'
+                ? 'Dropping onto another event bar swaps their dates.'
+                : dropMode === 'stack'
+                ? 'Moved events keep both on overlapping dates.'
+                : 'Overlapping events bump forward to the next open school day.'}{' '}
+              {tagFilter !== 'all'
+                ? 'Note: Swap and Bump Forward still check all campus events, including hidden tags.'
+                : ''}
+            </p>
+          )}
+
+          {arrangeError && (
+            <div className="bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium">{arrangeError}</span>
+              <button
+                type="button"
+                onClick={() => setArrangeError(null)}
+                className="text-red-600 hover:text-red-900 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {arrangeNotice && !arrangeError && (
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium">{arrangeNotice}</span>
+              <button
+                type="button"
+                onClick={() => setArrangeNotice(null)}
+                className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Print Header */}
       <div className="hidden print:block mb-3">
@@ -1095,7 +1784,33 @@ export function SchoolCalendarView({
               todayIso={todayIso}
               canEdit={canEdit}
               keyPrefix="cur"
+              arrangeMode={arrangeMode && viewMode === 'month' && canEdit}
+              arrangeBusy={arrangeBusy}
+              pickedSource={pickedSource}
+              dragSource={dragSource}
+              dragOverTarget={dragOverTarget}
+              highlightedEventId={highlightedEventId}
+              onEventDragStart={handleEventDragStart}
+              onEventDragEnd={handleEventDragEnd}
+              onEventDragOver={handleEventDragOver}
+              onEventDrop={handleEventDrop}
+              onDayDragOver={handleDayDragOver}
+              onDayDragLeave={handleDayDragLeave}
+              onDayDrop={handleDayDrop}
               onDayClick={(dateStr, dayEvents) => {
+                if (arrangeMode) {
+                  if (pickedSource && !arrangeBusy) {
+                    const src = pickedSource;
+                    setPickedSource(null);
+                    handleArrangeMoveRequest(
+                      src.eventId,
+                      src.anchorDate,
+                      dateStr,
+                      undefined
+                    );
+                  }
+                  return;
+                }
                 setDrawerState({
                   open: true,
                   dateStr,
@@ -1110,6 +1825,10 @@ export function SchoolCalendarView({
                 });
               }}
               onEventClick={(ev, dateStr) => {
+                if (arrangeMode) {
+                  handleArrangeEventClick(ev, dateStr);
+                  return;
+                }
                 setDrawerState({
                   open: true,
                   dateStr,
@@ -1225,6 +1944,138 @@ export function SchoolCalendarView({
           setWeekAnchorDate(getMondayOfWeek(dStr));
         }}
       />
+
+      {/* Multi-Day / Repeating Event Arrange Choice Modal */}
+      {pendingMultiDayChoice && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/45"
+            onClick={() => !arrangeBusy && setPendingMultiDayChoice(null)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Move Single Day or Entire Event"
+            className="relative z-10 w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 bg-indigo-50/85 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-indigo-600 text-white shrink-0">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900">
+                    Move 1 Day or All {pendingMultiDayChoice.eventDates.length} Days?
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5 truncate">
+                    {pendingMultiDayChoice.eventTitle}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={arrangeBusy}
+                onClick={() => setPendingMultiDayChoice(null)}
+                aria-label="Cancel move"
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-white rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-4 space-y-3.5">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1 text-xs">
+                <p className="text-slate-700">
+                  <span className="font-semibold text-slate-900">
+                    {formatShortDate(pendingMultiDayChoice.sourceAnchorDate)}
+                  </span>{' '}
+                  is part of a{' '}
+                  <span className="font-semibold text-indigo-700">
+                    {pendingMultiDayChoice.eventDates.length}-day
+                  </span>{' '}
+                  event spanning{' '}
+                  <span className="font-semibold text-slate-900">
+                    {formatShortDate(pendingMultiDayChoice.eventDates[0])} –{' '}
+                    {formatShortDate(
+                      pendingMultiDayChoice.eventDates[
+                        pendingMultiDayChoice.eventDates.length - 1
+                      ]
+                    )}
+                  </span>
+                  .
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Destination:{' '}
+                  <span className="font-semibold text-slate-700">
+                    {formatLongDate(pendingMultiDayChoice.targetDate)}
+                  </span>
+                  {pendingMultiDayChoice.targetEventId &&
+                    (() => {
+                      const targetEv = schoolEvents.find(
+                        (e) => e.id === pendingMultiDayChoice.targetEventId
+                      );
+                      return targetEv ? ` · "${targetEv.title}"` : '';
+                    })()}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={arrangeBusy}
+                  onClick={() => handleResolveMultiDayChoice('block')}
+                  className="w-full px-4 py-2.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg flex items-center justify-between gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <span>
+                    Move All {pendingMultiDayChoice.eventDates.length} Days Together
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-bold">
+                    Whole Event
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={arrangeBusy}
+                  onClick={() => handleResolveMultiDayChoice('single')}
+                  className="w-full px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center justify-between gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <span>
+                    Move Only {formatShortDate(pendingMultiDayChoice.sourceAnchorDate)} (1 Day)
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">
+                    Single Day
+                  </span>
+                </button>
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={rememberMultiDayChoice}
+                  onChange={(e) => setRememberMultiDayChoice(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>
+                  Remember this choice while arranging (switch via Move Unit above)
+                </span>
+              </label>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end">
+              <button
+                type="button"
+                disabled={arrangeBusy}
+                onClick={() => setPendingMultiDayChoice(null)}
+                className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

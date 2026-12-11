@@ -1,5 +1,5 @@
-import { Copy, Link2, MapPin, Plus, Repeat } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Copy, GripVertical, Link2, MapPin, Plus, Repeat } from 'lucide-react';
+import { useMemo, useState, type DragEvent } from 'react';
 import type { NonStudentDay, SchoolEventDoc } from '../types/pacing';
 import {
   analyzeSchoolEventSchedule,
@@ -60,6 +60,31 @@ interface SchoolEventWeekGridProps {
     nonStudent: NonStudentDay | undefined,
     dayEvents: SchoolEventDoc[]
   ) => Omit<DayHoverPreviewData, 'anchorRect'>;
+  arrangeMode?: boolean;
+  arrangeBusy?: boolean;
+  pickedSource?: { eventId: string; anchorDate: string } | null;
+  dragSource?: { eventId: string; anchorDate: string } | null;
+  dragOverTarget?: { dateStr: string; eventId?: string } | null;
+  highlightedEventId?: string | null;
+  onEventDragStart?: (
+    e: DragEvent<HTMLElement>,
+    event: SchoolEventDoc,
+    anchorDate: string
+  ) => void;
+  onEventDragEnd?: () => void;
+  onEventDragOver?: (
+    e: DragEvent<HTMLElement>,
+    dateStr: string,
+    eventId: string
+  ) => void;
+  onEventDrop?: (
+    e: DragEvent<HTMLElement>,
+    dateStr: string,
+    eventId: string
+  ) => void;
+  onDayDragOver?: (e: DragEvent<HTMLElement>, dateStr: string) => void;
+  onDayDragLeave?: (e: DragEvent<HTMLElement>, dateStr: string) => void;
+  onDayDrop?: (e: DragEvent<HTMLElement>, dateStr: string) => void;
 }
 
 export function SchoolEventWeekGrid({
@@ -81,6 +106,19 @@ export function SchoolEventWeekGrid({
   onScheduleHover,
   onClearHover,
   buildDayHoverPayload,
+  arrangeMode = false,
+  arrangeBusy = false,
+  pickedSource = null,
+  dragSource = null,
+  dragOverTarget = null,
+  highlightedEventId = null,
+  onEventDragStart,
+  onEventDragEnd,
+  onEventDragOver,
+  onEventDrop,
+  onDayDragOver,
+  onDayDragLeave,
+  onDayDrop,
 }: SchoolEventWeekGridProps) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
 
@@ -140,8 +178,14 @@ export function SchoolEventWeekGrid({
                   const nonStudent = nonStudentMap.get(cell.dateStr);
                   const nsStyle = nonStudent ? getNonStudentCellStyle(nonStudent) : null;
                   const dayEvents = eventsByDate.get(cell.dateStr) || [];
-                  const clickable = Boolean(
-                    onDayClick && (dayEvents.length > 0 || canEdit)
+                  const clickable = arrangeMode
+                    ? Boolean(pickedSource && !arrangeBusy && onDayClick)
+                    : Boolean(onDayClick && (dayEvents.length > 0 || canEdit));
+                  const isDayDropTarget = Boolean(
+                    arrangeMode &&
+                      dragOverTarget &&
+                      dragOverTarget.dateStr === cell.dateStr &&
+                      !dragOverTarget.eventId
                   );
 
                   const cellSurface = nsStyle
@@ -170,8 +214,31 @@ export function SchoolEventWeekGrid({
                             }
                           : undefined
                       }
+                      onDragOver={
+                        arrangeMode
+                          ? (e) => {
+                              onDayDragOver?.(e, cell.dateStr);
+                            }
+                          : undefined
+                      }
+                      onDragLeave={
+                        arrangeMode
+                          ? (e) => {
+                              onDayDragLeave?.(e, cell.dateStr);
+                            }
+                          : undefined
+                      }
+                      onDrop={
+                        arrangeMode
+                          ? (e) => {
+                              onDayDrop?.(e, cell.dateStr);
+                            }
+                          : undefined
+                      }
                       onMouseEnter={(e) => {
-                        if (canEdit && onAddDayClick) setHoveredDate(cell.dateStr);
+                        if (canEdit && onAddDayClick && !arrangeMode) {
+                          setHoveredDate(cell.dateStr);
+                        }
                         onScheduleHover(e.currentTarget, () =>
                           buildDayHoverPayload(cell.dateStr, nonStudent, dayEvents)
                         );
@@ -184,7 +251,11 @@ export function SchoolEventWeekGrid({
                       }}
                       className={`relative transition-colors ${
                         clickable ? 'cursor-pointer' : ''
-                      } ${cellSurface} ${!cell.isCurrentMonth ? 'opacity-80' : ''}`}
+                      } ${cellSurface} ${
+                        isDayDropTarget
+                          ? 'ring-2 ring-inset ring-indigo-500 bg-indigo-50/40'
+                          : ''
+                      } ${!cell.isCurrentMonth ? 'opacity-80' : ''}`}
                     >
                       {nsStyle && (
                         <span
@@ -204,7 +275,9 @@ export function SchoolEventWeekGrid({
                     const nonStudent = nonStudentMap.get(cell.dateStr);
                     const nsStyle = nonStudent ? getNonStudentCellStyle(nonStudent) : null;
                     const isToday = Boolean(todayIso && cell.dateStr === todayIso);
-                    const showAddBtn = Boolean(canEdit && onAddDayClick);
+                    const showAddBtn = Boolean(
+                      canEdit && onAddDayClick && !arrangeMode
+                    );
                     const isHovered = hoveredDate === cell.dateStr;
 
                     return (
@@ -380,7 +453,7 @@ export function SchoolEventWeekGrid({
                                     →
                                   </span>
                                 )}
-                                {onCopyEvent && (
+                                {!arrangeMode && onCopyEvent && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -466,7 +539,7 @@ export function SchoolEventWeekGrid({
                                 </div>
                               )}
 
-                              {onCopyEvent && (
+                              {!arrangeMode && onCopyEvent && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -483,11 +556,51 @@ export function SchoolEventWeekGrid({
                             </div>
                           );
 
+                          const isPicked = Boolean(
+                            arrangeMode &&
+                              pickedSource &&
+                              pickedSource.eventId === ev.id &&
+                              pickedSource.anchorDate === seg.startDateStr
+                          );
+                          const isDragged = Boolean(
+                            arrangeMode &&
+                              dragSource &&
+                              dragSource.eventId === ev.id &&
+                              dragSource.anchorDate === seg.startDateStr
+                          );
+                          const isHighlightedEvent = Boolean(
+                            arrangeMode &&
+                              highlightedEventId === ev.id &&
+                              !isPicked &&
+                              !isDragged
+                          );
+                          const isDragOverEvent = Boolean(
+                            arrangeMode &&
+                              dragOverTarget?.eventId === ev.id &&
+                              dragOverTarget.dateStr === seg.startDateStr
+                          );
+                          const arrangeRingClass =
+                            isPicked || isDragged
+                              ? 'ring-2 ring-indigo-600 shadow-sm'
+                              : isDragOverEvent
+                              ? 'ring-2 ring-dashed ring-indigo-500 bg-indigo-50/70'
+                              : isHighlightedEvent
+                              ? 'ring-1 ring-indigo-400'
+                              : '';
+
                           const barSurfaceClass = `w-full min-w-0 overflow-hidden ${
                             isMultiSpan ? 'text-center' : 'text-left'
                           } rounded-md border ${
                             compact ? 'px-1.5 py-1' : 'px-2 py-1'
-                          } transition-colors flex items-center ${visuals.cardClasses}`;
+                          } transition-colors flex items-center ${visuals.cardClasses} ${arrangeRingClass}`;
+
+                          const barCursorClass = arrangeMode
+                            ? arrangeBusy
+                              ? 'cursor-wait opacity-75'
+                              : pickedSource
+                              ? 'cursor-pointer'
+                              : 'cursor-grab active:cursor-grabbing'
+                            : 'cursor-pointer';
 
                           return (
                             <div
@@ -500,6 +613,48 @@ export function SchoolEventWeekGrid({
                                 <button
                                   type="button"
                                   style={visuals.cardStyle}
+                                  draggable={Boolean(arrangeMode && !arrangeBusy)}
+                                  onDragStart={
+                                    arrangeMode
+                                      ? (e) => {
+                                          onClearHover();
+                                          onEventDragStart?.(
+                                            e,
+                                            ev,
+                                            seg.startDateStr
+                                          );
+                                        }
+                                      : undefined
+                                  }
+                                  onDragEnd={
+                                    arrangeMode
+                                      ? () => onEventDragEnd?.()
+                                      : undefined
+                                  }
+                                  onDragOver={
+                                    arrangeMode
+                                      ? (e) => {
+                                          e.stopPropagation();
+                                          onEventDragOver?.(
+                                            e,
+                                            seg.startDateStr,
+                                            ev.id
+                                          );
+                                        }
+                                      : undefined
+                                  }
+                                  onDrop={
+                                    arrangeMode
+                                      ? (e) => {
+                                          e.stopPropagation();
+                                          onEventDrop?.(
+                                            e,
+                                            seg.startDateStr,
+                                            ev.id
+                                          );
+                                        }
+                                      : undefined
+                                  }
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onClearHover();
@@ -516,8 +671,11 @@ export function SchoolEventWeekGrid({
                                     );
                                   }}
                                   onMouseLeave={onClearHover}
-                                  className={`${barSurfaceClass} cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`}
+                                  className={`${barSurfaceClass} ${barCursorClass} focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`}
                                 >
+                                  {arrangeMode && (
+                                    <GripVertical className="w-3 h-3 shrink-0 text-slate-400 mr-1" />
+                                  )}
                                   {barInner}
                                 </button>
                               ) : (

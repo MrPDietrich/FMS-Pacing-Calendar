@@ -4551,6 +4551,50 @@ export async function bulkUpdateSchoolEventColor(
   }
 }
 
+export async function batchUpdateSchoolEventDates(
+  user: User,
+  updates: Array<{ eventId: string; dates: string[] }>
+): Promise<void> {
+  const sanitized = updates
+    .map((u) => {
+      const cleanDates = Array.from(
+        new Set(
+          (u.dates || []).filter((d) => VALIDATION_LIMITS.DATE_PATTERN.test(d))
+        )
+      )
+        .sort()
+        .slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_DATES_MAX);
+      return {
+        eventId: u.eventId,
+        dates: cleanDates,
+      };
+    })
+    .filter((u) => u.eventId && u.dates.length > 0);
+
+  if (sanitized.length === 0) return;
+
+  const updatedBy = getStaffAttribution(user);
+
+  try {
+    for (let i = 0; i < sanitized.length; i += 100) {
+      const batch = writeBatch(db);
+      for (const item of sanitized.slice(i, i + 100)) {
+        batch.update(doc(db, 'schoolEvents', item.eventId), {
+          dates: item.dates,
+          startDate: item.dates[0],
+          endDate: item.dates[item.dates.length - 1],
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'schoolEvents');
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Shared Science Lab Equipment CRUD (6th Grade Lab & 7th/8th Grade Lab)
 // -----------------------------------------------------------------------------
