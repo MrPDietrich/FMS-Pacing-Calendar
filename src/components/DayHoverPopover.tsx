@@ -1,5 +1,6 @@
 import { Lock } from 'lucide-react';
 import {
+  type CSSProperties,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -13,6 +14,7 @@ export interface DayHoverItem {
   key: string;
   sourceLabel: string;
   dotClassName?: string;
+  dotStyle?: CSSProperties;
   dayTag?: string;
   topic?: string;
   notes?: string;
@@ -230,10 +232,11 @@ export function DayHoverPopover({
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      {item.dotClassName && (
+                      {(item.dotClassName || item.dotStyle) && (
                         <span
                           aria-hidden="true"
-                          className={`w-2 h-2 rounded-full shrink-0 ${item.dotClassName}`}
+                          style={item.dotStyle}
+                          className={`w-2 h-2 rounded-full shrink-0 ${item.dotClassName || ''}`}
                         />
                       )}
                       <span className="truncate">{metaParts.join(' · ')}</span>

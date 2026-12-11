@@ -21,7 +21,7 @@ import {
 } from './calendarUtils';
 
 export type ArrangeUnitMode = 'single' | 'block';
-export type ArrangeDropMode = 'bump' | 'dock';
+export type ArrangeDropMode = 'swap' | 'bump' | 'dock';
 
 export interface DockCreatePayload {
   id: string;
@@ -542,7 +542,9 @@ export function computePlaceSequencePlan(params: {
     };
   };
 
-  // 5. Collect displaced slices currently sitting on targetSlots BEFORE overwriting
+  // 5. Collect displaced slices currently sitting on targetSlots BEFORE overwriting.
+  // Note: Source dates were vacated in Step 4 so overlapping block moves don't treat
+  // the moved block's own days as displaced.
   const displaced: Array<{ origDate: string; slice: LessonDockDayPayload }> = [];
   for (const slotDate of targetSlots) {
     if (!hasContentAtSlotForScope(slotDate)) continue;
@@ -553,14 +555,72 @@ export function computePlaceSequencePlan(params: {
     });
   }
 
+  // 5b. For Swap Places on calendar-to-calendar moves, pair non-overlapping target
+  // slots (T \ V) 1-to-1 with freed source slots (V \ T) BEFORE Step 6 overwrites T.
+  const vacateSet = new Set(vacateSourceDates);
+  const targetSet = new Set(targetSlots);
+  const freedSourceSlots = vacateSourceDates.filter((d) => !targetSet.has(d));
+  const swapTargetSlots = targetSlots.filter((d) => !vacateSet.has(d));
+  const swapPairs: Array<{
+    origDate: string;
+    destDate: string;
+    slice: LessonDockDayPayload | null;
+  }> = [];
+  if (dropMode === 'swap' && vacateSourceDates.length > 0) {
+    const pairCount = Math.min(freedSourceSlots.length, swapTargetSlots.length);
+    for (let i = 0; i < pairCount; i++) {
+      const origDate = swapTargetSlots[i];
+      const destDate = freedSourceSlots[i];
+      const existing = originalByDate.get(origDate);
+      const slice =
+        existing && entryHasContentForScope(existing, effectiveScope)
+          ? extractSliceFromWorking(entryToWorking(existing))
+          : null;
+      swapPairs.push({ origDate, destDate, slice });
+    }
+  }
+
   // 6. Write incoming days onto targetSlots
   targetSlots.forEach((slotDate, idx) => {
     workingByDate.set(slotDate, applyPayloadToWorking(incomingDays[idx]));
   });
 
-  // 7. Handle displaced items according to dropMode ('dock' vs 'bump')
-  if (displaced.length > 0) {
-    if (dropMode === 'dock') {
+  let resolvedSummary = summary;
+  let resolvedUndoLabel = undoLabel;
+
+  // 7. Handle displaced items according to dropMode ('swap' vs 'dock' vs 'bump')
+  if (dropMode === 'swap' && vacateSourceDates.length > 0) {
+    const swappedSlices: LessonDockDayPayload[] = [];
+    for (const pair of swapPairs) {
+      if (!pair.slice) continue;
+      swappedSlices.push(pair.slice);
+      workingByDate.set(pair.destDate, applyPayloadToWorking(pair.slice));
+
+      if (hasLockableAssessmentTag(pair.slice.dayTag) && pair.destDate > pair.origDate) {
+        affectedAssessments.push({
+          date: pair.origDate,
+          newDate: pair.destDate,
+          tags: getLockableAssessmentTags(pair.slice.dayTag),
+          topic: pair.slice.topic,
+          outcome: 'pushed-back',
+        });
+      }
+    }
+
+    if (swappedSlices.length > 0) {
+      const sourceLabel = makeDockTitle(incomingDays);
+      const targetLabel = makeDockTitle(swappedSlices);
+      if (incomingDays.length === 1 && swappedSlices.length === 1) {
+        resolvedSummary = `Swapped "${sourceLabel}" (${formatShortDate(
+          vacateSourceDates[0]
+        )}) with "${targetLabel}" (${formatShortDate(targetStartDate)})`;
+      } else {
+        resolvedSummary = `Swapped "${sourceLabel}" (${incomingDays.length}d) with "${targetLabel}"`;
+      }
+      resolvedUndoLabel = `Swap "${sourceLabel}" & "${targetLabel}"`;
+    }
+  } else if (displaced.length > 0) {
+    if (dropMode === 'dock' || dropMode === 'swap') {
       // Group contiguous displaced items into one or multiple clean Lesson Dock cards?
       // If a contiguous multi-day series was displaced, keep it grouped nicely or create one dock item per displaced run
       const dockId = makeDockId();
@@ -645,8 +705,8 @@ export function computePlaceSequencePlan(params: {
   return buildPlanDiffAndWarnings({
     calendarId: calendar.id,
     teacherId,
-    summary,
-    undoLabel,
+    summary: resolvedSummary,
+    undoLabel: resolvedUndoLabel,
     originalByDate,
     workingByDate,
     dockCreates,

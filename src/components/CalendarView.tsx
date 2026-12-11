@@ -391,7 +391,7 @@ export function CalendarView({
 
   const [arrangeMode, setArrangeMode] = useState(false);
   const [unitPreference, setUnitPreference] = useState<ArrangeUnitPreference>('ask');
-  const [dropMode, setDropMode] = useState<ArrangeDropMode>('bump');
+  const [dropMode, setDropMode] = useState<ArrangeDropMode>('swap');
   const [dragSource, setDragSource] = useState<ArrangeSource | null>(null);
   const [pickedSource, setPickedSource] = useState<ArrangeSource | null>(null);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
@@ -1952,12 +1952,24 @@ export function CalendarView({
                     </div>
                   </div>
 
-                  {/* Bump vs Lesson Dock */}
+                  {/* Swap / Bump / Lesson Dock */}
                   <div className="flex items-center gap-1.5">
                     <span className="text-[11px] font-bold text-indigo-950 uppercase tracking-wide">
                       On Overlap:
                     </span>
                     <div className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5">
+                      <button
+                        type="button"
+                        disabled={arrangeBusy}
+                        onClick={() => setDropMode('swap')}
+                        className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          dropMode === 'swap'
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Swap Places
+                      </button>
                       <button
                         type="button"
                         disabled={arrangeBusy}
@@ -2036,8 +2048,20 @@ export function CalendarView({
               ) : (
                 <p className="text-[11px] text-indigo-900/80">
                   {activeTeacher
-                    ? `Arranging ${activeTeacher.displayName}'s personal calendar. Locked assessments (yours or Subject-Wide Shared) stay fixed.`
-                    : 'Drag any lesson onto another date or into the Lesson Dock (or click to pick & place). Locked BM/PM/CA dates stay fixed, and standards pacing prompts are paused while arranging.'}
+                    ? `Arranging ${activeTeacher.displayName}'s personal calendar. ${
+                        dropMode === 'swap'
+                          ? 'Drag onto another date to swap places, or park in the Lesson Dock.'
+                          : dropMode === 'dock'
+                          ? 'Overlapping lessons move into the Lesson Dock.'
+                          : 'Overlapping lessons ripple forward to the next open day.'
+                      } Locked assessments (yours or Subject-Wide Shared) stay fixed.`
+                    : `Drag any lesson onto another date or into the Lesson Dock (or click to pick & place). ${
+                        dropMode === 'swap'
+                          ? 'Dropping onto another lesson swaps their places.'
+                          : dropMode === 'dock'
+                          ? 'Dropping onto another lesson parks the replaced lesson in the Lesson Dock.'
+                          : 'Dropping onto another lesson bumps existing lessons forward.'
+                      } Locked BM/PM/CA dates stay fixed, and standards pacing prompts are paused while arranging.`}
                 </p>
               )}
 

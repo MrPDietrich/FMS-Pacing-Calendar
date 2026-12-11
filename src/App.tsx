@@ -49,6 +49,7 @@ import {
   backfillSubCalendarOwnership,
   batchVerifyStandards,
   bulkImportStandards,
+  bulkUpdateSchoolEventColor,
   clearCalendarStandards,
   consolidateLegacyPeComboCourses,
   copyColleagueLessonBlock,
@@ -74,6 +75,7 @@ import {
   deleteTeacherEntry,
   executeArrangeOperations,
   exportFullBackupPayload,
+  fetchPreviousYearMatchingSchoolEvents,
   fetchYearBundle,
   grantAdminAccess,
   grantSchoolCalendarEditorAccess,
@@ -1318,6 +1320,15 @@ function PacingWorkspace() {
                 () => updateSchoolCalendarTags(user, activeSchoolYear, nextTags),
                 { inlineErrorHandling: true }
               )
+            }
+            onBulkUpdateEventColor={(eventIds: string[], color?: string) =>
+              runWithSync(
+                () => bulkUpdateSchoolEventColor(user, eventIds, color),
+                { inlineErrorHandling: true }
+              )
+            }
+            onFetchPreviousYearMatchingEvents={(title: string) =>
+              fetchPreviousYearMatchingSchoolEvents(title, activeSchoolYear)
             }
           />
         ) : effectiveTab === 'teacher' ? (

@@ -6,8 +6,8 @@ import {
   buildSchoolWeekLanes,
   formatShortDate,
   getNonStudentCellStyle,
-  getPrimarySchoolEventTheme,
   getSchoolEventTagTheme,
+  getSchoolEventVisuals,
   type CalendarCell,
   type SchoolEventScheduleInfo,
 } from '../utils/calendarUtils';
@@ -293,7 +293,7 @@ export function SchoolEventWeekGrid({
                       >
                         {laneSegments.map((seg) => {
                           const ev = seg.event;
-                          const theme = getPrimarySchoolEventTheme(ev.tags);
+                          const visuals = getSchoolEventVisuals(ev);
                           const scheduleInfo = scheduleInfoByEventId.get(ev.id);
                           const isRepeatingEvent = scheduleInfo?.kind === 'repeat';
                           const isMultiSpan = seg.span >= 2;
@@ -306,15 +306,15 @@ export function SchoolEventWeekGrid({
 
                           const barInner = isMultiSpan ? (
                             <div className="flex items-center justify-between gap-2 min-w-0 w-full">
-                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                {seg.continuesFromPrevWeek && (
-                                  <span
-                                    className="text-[10px] font-bold text-slate-500 shrink-0"
-                                    aria-label="Continues from previous week"
-                                  >
-                                    ←
-                                  </span>
-                                )}
+                              {seg.continuesFromPrevWeek && (
+                                <span
+                                  className="text-[10px] font-bold text-slate-500 shrink-0"
+                                  aria-label="Continues from previous week"
+                                >
+                                  ←
+                                </span>
+                              )}
+                              <div className="flex items-center justify-center gap-1.5 min-w-0 flex-1">
                                 {ev.tags.slice(0, maxTagsToShow).map((tag) => {
                                   const tTheme = getSchoolEventTagTheme(tag);
                                   return (
@@ -483,9 +483,11 @@ export function SchoolEventWeekGrid({
                             </div>
                           );
 
-                          const barSurfaceClass = `w-full text-left rounded-md border ${
+                          const barSurfaceClass = `w-full min-w-0 overflow-hidden ${
+                            isMultiSpan ? 'text-center' : 'text-left'
+                          } rounded-md border ${
                             compact ? 'px-1.5 py-1' : 'px-2 py-1'
-                          } transition-colors flex items-center ${theme.cardClasses}`;
+                          } transition-colors flex items-center ${visuals.cardClasses}`;
 
                           return (
                             <div
@@ -497,6 +499,7 @@ export function SchoolEventWeekGrid({
                               {onEventClick ? (
                                 <button
                                   type="button"
+                                  style={visuals.cardStyle}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onClearHover();
@@ -519,6 +522,7 @@ export function SchoolEventWeekGrid({
                                 </button>
                               ) : (
                                 <div
+                                  style={visuals.cardStyle}
                                   onMouseEnter={(e) => {
                                     setHoveredDate(null);
                                     onScheduleHover(e.currentTarget, () =>

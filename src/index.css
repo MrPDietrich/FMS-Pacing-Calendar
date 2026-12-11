@@ -26,6 +26,63 @@
   font-variant-numeric: tabular-nums;
 }
 
+.school-event-custom-card {
+  background-color: var(--ev-bg);
+  border-color: var(--ev-border);
+}
+
+.school-event-custom-card:hover {
+  background-color: var(--ev-bg-hover);
+  border-color: var(--ev-border-hover);
+}
+
+.hue-gradient-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: linear-gradient(
+    to right,
+    #ef4444 0%,
+    #f59e0b 17%,
+    #eab308 33%,
+    #22c55e 50%,
+    #06b6d4 67%,
+    #3b82f6 83%,
+    #8b5cf6 92%,
+    #ec4899 96%,
+    #ef4444 100%
+  );
+}
+
+.tone-gradient-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: var(--tone-gradient, linear-gradient(to right, #93c5fd, #2563eb, #1e3a8a));
+}
+
+.hue-gradient-slider::-webkit-slider-thumb,
+.tone-gradient-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background-color: var(--thumb-color, #4f46e5);
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(15, 23, 42, 0.22);
+  cursor: pointer;
+}
+
+.hue-gradient-slider::-moz-range-thumb,
+.tone-gradient-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background-color: var(--thumb-color, #4f46e5);
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(15, 23, 42, 0.22);
+  cursor: pointer;
+}
+
 @media print {
   @page {
     size: landscape;

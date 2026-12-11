@@ -43,9 +43,9 @@ import {
   getMondayOfWeek,
   getNonStudentCellStyle,
   getPreviousSchoolYear,
-  getPrimarySchoolEventTheme,
   getQuarterForDate,
   getSchoolEventTagTheme,
+  getSchoolEventVisuals,
   getTodayIso,
   resolveSchoolCalendarTags,
   shiftWeekDate,
@@ -82,6 +82,8 @@ interface SchoolCalendarViewProps {
   ) => Promise<void>;
   onDeleteEvent: (eventId: string) => Promise<void>;
   onUpdateTags: (nextTags: string[]) => Promise<void>;
+  onBulkUpdateEventColor: (eventIds: string[], color?: string) => Promise<number>;
+  onFetchPreviousYearMatchingEvents: (title: string) => Promise<SchoolEventDoc[]>;
 }
 
 interface CachedPriorYearData {
@@ -109,6 +111,8 @@ export function SchoolCalendarView({
   onUpdateEvent,
   onDeleteEvent,
   onUpdateTags,
+  onBulkUpdateEventColor,
+  onFetchPreviousYearMatchingEvents,
 }: SchoolCalendarViewProps) {
   const todayIso = getTodayIso();
   const [viewMode, setViewMode] = useState<'month' | 'week'>('month');
@@ -119,6 +123,10 @@ export function SchoolCalendarView({
 
   // Compare Prior Year split view state
   const [comparePriorOpen, setComparePriorOpen] = useState(false);
+  const hasPreviousSchoolYears = useMemo(
+    () => availableSchoolYears.some((y) => y < yearConfig.schoolYear),
+    [availableSchoolYears, yearConfig.schoolYear]
+  );
   const priorYearOptions = useMemo(() => {
     const earlier = availableSchoolYears
       .filter((y) => y < yearConfig.schoolYear)
@@ -174,13 +182,22 @@ export function SchoolCalendarView({
     );
   }, [monthKey, todayIso]);
 
-  // Reset selectedPriorYear when active school year changes
+  // Close prior-year split comparison when active school year changes
   useEffect(() => {
+    setComparePriorOpen(false);
     const defaultPrior =
       priorYearOptions[0] || getPreviousSchoolYear(yearConfig.schoolYear) || '';
     setSelectedPriorYear(defaultPrior);
-    setComparePriorOpen(false);
-  }, [yearConfig.schoolYear, priorYearOptions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [yearConfig.schoolYear]);
+
+  // Keep selectedPriorYear valid if availableSchoolYears updates
+  useEffect(() => {
+    if (priorYearOptions.length === 0) return;
+    setSelectedPriorYear((prev) =>
+      prev && priorYearOptions.includes(prev) ? prev : priorYearOptions[0]
+    );
+  }, [priorYearOptions]);
 
   // Open requested jump target (e.g. from Global Search)
   useEffect(() => {
@@ -428,7 +445,7 @@ export function SchoolCalendarView({
     nsSet: Set<string>
   ) => {
     const items: DayHoverItem[] = dayEvents.map((ev) => {
-      const theme = getPrimarySchoolEventTheme(ev.tags);
+      const visuals = getSchoolEventVisuals(ev);
       const locationPrefix = ev.location?.trim() ? `@ ${ev.location.trim()}` : '';
       const spanSuffix =
         ev.dates.length > 1
@@ -441,7 +458,8 @@ export function SchoolCalendarView({
       return {
         key: ev.id,
         sourceLabel: ev.tags.length > 0 ? ev.tags.join(' · ') : 'School Event',
-        dotClassName: theme.dotClass,
+        dotClassName: visuals.dotClass,
+        dotStyle: visuals.dotStyle,
         topic: ev.title,
         notes: combinedNotes,
         linkCount: ev.links?.length ?? 0,
@@ -949,10 +967,11 @@ export function SchoolCalendarView({
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {dayEvents.map((ev) => {
-                      const theme = getPrimarySchoolEventTheme(ev.tags);
+                      const visuals = getSchoolEventVisuals(ev);
                       return (
                         <div
                           key={ev.id}
+                          style={visuals.cardStyle}
                           onClick={() =>
                             setDrawerState({
                               open: true,
@@ -960,7 +979,7 @@ export function SchoolCalendarView({
                               eventId: ev.id,
                             })
                           }
-                          className={`rounded-xl border p-3.5 space-y-2 cursor-pointer transition-colors ${theme.cardClasses}`}
+                          className={`rounded-xl border p-3.5 space-y-2 cursor-pointer transition-colors ${visuals.cardClasses}`}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="space-y-1.5 min-w-0">
@@ -1186,12 +1205,21 @@ export function SchoolCalendarView({
         yearConfig={yearConfig}
         schoolEvents={schoolEvents}
         availableTags={availableTags}
+        hasPreviousSchoolYears={hasPreviousSchoolYears}
         canEdit={canEdit}
         onClose={() => setDrawerState({ open: false, dateStr: null })}
         onCreateEvent={onCreateEvent}
         onUpdateEvent={onUpdateEvent}
         onDeleteEvent={onDeleteEvent}
         onUpdateTags={onUpdateTags}
+        onBulkUpdateEventColor={async (eventIds, nextColor, touchedPreviousYears) => {
+          const count = await onBulkUpdateEventColor(eventIds, nextColor);
+          if (touchedPreviousYears) {
+            setPriorYearCache({});
+          }
+          return count;
+        }}
+        onFetchPreviousYearMatchingEvents={onFetchPreviousYearMatchingEvents}
         onJumpToDate={(dStr) => {
           onChangeMonth(dStr.slice(0, 7));
           setWeekAnchorDate(getMondayOfWeek(dStr));

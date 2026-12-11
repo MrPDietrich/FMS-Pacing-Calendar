@@ -87,6 +87,7 @@ export interface SchoolEventDoc {
   title: string;
   location?: string;
   tags: string[];
+  color?: string; // Optional custom hex highlight color (#RRGGBB)
   links?: LessonLink[];
   notes: string;
   dates: string[]; // Sorted unique YYYY-MM-DD dates this event spans
@@ -354,6 +355,7 @@ export const VALIDATION_LIMITS = {
   SCHOOL_EVENT_NOTES_MAX: 2000,
   SCHOOL_EVENT_TAGS_MAX: 12,
   SCHOOL_EVENT_TAG_MAX: 40,
+  SCHOOL_EVENT_COLOR_PATTERN: /^#[0-9a-fA-F]{6}$/,
   SCHOOL_EVENT_DATES_MAX: 370,
   SCHOOL_CALENDAR_TAGS_MAX: 40,
   UPDATED_BY_MAX: 120,

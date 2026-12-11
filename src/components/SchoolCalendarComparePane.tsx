@@ -12,8 +12,8 @@ import {
   buildWeekCells,
   formatShortDate,
   getNonStudentCellStyle,
-  getPrimarySchoolEventTheme,
   getSchoolEventTagTheme,
+  getSchoolEventVisuals,
   getTodayIso,
   type SchoolMonth,
 } from '../utils/calendarUtils';
@@ -88,7 +88,7 @@ export function SchoolCalendarComparePane({
     dayEvents: SchoolEventDoc[]
   ) => {
     const items: DayHoverItem[] = dayEvents.map((ev) => {
-      const theme = getPrimarySchoolEventTheme(ev.tags);
+      const visuals = getSchoolEventVisuals(ev);
       const locationPrefix = ev.location?.trim() ? `@ ${ev.location.trim()}` : '';
       const spanSuffix =
         ev.dates.length > 1
@@ -101,7 +101,8 @@ export function SchoolCalendarComparePane({
       return {
         key: ev.id,
         sourceLabel: ev.tags.length > 0 ? ev.tags.join(' · ') : 'School Event',
-        dotClassName: theme.dotClass,
+        dotClassName: visuals.dotClass,
+        dotStyle: visuals.dotStyle,
         topic: ev.title,
         notes: combinedNotes,
         linkCount: ev.links?.length ?? 0,
@@ -221,11 +222,12 @@ export function SchoolCalendarComparePane({
                 ) : (
                   <div className="space-y-1.5">
                     {dayEvents.map((ev) => {
-                      const theme = getPrimarySchoolEventTheme(ev.tags);
+                      const visuals = getSchoolEventVisuals(ev);
                       return (
                         <div
                           key={ev.id}
-                          className={`rounded-lg border px-3 py-2 space-y-1 ${theme.cardClasses}`}
+                          style={visuals.cardStyle}
+                          className={`rounded-lg border px-3 py-2 space-y-1 ${visuals.cardClasses}`}
                         >
                           <div className="flex flex-wrap items-center gap-1.5">
                             {ev.tags.map((tag) => {

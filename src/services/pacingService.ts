@@ -2610,6 +2610,7 @@ export async function importFullBackupPayload(
     const cleanTags = sanitizeSchoolCalendarTags(
       Array.isArray(raw.tags) ? (raw.tags as string[]) : []
     ).slice(0, VALIDATION_LIMITS.SCHOOL_EVENT_TAGS_MAX);
+    const cleanColor = normalizeSchoolEventColor(raw.color);
     const cleanLinks = sanitizeLessonLinks(
       Array.isArray(raw.links) ? (raw.links as LessonLink[]) : undefined
     );
@@ -2625,6 +2626,7 @@ export async function importFullBackupPayload(
           title,
           ...(location ? { location } : {}),
           tags: cleanTags,
+          ...(cleanColor ? { color: cleanColor } : {}),
           ...(cleanLinks.length > 0 ? { links: cleanLinks } : {}),
           notes,
           dates: cleanDates,
@@ -2644,6 +2646,7 @@ export async function importFullBackupPayload(
           title,
           location: location || deleteField(),
           tags: cleanTags,
+          color: cleanColor || deleteField(),
           links: cleanLinks.length > 0 ? cleanLinks : deleteField(),
           notes,
           dates: cleanDates,
@@ -4343,9 +4346,16 @@ export interface SchoolEventInput {
   title: string;
   location?: string;
   tags: string[];
+  color?: string;
   links?: LessonLink[];
   notes: string;
   dates: string[];
+}
+
+function normalizeSchoolEventColor(raw?: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  return VALIDATION_LIMITS.SCHOOL_EVENT_COLOR_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
 function sanitizeSchoolEventPayload(input: SchoolEventInput) {
@@ -4371,12 +4381,14 @@ function sanitizeSchoolEventPayload(input: SchoolEventInput) {
     0,
     VALIDATION_LIMITS.SCHOOL_EVENT_TAGS_MAX
   );
+  const color = normalizeSchoolEventColor(input.color);
   const links = sanitizeLessonLinks(input.links);
 
   return {
     title,
     location,
     tags,
+    color,
     links,
     notes,
     dates: cleanDates,
@@ -4399,6 +4411,7 @@ export async function createSchoolEvent(
       title: clean.title,
       ...(clean.location ? { location: clean.location } : {}),
       tags: clean.tags,
+      ...(clean.color ? { color: clean.color } : {}),
       ...(clean.links.length > 0 ? { links: clean.links } : {}),
       notes: clean.notes,
       dates: clean.dates,
@@ -4430,6 +4443,7 @@ export async function updateSchoolEvent(
       title: clean.title,
       location: clean.location || deleteField(),
       tags: clean.tags,
+      color: clean.color || deleteField(),
       links: clean.links.length > 0 ? clean.links : deleteField(),
       notes: clean.notes,
       dates: clean.dates,
@@ -4473,6 +4487,67 @@ export async function fetchSchoolCalendarYearData(schoolYear: string): Promise<{
     return { yearConfig, schoolEvents };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `schoolEvents (${schoolYear})`);
+  }
+}
+
+export async function fetchPreviousYearMatchingSchoolEvents(
+  title: string,
+  currentSchoolYear: string
+): Promise<SchoolEventDoc[]> {
+  const targetTitle = title.trim().toLowerCase();
+  if (!targetTitle) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'schoolEvents'),
+        where('schoolYear', '>=', '2020'),
+        where('schoolYear', '<', currentSchoolYear)
+      )
+    );
+    return snap.docs
+      .map((d) => ({ ...(d.data() as Omit<SchoolEventDoc, 'id'>), id: d.id }))
+      .filter((ev) => (ev.title || '').trim().toLowerCase() === targetTitle)
+      .sort(
+        (a, b) =>
+          b.schoolYear.localeCompare(a.schoolYear) ||
+          b.startDate.localeCompare(a.startDate)
+      );
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.LIST,
+      `schoolEvents (before ${currentSchoolYear})`
+    );
+  }
+}
+
+export async function bulkUpdateSchoolEventColor(
+  user: User,
+  eventIds: string[],
+  color?: string
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(eventIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const cleanColor = normalizeSchoolEventColor(color);
+  const updatedBy = getStaffAttribution(user);
+
+  try {
+    for (let i = 0; i < uniqueIds.length; i += 100) {
+      const batch = writeBatch(db);
+      for (const id of uniqueIds.slice(i, i + 100)) {
+        batch.update(doc(db, 'schoolEvents', id), {
+          color: cleanColor || deleteField(),
+          updatedBy,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return uniqueIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'schoolEvents');
   }
 }
 

@@ -7,7 +7,9 @@ import {
   ChevronUp,
   ExternalLink,
   Link2,
+  Loader2,
   MapPin,
+  Palette,
   Plus,
   Repeat,
   RotateCcw,
@@ -15,7 +17,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, useEffect, useMemo, useState } from 'react';
 import type { SchoolEventInput } from '../services/pacingService';
 import {
   DEFAULT_SCHOOL_CALENDAR_TAGS,
@@ -25,6 +27,7 @@ import {
   type SchoolYearConfigDoc,
 } from '../types/pacing';
 import {
+  SCHOOL_EVENT_COLOR_PRESETS,
   SCHOOL_EVENT_WEEKDAY_OPTIONS,
   analyzeSchoolEventSchedule,
   formatLongDate,
@@ -32,9 +35,14 @@ import {
   formatWeekdayListShort,
   generateRepeatingSchoolDates,
   getDatesInRange,
+  getPrimarySchoolEventTheme,
   getSchoolEventTagTheme,
+  getSchoolEventVisuals,
   getSchoolYearInstructionalBounds,
+  hexToHsl,
+  hslToHex,
   isValidHttpUrl,
+  normalizeSchoolEventHexColor,
   sanitizeLessonLinks,
 } from '../utils/calendarUtils';
 import { RangeDateCalendarPicker } from './RangeDateCalendarPicker';
@@ -54,6 +62,7 @@ interface SchoolEventDrawerProps {
   yearConfig: SchoolYearConfigDoc;
   schoolEvents: SchoolEventDoc[];
   availableTags: string[];
+  hasPreviousSchoolYears?: boolean;
   canEdit: boolean;
   onClose: () => void;
   onCreateEvent: (input: Omit<SchoolEventInput, 'schoolYear'>) => Promise<string>;
@@ -63,6 +72,12 @@ interface SchoolEventDrawerProps {
   ) => Promise<void>;
   onDeleteEvent: (eventId: string) => Promise<void>;
   onUpdateTags: (nextTags: string[]) => Promise<void>;
+  onBulkUpdateEventColor?: (
+    eventIds: string[],
+    color?: string,
+    touchedPreviousYears?: boolean
+  ) => Promise<number>;
+  onFetchPreviousYearMatchingEvents?: (title: string) => Promise<SchoolEventDoc[]>;
   onJumpToDate?: (dateStr: string) => void;
 }
 
@@ -75,12 +90,15 @@ export function SchoolEventDrawer({
   yearConfig,
   schoolEvents,
   availableTags,
+  hasPreviousSchoolYears = false,
   canEdit,
   onClose,
   onCreateEvent,
   onUpdateEvent,
   onDeleteEvent,
   onUpdateTags,
+  onBulkUpdateEventColor,
+  onFetchPreviousYearMatchingEvents,
   onJumpToDate,
 }: SchoolEventDrawerProps) {
   const bounds = useMemo(() => getSchoolYearInstructionalBounds(yearConfig), [yearConfig]);
@@ -108,6 +126,9 @@ export function SchoolEventDrawer({
   const [title, setTitle] = useState('');
   const [location, setLocation] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [color, setColor] = useState<string>('');
+  const [sliderHue, setSliderHue] = useState<number>(243);
+  const [sliderLightness, setSliderLightness] = useState<number>(46);
   const [notes, setNotes] = useState('');
   const [links, setLinks] = useState<LessonLink[]>([]);
   const [newLinkLabel, setNewLinkLabel] = useState('');
@@ -142,16 +163,69 @@ export function SchoolEventDrawer({
   const [excludedDates, setExcludedDates] = useState<string[]>([]);
   const [datesReviewExpanded, setDatesReviewExpanded] = useState(false);
 
-  // Save / Delete state
+  // Save / Delete / Cross-event color sync state
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dismissedAutoColorTitle, setDismissedAutoColorTitle] = useState('');
+  const [includePreviousYearsCheck, setIncludePreviousYearsCheck] = useState(false);
+  const [pendingPreSaveAutoAsk, setPendingPreSaveAutoAsk] = useState<{
+    payload: Omit<SchoolEventInput, 'schoolYear'>;
+    suggestedColor: string;
+    coloredCount: number;
+  } | null>(null);
+  const [pendingColorSync, setPendingColorSync] = useState<{
+    savedEventId: string;
+    title: string;
+    color: string;
+    currentYearMatchIds: string[];
+    includePrevious: boolean;
+    prevMatches: SchoolEventDoc[] | null;
+    prevLoading: boolean;
+    prevError: string | null;
+    applying: boolean;
+  } | null>(null);
 
   const editingEvent = useMemo(
     () => (selectedEventId ? schoolEvents.find((e) => e.id === selectedEventId) || null : null),
     [selectedEventId, schoolEvents]
   );
+
+  const cleanTitleLower = title.trim().toLowerCase();
+
+  const sameYearTitleMatches = useMemo(() => {
+    if (!cleanTitleLower) return [];
+    return schoolEvents.filter(
+      (ev) =>
+        ev.id !== editingEvent?.id &&
+        (ev.title || '').trim().toLowerCase() === cleanTitleLower
+    );
+  }, [schoolEvents, cleanTitleLower, editingEvent?.id]);
+
+  const suggestedExistingColorInfo = useMemo(() => {
+    if (sameYearTitleMatches.length === 0) return null;
+    const counts = new Map<string, number>();
+    let latestHex: string | null = null;
+    for (const ev of sameYearTitleMatches) {
+      const hex = normalizeSchoolEventHexColor(ev.color);
+      if (hex) {
+        counts.set(hex, (counts.get(hex) || 0) + 1);
+        latestHex = hex;
+      }
+    }
+    if (!latestHex) return null;
+    let bestHex = latestHex;
+    let bestCount = 0;
+    for (const [hex, cnt] of counts.entries()) {
+      if (cnt > bestCount) {
+        bestHex = hex;
+        bestCount = cnt;
+      }
+    }
+    const coloredCount = Array.from(counts.values()).reduce((sum, n) => sum + n, 0);
+    return { hex: bestHex, coloredCount };
+  }, [sameYearTitleMatches]);
 
   const loadDraftFromEvent = (ev: SchoolEventDoc | null, fallbackDate: string) => {
     setErrorMsg(null);
@@ -161,6 +235,10 @@ export function SchoolEventDrawer({
     setNewLinkUrl('');
     setTagError(null);
     setDatesReviewExpanded(false);
+    setDismissedAutoColorTitle('');
+    setIncludePreviousYearsCheck(false);
+    setPendingPreSaveAutoAsk(null);
+    setPendingColorSync(null);
 
     const clampedFallback =
       fallbackDate < bounds.minDate
@@ -174,6 +252,9 @@ export function SchoolEventDrawer({
       setTitle('');
       setLocation('');
       setSelectedTags([]);
+      setColor('');
+      setSliderHue(243);
+      setSliderLightness(46);
       setNotes('');
       setLinks([]);
       setDateMode('single');
@@ -198,6 +279,16 @@ export function SchoolEventDrawer({
     setTitle(ev.title || '');
     setLocation(ev.location || '');
     setSelectedTags(Array.isArray(ev.tags) ? [...ev.tags] : []);
+    const existingColor = normalizeSchoolEventHexColor(ev.color) || '';
+    setColor(existingColor);
+    if (existingColor) {
+      const hsl = hexToHsl(existingColor);
+      setSliderHue(hsl.h);
+      setSliderLightness(Math.max(28, Math.min(64, hsl.l)));
+    } else {
+      setSliderHue(243);
+      setSliderLightness(46);
+    }
     setNotes(ev.notes || '');
     setLinks(sanitizeLessonLinks(ev.links));
 
@@ -306,6 +397,13 @@ export function SchoolEventDrawer({
       setTitle(initialCopySourceEvent.title || '');
       setLocation(initialCopySourceEvent.location || '');
       setSelectedTags([...(initialCopySourceEvent.tags || [])]);
+      const copiedColor = normalizeSchoolEventHexColor(initialCopySourceEvent.color) || '';
+      setColor(copiedColor);
+      if (copiedColor) {
+        const hsl = hexToHsl(copiedColor);
+        setSliderHue(hsl.h);
+        setSliderLightness(Math.max(28, Math.min(64, hsl.l)));
+      }
       setNotes(initialCopySourceEvent.notes || '');
       setLinks(sanitizeLessonLinks(initialCopySourceEvent.links));
 
@@ -460,15 +558,40 @@ export function SchoolEventDrawer({
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving && !deleting && !tagSaving) {
+      if (
+        e.key === 'Escape' &&
+        !saving &&
+        !deleting &&
+        !tagSaving &&
+        !pendingColorSync?.applying
+      ) {
+        if (pendingPreSaveAutoAsk) {
+          setPendingPreSaveAutoAsk(null);
+          return;
+        }
+        if (pendingColorSync) {
+          setPendingColorSync(null);
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [open, saving, deleting, tagSaving, onClose]);
+  }, [open, saving, deleting, tagSaving, pendingPreSaveAutoAsk, pendingColorSync, onClose]);
 
   if (!open) return null;
+
+  const applyChosenColor = (hex: string) => {
+    const norm = normalizeSchoolEventHexColor(hex);
+    if (!norm) {
+      setColor('');
+      return;
+    }
+    setColor(norm);
+    const hsl = hexToHsl(norm);
+    setSliderHue(hsl.h);
+    setSliderLightness(Math.max(28, Math.min(64, hsl.l)));
+  };
 
   const activeDisplayDate = dateStr || singleDate || rangeStartDate || bounds.minDate;
   const nonStudentInfo = dateStr ? nonStudentMap.get(dateStr) : undefined;
@@ -576,6 +699,192 @@ export function SchoolEventDrawer({
     setLinkError(null);
   };
 
+  const executeSaveAndCheckColorSync = async (
+    payload: Omit<SchoolEventInput, 'schoolYear'>
+  ) => {
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      const originalColor = editingEvent
+        ? normalizeSchoolEventHexColor(editingEvent.color) || ''
+        : '';
+      const savedColor = normalizeSchoolEventHexColor(payload.color) || '';
+      const isAddingOrChangingColor = Boolean(savedColor && savedColor !== originalColor);
+
+      let savedEventId = editingEvent?.id || '';
+      if (editingEvent) {
+        await onUpdateEvent(editingEvent.id, payload);
+      } else {
+        savedEventId = await onCreateEvent(payload);
+        if (initialCopySourceEvent && onJumpToDate && payload.dates[0]) {
+          onJumpToDate(payload.dates[0]);
+        }
+      }
+
+      if (isAddingOrChangingColor && onBulkUpdateEventColor) {
+        const targetLower = payload.title.trim().toLowerCase();
+        const currentYearMatchIds = schoolEvents
+          .filter(
+            (ev) =>
+              ev.id !== savedEventId &&
+              (ev.title || '').trim().toLowerCase() === targetLower &&
+              (normalizeSchoolEventHexColor(ev.color) || '') !== savedColor
+          )
+          .map((ev) => ev.id);
+
+        if (
+          includePreviousYearsCheck &&
+          hasPreviousSchoolYears &&
+          onFetchPreviousYearMatchingEvents
+        ) {
+          let prevFiltered: SchoolEventDoc[] = [];
+          let prevLookupError: string | null = null;
+          try {
+            const prevRaw = await onFetchPreviousYearMatchingEvents(payload.title);
+            prevFiltered = prevRaw.filter(
+              (ev) => (normalizeSchoolEventHexColor(ev.color) || '') !== savedColor
+            );
+          } catch (prevErr) {
+            prevLookupError =
+              prevErr instanceof Error
+                ? prevErr.message
+                : 'Unable to check previous school years.';
+          }
+          if (
+            currentYearMatchIds.length > 0 ||
+            prevFiltered.length > 0 ||
+            prevLookupError !== null
+          ) {
+            setPendingPreSaveAutoAsk(null);
+            setPendingColorSync({
+              savedEventId,
+              title: payload.title,
+              color: savedColor,
+              currentYearMatchIds,
+              includePrevious: true,
+              prevMatches: prevLookupError ? null : prevFiltered,
+              prevLoading: false,
+              prevError: prevLookupError,
+              applying: false,
+            });
+            return;
+          }
+        } else if (currentYearMatchIds.length > 0) {
+          setPendingPreSaveAutoAsk(null);
+          setPendingColorSync({
+            savedEventId,
+            title: payload.title,
+            color: savedColor,
+            currentYearMatchIds,
+            includePrevious: false,
+            prevMatches: null,
+            prevLoading: false,
+            prevError: null,
+            applying: false,
+          });
+          return;
+        }
+      }
+
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save school event.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleSyncPreviousYears = async (checked: boolean) => {
+    if (!pendingColorSync) return;
+    if (!checked) {
+      setPendingColorSync((prev) =>
+        prev ? { ...prev, includePrevious: false, prevError: null } : null
+      );
+      return;
+    }
+    if (pendingColorSync.prevMatches !== null) {
+      setPendingColorSync((prev) =>
+        prev ? { ...prev, includePrevious: true, prevError: null } : null
+      );
+      return;
+    }
+    if (!onFetchPreviousYearMatchingEvents) return;
+
+    const targetTitle = pendingColorSync.title;
+    const targetColor = pendingColorSync.color;
+    setPendingColorSync((prev) =>
+      prev ? { ...prev, includePrevious: true, prevLoading: true, prevError: null } : null
+    );
+    try {
+      const prevRaw = await onFetchPreviousYearMatchingEvents(targetTitle);
+      const prevFiltered = prevRaw.filter(
+        (ev) => (normalizeSchoolEventHexColor(ev.color) || '') !== targetColor
+      );
+      setPendingColorSync((prev) =>
+        prev
+          ? {
+              ...prev,
+              prevMatches: prevFiltered,
+              prevLoading: false,
+              prevError: null,
+            }
+          : null
+      );
+    } catch (err) {
+      setPendingColorSync((prev) =>
+        prev
+          ? {
+              ...prev,
+              prevLoading: false,
+              prevError:
+                err instanceof Error
+                  ? err.message
+                  : 'Unable to check previous school years.',
+            }
+          : null
+      );
+    }
+  };
+
+  const handleConfirmBulkColorSync = async () => {
+    if (!pendingColorSync || !onBulkUpdateEventColor) return;
+    const prevIds =
+      pendingColorSync.includePrevious && pendingColorSync.prevMatches
+        ? pendingColorSync.prevMatches.map((ev) => ev.id)
+        : [];
+    const allIds = [...pendingColorSync.currentYearMatchIds, ...prevIds];
+    if (allIds.length === 0) {
+      setPendingColorSync(null);
+      onClose();
+      return;
+    }
+    setPendingColorSync((prev) =>
+      prev ? { ...prev, applying: true, prevError: null } : null
+    );
+    try {
+      await onBulkUpdateEventColor(
+        allIds,
+        pendingColorSync.color,
+        prevIds.length > 0
+      );
+      setPendingColorSync(null);
+      onClose();
+    } catch (err) {
+      setPendingColorSync((prev) =>
+        prev
+          ? {
+              ...prev,
+              applying: false,
+              prevError:
+                err instanceof Error
+                  ? err.message
+                  : 'Unable to apply color to matching events.',
+            }
+          : null
+      );
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit) return;
@@ -618,30 +927,32 @@ export function SchoolEventDrawer({
       return;
     }
 
-    setSaving(true);
-    try {
-      const payload: Omit<SchoolEventInput, 'schoolYear'> = {
-        title: cleanTitle,
-        location: location.trim(),
-        tags: selectedTags,
-        links: finalLinks,
-        notes: notes.trim(),
-        dates: computedRangeDates,
-      };
-      if (editingEvent) {
-        await onUpdateEvent(editingEvent.id, payload);
-      } else {
-        await onCreateEvent(payload);
-        if (initialCopySourceEvent && onJumpToDate && computedRangeDates[0]) {
-          onJumpToDate(computedRangeDates[0]);
-        }
-      }
-      onClose();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save school event.');
-    } finally {
-      setSaving(false);
+    const activeHex = normalizeSchoolEventHexColor(color) || undefined;
+    const payload: Omit<SchoolEventInput, 'schoolYear'> = {
+      title: cleanTitle,
+      location: location.trim(),
+      tags: selectedTags,
+      color: activeHex,
+      links: finalLinks,
+      notes: notes.trim(),
+      dates: computedRangeDates,
+    };
+
+    if (
+      !editingEvent &&
+      !activeHex &&
+      suggestedExistingColorInfo &&
+      cleanTitle.toLowerCase() !== dismissedAutoColorTitle
+    ) {
+      setPendingPreSaveAutoAsk({
+        payload,
+        suggestedColor: suggestedExistingColorInfo.hex,
+        coloredCount: suggestedExistingColorInfo.coloredCount,
+      });
+      return;
     }
+
+    await executeSaveAndCheckColorSync(payload);
   };
 
   const handleDeleteWholeEvent = async () => {
@@ -672,6 +983,7 @@ export function SchoolEventDrawer({
         title: editingEvent.title,
         location: editingEvent.location || '',
         tags: editingEvent.tags || [],
+        color: normalizeSchoolEventHexColor(editingEvent.color) || undefined,
         links: editingEvent.links || [],
         notes: editingEvent.notes || '',
         dates: remaining,
@@ -684,11 +996,19 @@ export function SchoolEventDrawer({
     }
   };
 
+  const isMutationBusy =
+    saving || deleting || tagSaving || Boolean(pendingColorSync?.applying);
+
+  const handleSafeClose = () => {
+    if (isMutationBusy) return;
+    onClose();
+  };
+
   return (
     <div className="no-print fixed inset-0 z-50 flex justify-end">
       <div
         className="fixed inset-0 bg-slate-900/40"
-        onClick={onClose}
+        onClick={handleSafeClose}
         aria-hidden="true"
       />
 
@@ -706,14 +1026,18 @@ export function SchoolEventDrawer({
                 <CalendarDays className="w-3 h-3" />
                 School Calendar · {yearConfig.label}
               </span>
-              {initialCopySourceEvent && (
+              {initialCopySourceEvent && !pendingColorSync && (
                 <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-bold">
                   Copy from Prior Year
                 </span>
               )}
             </div>
             <h2 className="mt-1.5 text-base font-bold text-slate-900">
-              {viewMode === 'list'
+              {pendingColorSync
+                ? 'Apply Color to Matching Events'
+                : pendingPreSaveAutoAsk
+                ? 'Match Existing Event Color?'
+                : viewMode === 'list'
                 ? formatLongDate(activeDisplayDate)
                 : editingEvent
                 ? canEdit
@@ -725,7 +1049,7 @@ export function SchoolEventDrawer({
                 ? `Add Event · ${formatShortDate(dateStr)}`
                 : 'Add School Event'}
             </h2>
-            {viewMode === 'list' && (
+            {viewMode === 'list' && !pendingColorSync && !pendingPreSaveAutoAsk && (
               <p className="text-xs text-slate-500 mt-0.5">
                 {dayEvents.length} {dayEvents.length === 1 ? 'event' : 'events'} scheduled
               </p>
@@ -734,9 +1058,10 @@ export function SchoolEventDrawer({
 
           <button
             type="button"
-            onClick={onClose}
+            disabled={isMutationBusy}
+            onClick={handleSafeClose}
             aria-label="Close drawer"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-5 h-5" />
           </button>
@@ -802,12 +1127,13 @@ export function SchoolEventDrawer({
                   </div>
 
                   {dayEvents.map((ev) => {
-                    const primaryTheme = getSchoolEventTagTheme(ev.tags[0] || '');
+                    const visuals = getSchoolEventVisuals(ev);
                     const isMulti = ev.dates.length > 1;
                     return (
                       <div
                         key={ev.id}
-                        className={`rounded-xl border p-3.5 transition-colors space-y-2 ${primaryTheme.cardClasses}`}
+                        style={visuals.cardStyle}
+                        className={`rounded-xl border p-3.5 transition-colors space-y-2 ${visuals.cardClasses}`}
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 space-y-1.5">
@@ -889,10 +1215,14 @@ export function SchoolEventDrawer({
             </div>
           )}
 
-          {/* Event Form or Read-Only Details View */}
+          {/* Event Form, Confirmation Prompts, or Read-Only Details View */}
           {viewMode === 'form' && (
             <>
-              {dateStr && dayEvents.length > 0 && !initialCopySourceEvent && (
+              {dateStr &&
+                dayEvents.length > 0 &&
+                !initialCopySourceEvent &&
+                !pendingPreSaveAutoAsk &&
+                !pendingColorSync && (
                 <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-100">
                   <button
                     type="button"
@@ -925,8 +1255,8 @@ export function SchoolEventDrawer({
 
               {!canEdit && editingEvent ? (
                 <div className="space-y-4">
-                  {editingEvent.tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
+                  {(editingEvent.tags.length > 0 || editingEvent.color) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {editingEvent.tags.map((tag) => {
                         const tTheme = getSchoolEventTagTheme(tag);
                         return (
@@ -938,6 +1268,18 @@ export function SchoolEventDrawer({
                           </span>
                         );
                       })}
+                      {normalizeSchoolEventHexColor(editingEvent.color) && (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{
+                              backgroundColor:
+                                normalizeSchoolEventHexColor(editingEvent.color) || undefined,
+                            }}
+                          />
+                          Highlight color
+                        </span>
+                      )}
                     </div>
                   )}
 
@@ -1003,6 +1345,259 @@ export function SchoolEventDrawer({
                       Last updated by {editingEvent.updatedBy}
                     </p>
                   )}
+                </div>
+              ) : pendingPreSaveAutoAsk ? (
+                <div className="space-y-4">
+                  {(() => {
+                    const matchedVisuals = getSchoolEventVisuals({
+                      tags: pendingPreSaveAutoAsk.payload.tags,
+                      color: pendingPreSaveAutoAsk.suggestedColor,
+                    });
+                    return (
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3.5">
+                        <div className="flex items-start gap-2.5">
+                          <span
+                            className="w-4 h-4 rounded-full shrink-0 mt-0.5 ring-1 ring-black/15"
+                            style={{ backgroundColor: pendingPreSaveAutoAsk.suggestedColor }}
+                          />
+                          <div className="space-y-1">
+                            <h3 className="text-sm font-bold text-slate-900">
+                              Use the same color as other “{pendingPreSaveAutoAsk.payload.title}” events?
+                            </h3>
+                            <p className="text-xs text-slate-600 leading-relaxed">
+                              {pendingPreSaveAutoAsk.coloredCount}{' '}
+                              {pendingPreSaveAutoAsk.coloredCount === 1
+                                ? 'other event'
+                                : 'other events'}{' '}
+                              named “{pendingPreSaveAutoAsk.payload.title}” in{' '}
+                              {yearConfig.label} already{' '}
+                              {pendingPreSaveAutoAsk.coloredCount === 1 ? 'uses' : 'use'} this
+                              highlight color.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div
+                          style={matchedVisuals.cardStyle}
+                          className={`rounded-lg border px-3 py-2 text-xs font-semibold text-slate-900 flex items-center gap-2 ${matchedVisuals.cardClasses}`}
+                        >
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${matchedVisuals.dotClass}`}
+                            style={matchedVisuals.dotStyle}
+                          />
+                          <span className="truncate">{pendingPreSaveAutoAsk.payload.title}</span>
+                        </div>
+
+                        {errorMsg && (
+                          <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+                            {errorMsg}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => {
+                              setErrorMsg(null);
+                              setPendingPreSaveAutoAsk(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                            Back
+                          </button>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => {
+                                setDismissedAutoColorTitle(
+                                  pendingPreSaveAutoAsk.payload.title.trim().toLowerCase()
+                                );
+                                void executeSaveAndCheckColorSync(pendingPreSaveAutoAsk.payload);
+                              }}
+                              className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                            >
+                              {saving ? 'Saving...' : 'No, save without color'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => {
+                                applyChosenColor(pendingPreSaveAutoAsk.suggestedColor);
+                                void executeSaveAndCheckColorSync({
+                                  ...pendingPreSaveAutoAsk.payload,
+                                  color: pendingPreSaveAutoAsk.suggestedColor,
+                                });
+                              }}
+                              className="px-3.5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs cursor-pointer disabled:opacity-50"
+                            >
+                              {saving ? 'Saving...' : 'Yes, apply color & save'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : pendingColorSync ? (
+                <div className="space-y-4">
+                  {(() => {
+                    const syncVisuals = getSchoolEventVisuals({
+                      tags: selectedTags,
+                      color: pendingColorSync.color,
+                    });
+                    const prevCount =
+                      pendingColorSync.includePrevious && pendingColorSync.prevMatches
+                        ? pendingColorSync.prevMatches.length
+                        : 0;
+                    const totalCount =
+                      pendingColorSync.currentYearMatchIds.length + prevCount;
+                    const prevYearsSummary =
+                      pendingColorSync.prevMatches && pendingColorSync.prevMatches.length > 0
+                        ? Array.from(
+                            new Set(
+                              pendingColorSync.prevMatches.map((ev) =>
+                                ev.schoolYear.replace('-', '–')
+                              )
+                            )
+                          ).join(', ')
+                        : '';
+
+                    return (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-4">
+                        <div className="space-y-2">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                            <Check className="w-3 h-3" />
+                            Event saved
+                          </span>
+                          <h3 className="text-sm font-bold text-slate-900">
+                            Apply this color to all “{pendingColorSync.title}” events?
+                          </h3>
+                          <p className="text-xs text-slate-600 leading-relaxed">
+                            {pendingColorSync.currentYearMatchIds.length > 0 ? (
+                              <>
+                                Found{' '}
+                                <strong className="text-slate-900">
+                                  {pendingColorSync.currentYearMatchIds.length}
+                                </strong>{' '}
+                                other “{pendingColorSync.title}”{' '}
+                                {pendingColorSync.currentYearMatchIds.length === 1
+                                  ? 'event'
+                                  : 'events'}{' '}
+                                in {yearConfig.label} (past, present, and upcoming).
+                              </>
+                            ) : (
+                              <>
+                                No other “{pendingColorSync.title}” events in{' '}
+                                {yearConfig.label} need updating.
+                              </>
+                            )}
+                          </p>
+                        </div>
+
+                        <div
+                          style={syncVisuals.cardStyle}
+                          className={`rounded-lg border px-3 py-2 text-xs font-semibold text-slate-900 flex items-center gap-2 ${syncVisuals.cardClasses}`}
+                        >
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${syncVisuals.dotClass}`}
+                            style={syncVisuals.dotStyle}
+                          />
+                          <span className="truncate">{pendingColorSync.title}</span>
+                        </div>
+
+                        {hasPreviousSchoolYears && onFetchPreviousYearMatchingEvents && (
+                          <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5">
+                            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pendingColorSync.includePrevious}
+                                disabled={
+                                  pendingColorSync.prevLoading || pendingColorSync.applying
+                                }
+                                onChange={(e) =>
+                                  void handleToggleSyncPreviousYears(e.target.checked)
+                                }
+                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                              />
+                              Also include all previous school years
+                            </label>
+
+                            {pendingColorSync.prevLoading ? (
+                              <p className="text-[11px] text-slate-500 flex items-center gap-1.5 pl-6">
+                                <Loader2 className="w-3 h-3 animate-spin text-indigo-600" />
+                                Checking previous school years...
+                              </p>
+                            ) : pendingColorSync.includePrevious &&
+                              pendingColorSync.prevMatches !== null ? (
+                              <p className="text-[11px] text-slate-600 pl-6">
+                                {pendingColorSync.prevMatches.length > 0 ? (
+                                  <>
+                                    Found{' '}
+                                    <strong className="text-slate-900">
+                                      {pendingColorSync.prevMatches.length}
+                                    </strong>{' '}
+                                    matching{' '}
+                                    {pendingColorSync.prevMatches.length === 1
+                                      ? 'event'
+                                      : 'events'}{' '}
+                                    in previous years ({prevYearsSummary}).
+                                  </>
+                                ) : (
+                                  'No matching events needing this color in previous years.'
+                                )}
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-slate-500 pl-6">
+                                Keeps earlier school years visually consistent when looking back.
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {pendingColorSync.prevError && (
+                          <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+                            {pendingColorSync.prevError}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={pendingColorSync.applying}
+                            onClick={() => {
+                              setPendingColorSync(null);
+                              onClose();
+                            }}
+                            className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                          >
+                            Only this event
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              totalCount === 0 ||
+                              pendingColorSync.prevLoading ||
+                              pendingColorSync.applying
+                            }
+                            onClick={() => void handleConfirmBulkColorSync()}
+                            className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs cursor-pointer disabled:opacity-50"
+                          >
+                            {pendingColorSync.applying
+                              ? 'Applying...'
+                              : totalCount > 0
+                              ? `Apply to all ${totalCount} matching ${
+                                  totalCount === 1 ? 'event' : 'events'
+                                }`
+                              : 'No other matches'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <form id="school-event-form" onSubmit={handleSave} className="space-y-5">
@@ -1121,6 +1716,227 @@ export function SchoolEventDrawer({
                     </div>
                     {tagError && <p className="text-xs text-red-700 font-medium">{tagError}</p>}
                   </div>
+
+                  {/* Highlight Color (Premade + Sliding Gradient) */}
+                  {(() => {
+                    const activeColor = normalizeSchoolEventHexColor(color) || '';
+                    const previewVisuals = getSchoolEventVisuals({
+                      tags: selectedTags,
+                      color: activeColor || undefined,
+                    });
+                    const autoTheme = getPrimarySchoolEventTheme(selectedTags);
+                    const sliderThumbHex =
+                      activeColor || hslToHex(sliderHue, 78, sliderLightness);
+                    const toneStartHex = hslToHex(sliderHue, 78, 28);
+                    const toneMidHex = hslToHex(sliderHue, 78, 46);
+                    const toneEndHex = hslToHex(sliderHue, 78, 64);
+
+                    return (
+                      <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <Palette className="w-3.5 h-3.5 text-slate-500" />
+                            Highlight Color{' '}
+                            <span className="text-slate-400 font-normal">
+                              (optional)
+                            </span>
+                          </label>
+
+                          <div
+                            style={previewVisuals.cardStyle}
+                            className={`px-2.5 py-0.5 rounded-md border text-[11px] font-semibold text-slate-900 truncate max-w-[200px] flex items-center gap-1.5 ${previewVisuals.cardClasses}`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${previewVisuals.dotClass}`}
+                              style={previewVisuals.dotStyle}
+                            />
+                            <span className="truncate">
+                              {title.trim() || 'Event preview'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Auto + Premade Swatches */}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setColor('')}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer ${
+                              !activeColor
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                !activeColor ? 'ring-1 ring-white/70 ' : ''
+                              }${autoTheme.dotClass}`}
+                            />
+                            {selectedTags.length > 0 ? 'Auto (by tag)' : 'Default'}
+                          </button>
+
+                          {SCHOOL_EVENT_COLOR_PRESETS.map((preset) => {
+                            const selected = activeColor === preset.hex;
+                            return (
+                              <button
+                                key={preset.hex}
+                                type="button"
+                                title={preset.label}
+                                aria-label={`Select ${preset.label} color`}
+                                aria-pressed={selected}
+                                onClick={() => {
+                                  if (selected) {
+                                    setColor('');
+                                    return;
+                                  }
+                                  setColor(preset.hex);
+                                  const hsl = hexToHsl(preset.hex);
+                                  setSliderHue(hsl.h);
+                                  setSliderLightness(Math.max(28, Math.min(64, hsl.l)));
+                                }}
+                                style={{ backgroundColor: preset.hex }}
+                                className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-transform hover:scale-110 cursor-pointer ${
+                                  selected
+                                    ? 'ring-2 ring-offset-2 ring-slate-900 scale-105'
+                                    : 'ring-1 ring-black/15'
+                                }`}
+                              >
+                                {selected && (
+                                  <Check className="w-3.5 h-3.5 text-white drop-shadow-xs" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Sliding Gradient Picker */}
+                        <div className="pt-1.5 border-t border-slate-200/75 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-slate-600">
+                              Custom gradient
+                            </span>
+                            {activeColor && (
+                              <button
+                                type="button"
+                                onClick={() => setColor('')}
+                                className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                              >
+                                Reset to default
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                            <div className="space-y-1">
+                              <input
+                                type="range"
+                                aria-label="Custom color hue gradient"
+                                min={0}
+                                max={360}
+                                value={sliderHue}
+                                onChange={(e) => {
+                                  const nextHue = Number(e.target.value);
+                                  setSliderHue(nextHue);
+                                  setColor(hslToHex(nextHue, 78, sliderLightness));
+                                }}
+                                style={{ '--thumb-color': sliderThumbHex } as CSSProperties}
+                                className="hue-gradient-slider w-full h-3 rounded-full cursor-pointer border border-slate-300/80"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <input
+                                type="range"
+                                aria-label="Custom color shade gradient"
+                                min={28}
+                                max={64}
+                                value={sliderLightness}
+                                onChange={(e) => {
+                                  const nextL = Number(e.target.value);
+                                  setSliderLightness(nextL);
+                                  setColor(hslToHex(sliderHue, 78, nextL));
+                                }}
+                                style={
+                                  {
+                                    '--thumb-color': sliderThumbHex,
+                                    '--tone-gradient': `linear-gradient(to right, ${toneStartHex}, ${toneMidHex}, ${toneEndHex})`,
+                                  } as CSSProperties
+                                }
+                                className="tone-gradient-slider w-full h-3 rounded-full cursor-pointer border border-slate-300/80"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Auto-ask inline suggestion when creating a new event matching existing colored events */}
+                        {!editingEvent &&
+                          !activeColor &&
+                          suggestedExistingColorInfo &&
+                          cleanTitleLower !== dismissedAutoColorTitle && (
+                            <div className="rounded-lg border border-indigo-200 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-3 h-3 rounded-full shrink-0 ring-1 ring-black/15"
+                                  style={{
+                                    backgroundColor: suggestedExistingColorInfo.hex,
+                                  }}
+                                />
+                                <span className="text-xs text-slate-800">
+                                  Use the same color as{' '}
+                                  <strong className="font-semibold">
+                                    {suggestedExistingColorInfo.coloredCount}
+                                  </strong>{' '}
+                                  other “{title.trim()}”{' '}
+                                  {suggestedExistingColorInfo.coloredCount === 1
+                                    ? 'event'
+                                    : 'events'}
+                                  ?
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    applyChosenColor(suggestedExistingColorInfo.hex)
+                                  }
+                                  className="px-2.5 py-1 text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md cursor-pointer"
+                                >
+                                  Use color
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDismissedAutoColorTitle(cleanTitleLower)
+                                  }
+                                  className="px-2 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer"
+                                >
+                                  Keep default
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                        {/* Optional check to include previous school years when saving a new/changed color */}
+                        {hasPreviousSchoolYears &&
+                          activeColor &&
+                          activeColor !==
+                            (editingEvent
+                              ? normalizeSchoolEventHexColor(editingEvent.color) || ''
+                              : '') && (
+                            <label className="flex items-center gap-2 pt-1 text-[11px] font-medium text-slate-600 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={includePreviousYearsCheck}
+                                onChange={(e) =>
+                                  setIncludePreviousYearsCheck(e.target.checked)
+                                }
+                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                              />
+                              Also check previous school years for matching events on save
+                            </label>
+                          )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Location */}
                   <div>
@@ -1733,6 +2549,7 @@ export function SchoolEventDrawer({
         </div>
 
         {/* Footer */}
+        {!pendingPreSaveAutoAsk && !pendingColorSync && (
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
           {viewMode === 'form' && canEdit ? (
             <>
@@ -1826,6 +2643,7 @@ export function SchoolEventDrawer({
             </div>
           )}
         </div>
+        )}
       </div>
     </div>
   );

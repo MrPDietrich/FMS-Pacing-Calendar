@@ -25,6 +25,7 @@ import {
   formatShortDate,
   getSchoolEventTagTheme,
   isCourseUsingTeacherSubCalendars,
+  normalizeSchoolEventHexColor,
   TEACHER_COLOR_THEMES,
 } from '../utils/calendarUtils';
 import { CourseComboBadge } from './CourseComboBadge';
@@ -875,6 +876,16 @@ export function GlobalSearchModal({
                         >
                           <div className="min-w-0 space-y-1">
                             <div className="flex items-center gap-2 flex-wrap">
+                              {normalizeSchoolEventHexColor(ev.color) && (
+                                <span
+                                  aria-hidden="true"
+                                  style={{
+                                    backgroundColor:
+                                      normalizeSchoolEventHexColor(ev.color) || undefined,
+                                  }}
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                />
+                              )}
                               <span className="text-xs font-bold text-indigo-700 tabular-nums">
                                 {item.scheduleLabel}
                               </span>

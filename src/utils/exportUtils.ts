@@ -21,6 +21,7 @@ import {
   entryHasAnyContent,
   formatShortDate,
   getQuarterForDate,
+  getSchoolEventVisuals,
   getStandardVerificationInfo,
   hasLabDayTag,
   isCourseUsingTeacherSubCalendars,
@@ -1028,8 +1029,17 @@ export async function exportSchoolCalendarToXlsx(ctx: SchoolExportContext): Prom
           color: { argb: cellInfo.isCurrentMonth ? 'FF0F172A' : 'FF64748B' },
         };
         const nsColor = nonStudent ? getTagExportColor(undefined, nonStudent) : null;
+        const firstCustomTint =
+          dayEvents
+            .map((ev) => getSchoolEventVisuals(ev).tintHex)
+            .find((hex) => hex !== null) ?? null;
+        const customArgb = firstCustomTint
+          ? `FF${firstCustomTint.slice(1).toUpperCase()}`
+          : null;
         const fillArgb = nsColor
           ? nsColor.argb
+          : customArgb
+          ? customArgb
           : dayEvents.length > 0
           ? 'FFEEF2FF'
           : cellInfo.isCurrentMonth
@@ -1171,12 +1181,21 @@ export async function exportSchoolCalendarToGoogleSheets(
         const nonStudent = nonStudentMap.get(cellInfo.dateStr);
         const text = buildSchoolEventCellText(cellInfo.dayNumber, dayEvents, nonStudent);
         const nsColor = nonStudent ? getTagExportColor(undefined, nonStudent) : null;
-        const defaultBg =
-          dayEvents.length > 0
-            ? { red: 0.933, green: 0.949, blue: 1 }
-            : cellInfo.isCurrentMonth
-            ? { red: 1, green: 1, blue: 1 }
-            : { red: 0.973, green: 0.98, blue: 0.988 };
+        const firstCustomRgb =
+          dayEvents
+            .map((ev) => getSchoolEventVisuals(ev).tintRgb)
+            .find((rgb) => rgb !== null) ?? null;
+        const defaultBg = firstCustomRgb
+          ? {
+              red: Number((firstCustomRgb.r / 255).toFixed(3)),
+              green: Number((firstCustomRgb.g / 255).toFixed(3)),
+              blue: Number((firstCustomRgb.b / 255).toFixed(3)),
+            }
+          : dayEvents.length > 0
+          ? { red: 0.933, green: 0.949, blue: 1 }
+          : cellInfo.isCurrentMonth
+          ? { red: 1, green: 1, blue: 1 }
+          : { red: 0.973, green: 0.98, blue: 0.988 };
 
         return makeSheetTextCell(text, {
           fontSize: 9,

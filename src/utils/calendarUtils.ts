@@ -1,5 +1,7 @@
+import type { CSSProperties } from 'react';
 import {
   DEFAULT_SCHOOL_CALENDAR_TAGS,
+  VALIDATION_LIMITS,
   type CalendarDoc,
   type CourseTeacherDoc,
   type CourseUnitDoc,
@@ -2411,6 +2413,201 @@ export function getSchoolEventTagTheme(tag: string): SchoolEventTagTheme {
 export function getPrimarySchoolEventTheme(tags: string[]): SchoolEventTagTheme {
   if (!tags || tags.length === 0) return DEFAULT_SCHOOL_EVENT_THEME;
   return getSchoolEventTagTheme(tags[0]);
+}
+
+export interface SchoolEventColorPreset {
+  hex: string;
+  label: string;
+}
+
+export const SCHOOL_EVENT_COLOR_PRESETS: SchoolEventColorPreset[] = [
+  { hex: '#4f46e5', label: 'Indigo' },
+  { hex: '#2563eb', label: 'Blue' },
+  { hex: '#0284c7', label: 'Sky' },
+  { hex: '#0d9488', label: 'Teal' },
+  { hex: '#059669', label: 'Emerald' },
+  { hex: '#d97706', label: 'Amber' },
+  { hex: '#ea580c', label: 'Orange' },
+  { hex: '#e11d48', label: 'Rose' },
+  { hex: '#7c3aed', label: 'Violet' },
+  { hex: '#475569', label: 'Slate' },
+];
+
+export interface RgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
+
+export function normalizeSchoolEventHexColor(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return VALIDATION_LIMITS.SCHOOL_EVENT_COLOR_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+export function hexToRgb(hex: string): RgbColor | null {
+  const norm = normalizeSchoolEventHexColor(hex);
+  if (!norm) return null;
+  return {
+    r: parseInt(norm.slice(1, 3), 16),
+    g: parseInt(norm.slice(3, 5), 16),
+    b: parseInt(norm.slice(5, 7), 16),
+  };
+}
+
+export function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return (
+    '#' +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((n) => n.toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+export function hslToHex(hue: number, saturation = 78, lightness = 46): string {
+  const h = ((hue % 360) + 360) % 360;
+  const s = Math.max(0, Math.min(100, saturation)) / 100;
+  const l = Math.max(0, Math.min(100, lightness)) / 100;
+
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+
+  let rPrime = 0;
+  let gPrime = 0;
+  let bPrime = 0;
+
+  if (h < 60) {
+    rPrime = c;
+    gPrime = x;
+  } else if (h < 120) {
+    rPrime = x;
+    gPrime = c;
+  } else if (h < 180) {
+    gPrime = c;
+    bPrime = x;
+  } else if (h < 240) {
+    gPrime = x;
+    bPrime = c;
+  } else if (h < 300) {
+    rPrime = x;
+    bPrime = c;
+  } else {
+    rPrime = c;
+    bPrime = x;
+  }
+
+  return rgbToHex((rPrime + m) * 255, (gPrime + m) * 255, (bPrime + m) * 255);
+}
+
+export function hexToHsl(hex: string): { h: number; s: number; l: number } {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return { h: 243, s: 78, l: 46 };
+  const r = rgb.r / 255;
+  const g = rgb.g / 255;
+  const b = rgb.b / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const d = max - min;
+
+  if (d === 0) {
+    return { h: 215, s: 0, l: Math.round(l * 100) };
+  }
+
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) {
+    h = (g - b) / d + (g < b ? 6 : 0);
+  } else if (max === g) {
+    h = (b - r) / d + 2;
+  } else {
+    h = (r - g) / d + 4;
+  }
+  return {
+    h: Math.round((h * 60) % 360),
+    s: Math.round(s * 100),
+    l: Math.round(l * 100),
+  };
+}
+
+function mixRgbWithWhite(rgb: RgbColor, colorRatio: number): RgbColor {
+  const w = 1 - colorRatio;
+  return {
+    r: Math.round(rgb.r * colorRatio + 255 * w),
+    g: Math.round(rgb.g * colorRatio + 255 * w),
+    b: Math.round(rgb.b * colorRatio + 255 * w),
+  };
+}
+
+export interface SchoolEventVisuals {
+  customHex: string | null;
+  cardClasses: string;
+  cardStyle?: CSSProperties;
+  dotClass: string;
+  dotStyle?: CSSProperties;
+  tintHex: string | null;
+  tintRgb: RgbColor | null;
+}
+
+export function getSchoolEventVisuals(
+  ev: Pick<SchoolEventDoc, 'tags' | 'color'>
+): SchoolEventVisuals {
+  const customHex = normalizeSchoolEventHexColor(ev.color);
+  const rgb = customHex ? hexToRgb(customHex) : null;
+
+  if (customHex && rgb) {
+    const luminance = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+    const borderSource: RgbColor =
+      luminance > 0.65
+        ? {
+            r: Math.round(rgb.r * 0.76),
+            g: Math.round(rgb.g * 0.76),
+            b: Math.round(rgb.b * 0.76),
+          }
+        : rgb;
+
+    const bgRgb = mixRgbWithWhite(rgb, 0.14);
+    const bgHoverRgb = mixRgbWithWhite(rgb, 0.22);
+    const borderRgb = mixRgbWithWhite(borderSource, 0.52);
+    const borderHoverRgb = mixRgbWithWhite(borderSource, 0.72);
+
+    const bgHex = rgbToHex(bgRgb.r, bgRgb.g, bgRgb.b);
+    const bgHoverHex = rgbToHex(bgHoverRgb.r, bgHoverRgb.g, bgHoverRgb.b);
+    const borderHex = rgbToHex(borderRgb.r, borderRgb.g, borderRgb.b);
+    const borderHoverHex = rgbToHex(
+      borderHoverRgb.r,
+      borderHoverRgb.g,
+      borderHoverRgb.b
+    );
+
+    return {
+      customHex,
+      cardClasses: 'school-event-custom-card',
+      cardStyle: {
+        '--ev-bg': bgHex,
+        '--ev-bg-hover': bgHoverHex,
+        '--ev-border': borderHex,
+        '--ev-border-hover': borderHoverHex,
+      } as CSSProperties,
+      dotClass: '',
+      dotStyle: { backgroundColor: customHex },
+      tintHex: bgHex,
+      tintRgb: bgRgb,
+    };
+  }
+
+  const theme = getPrimarySchoolEventTheme(ev.tags || []);
+  return {
+    customHex: null,
+    cardClasses: theme.cardClasses,
+    cardStyle: undefined,
+    dotClass: theme.dotClass,
+    dotStyle: undefined,
+    tintHex: null,
+    tintRgb: null,
+  };
 }
 
 export function buildSchoolEventsByDateMap(

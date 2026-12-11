@@ -56,6 +56,10 @@ service cloud.firestore {
       return m is string && m.size() == 7 && m.matches('^20[2-4][0-9]-(0[1-9]|1[0-2])$');
     }
 
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
     function isValidLabRoom(room) {
       return room in ['6th-lab', '7-8-lab'];
     }
@@ -506,7 +510,7 @@ service cloud.firestore {
           'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'schoolYear', 'title', 'location', 'tags', 'links', 'notes',
+          'id', 'schoolYear', 'title', 'location', 'tags', 'color', 'links', 'notes',
           'dates', 'startDate', 'endDate',
           'createdByUid', 'updatedBy', 'updatedByUid', 'updatedAt'
         ]) &&
@@ -518,6 +522,7 @@ service cloud.firestore {
         (data.tags.size() == 0 || (
           data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 40
         )) &&
+        (!('color' in data) || isValidHexColor(data.color)) &&
         (!('links' in data) || (
           data.links is list &&
           data.links.size() <= 8 &&
@@ -972,7 +977,7 @@ service cloud.firestore {
         incoming().schoolYear == existing().schoolYear &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'location', 'tags', 'links', 'notes', 'dates', 'startDate', 'endDate',
+          'title', 'location', 'tags', 'color', 'links', 'notes', 'dates', 'startDate', 'endDate',
           'updatedBy', 'updatedByUid', 'updatedAt'
         ]);
       allow delete: if (isAdmin() || isSchoolCalendarEditor()) && isValidId(eventId);
