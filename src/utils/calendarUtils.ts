@@ -2532,19 +2532,38 @@ export function hexToHsl(hex: string): { h: number; s: number; l: number } {
   };
 }
 
-function mixRgbWithWhite(rgb: RgbColor, colorRatio: number): RgbColor {
-  const w = 1 - colorRatio;
+function mixRgb(a: RgbColor, b: RgbColor, ratioB: number): RgbColor {
+  const ratioA = 1 - ratioB;
   return {
-    r: Math.round(rgb.r * colorRatio + 255 * w),
-    g: Math.round(rgb.g * colorRatio + 255 * w),
-    b: Math.round(rgb.b * colorRatio + 255 * w),
+    r: Math.round(a.r * ratioA + b.r * ratioB),
+    g: Math.round(a.g * ratioA + b.g * ratioB),
+    b: Math.round(a.b * ratioA + b.b * ratioB),
   };
+}
+
+function channelToLinear(c: number): number {
+  const s = c / 255;
+  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function getRelativeLuminance(rgb: RgbColor): number {
+  return (
+    0.2126 * channelToLinear(rgb.r) +
+    0.7152 * channelToLinear(rgb.g) +
+    0.0722 * channelToLinear(rgb.b)
+  );
 }
 
 export interface SchoolEventVisuals {
   customHex: string | null;
+  isDark: boolean;
   cardClasses: string;
   cardStyle?: CSSProperties;
+  titleClass: string;
+  metaClass: string;
+  iconClass: string;
+  notesClass: string;
+  linkClass: string;
   dotClass: string;
   dotStyle?: CSSProperties;
   tintHex: string | null;
@@ -2558,22 +2577,22 @@ export function getSchoolEventVisuals(
   const rgb = customHex ? hexToRgb(customHex) : null;
 
   if (customHex && rgb) {
-    const luminance = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
-    const borderSource: RgbColor =
-      luminance > 0.65
-        ? {
-            r: Math.round(rgb.r * 0.76),
-            g: Math.round(rgb.g * 0.76),
-            b: Math.round(rgb.b * 0.76),
-          }
-        : rgb;
+    const relLum = getRelativeLuminance(rgb);
+    const isDark = relLum <= 0.235;
+    const isUltraDark = relLum < 0.05;
+    const BLACK: RgbColor = { r: 0, g: 0, b: 0 };
+    const WHITE: RgbColor = { r: 255, g: 255, b: 255 };
 
-    const bgRgb = mixRgbWithWhite(rgb, 0.14);
-    const bgHoverRgb = mixRgbWithWhite(rgb, 0.22);
-    const borderRgb = mixRgbWithWhite(borderSource, 0.52);
-    const borderHoverRgb = mixRgbWithWhite(borderSource, 0.72);
+    const bgHoverRgb = isUltraDark
+      ? mixRgb(rgb, WHITE, 0.12)
+      : mixRgb(rgb, BLACK, 0.1);
+    const borderRgb = isUltraDark
+      ? mixRgb(rgb, WHITE, 0.22)
+      : mixRgb(rgb, BLACK, 0.18);
+    const borderHoverRgb = isUltraDark
+      ? mixRgb(rgb, WHITE, 0.32)
+      : mixRgb(rgb, BLACK, 0.28);
 
-    const bgHex = rgbToHex(bgRgb.r, bgRgb.g, bgRgb.b);
     const bgHoverHex = rgbToHex(bgHoverRgb.r, bgHoverRgb.g, bgHoverRgb.b);
     const borderHex = rgbToHex(borderRgb.r, borderRgb.g, borderRgb.b);
     const borderHoverHex = rgbToHex(
@@ -2584,25 +2603,37 @@ export function getSchoolEventVisuals(
 
     return {
       customHex,
+      isDark,
       cardClasses: 'school-event-custom-card',
       cardStyle: {
-        '--ev-bg': bgHex,
+        '--ev-bg': customHex,
         '--ev-bg-hover': bgHoverHex,
         '--ev-border': borderHex,
         '--ev-border-hover': borderHoverHex,
       } as CSSProperties,
+      titleClass: isDark ? 'text-white' : 'text-slate-900',
+      metaClass: isDark ? 'text-white/85' : 'text-slate-600',
+      iconClass: isDark ? 'text-white/80' : 'text-slate-400',
+      notesClass: isDark ? 'text-white/90' : 'text-slate-700',
+      linkClass: isDark ? 'text-white' : 'text-indigo-700',
       dotClass: '',
       dotStyle: { backgroundColor: customHex },
-      tintHex: bgHex,
-      tintRgb: bgRgb,
+      tintHex: customHex,
+      tintRgb: rgb,
     };
   }
 
   const theme = getPrimarySchoolEventTheme(ev.tags || []);
   return {
     customHex: null,
+    isDark: false,
     cardClasses: theme.cardClasses,
     cardStyle: undefined,
+    titleClass: 'text-slate-900',
+    metaClass: 'text-slate-600',
+    iconClass: 'text-slate-400',
+    notesClass: 'text-slate-700',
+    linkClass: 'text-indigo-700',
     dotClass: theme.dotClass,
     dotStyle: undefined,
     tintHex: null,

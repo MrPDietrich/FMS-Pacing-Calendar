@@ -1029,12 +1029,12 @@ export async function exportSchoolCalendarToXlsx(ctx: SchoolExportContext): Prom
           color: { argb: cellInfo.isCurrentMonth ? 'FF0F172A' : 'FF64748B' },
         };
         const nsColor = nonStudent ? getTagExportColor(undefined, nonStudent) : null;
-        const firstCustomTint =
+        const firstCustomVisual =
           dayEvents
-            .map((ev) => getSchoolEventVisuals(ev).tintHex)
-            .find((hex) => hex !== null) ?? null;
-        const customArgb = firstCustomTint
-          ? `FF${firstCustomTint.slice(1).toUpperCase()}`
+            .map((ev) => getSchoolEventVisuals(ev))
+            .find((v) => v.tintHex !== null) ?? null;
+        const customArgb = firstCustomVisual?.tintHex
+          ? `FF${firstCustomVisual.tintHex.slice(1).toUpperCase()}`
           : null;
         const fillArgb = nsColor
           ? nsColor.argb
@@ -1045,6 +1045,10 @@ export async function exportSchoolCalendarToXlsx(ctx: SchoolExportContext): Prom
           : cellInfo.isCurrentMonth
           ? 'FFFFFFFF'
           : 'FFF8FAFC';
+
+        if (!nsColor && firstCustomVisual?.isDark) {
+          cell.font = { size: 9.5, color: { argb: 'FFFFFFFF' } };
+        }
 
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
         cell.border = {
@@ -1181,10 +1185,11 @@ export async function exportSchoolCalendarToGoogleSheets(
         const nonStudent = nonStudentMap.get(cellInfo.dateStr);
         const text = buildSchoolEventCellText(cellInfo.dayNumber, dayEvents, nonStudent);
         const nsColor = nonStudent ? getTagExportColor(undefined, nonStudent) : null;
-        const firstCustomRgb =
+        const firstCustomVisual =
           dayEvents
-            .map((ev) => getSchoolEventVisuals(ev).tintRgb)
-            .find((rgb) => rgb !== null) ?? null;
+            .map((ev) => getSchoolEventVisuals(ev))
+            .find((v) => v.tintRgb !== null) ?? null;
+        const firstCustomRgb = firstCustomVisual?.tintRgb ?? null;
         const defaultBg = firstCustomRgb
           ? {
               red: Number((firstCustomRgb.r / 255).toFixed(3)),
@@ -1200,9 +1205,12 @@ export async function exportSchoolCalendarToGoogleSheets(
         return makeSheetTextCell(text, {
           fontSize: 9,
           bg: toSheetsColor(nsColor, defaultBg),
-          fg: cellInfo.isCurrentMonth
-            ? { red: 0.059, green: 0.09, blue: 0.165 }
-            : { red: 0.392, green: 0.455, blue: 0.545 },
+          fg:
+            !nsColor && firstCustomVisual?.isDark
+              ? { red: 1, green: 1, blue: 1 }
+              : cellInfo.isCurrentMonth
+              ? { red: 0.059, green: 0.09, blue: 0.165 }
+              : { red: 0.392, green: 0.455, blue: 0.545 },
           bordered: true,
         });
       }),

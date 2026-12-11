@@ -128,6 +128,7 @@ export function SchoolEventDrawer({
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [color, setColor] = useState<string>('');
   const [sliderHue, setSliderHue] = useState<number>(243);
+  const [sliderSaturation, setSliderSaturation] = useState<number>(80);
   const [sliderLightness, setSliderLightness] = useState<number>(46);
   const [notes, setNotes] = useState('');
   const [links, setLinks] = useState<LessonLink[]>([]);
@@ -254,6 +255,7 @@ export function SchoolEventDrawer({
       setSelectedTags([]);
       setColor('');
       setSliderHue(243);
+      setSliderSaturation(80);
       setSliderLightness(46);
       setNotes('');
       setLinks([]);
@@ -284,9 +286,11 @@ export function SchoolEventDrawer({
     if (existingColor) {
       const hsl = hexToHsl(existingColor);
       setSliderHue(hsl.h);
-      setSliderLightness(Math.max(28, Math.min(64, hsl.l)));
+      setSliderSaturation(hsl.s);
+      setSliderLightness(Math.max(16, Math.min(86, hsl.l)));
     } else {
       setSliderHue(243);
+      setSliderSaturation(80);
       setSliderLightness(46);
     }
     setNotes(ev.notes || '');
@@ -402,7 +406,8 @@ export function SchoolEventDrawer({
       if (copiedColor) {
         const hsl = hexToHsl(copiedColor);
         setSliderHue(hsl.h);
-        setSliderLightness(Math.max(28, Math.min(64, hsl.l)));
+        setSliderSaturation(hsl.s);
+        setSliderLightness(Math.max(16, Math.min(86, hsl.l)));
       }
       setNotes(initialCopySourceEvent.notes || '');
       setLinks(sanitizeLessonLinks(initialCopySourceEvent.links));
@@ -590,7 +595,8 @@ export function SchoolEventDrawer({
     setColor(norm);
     const hsl = hexToHsl(norm);
     setSliderHue(hsl.h);
-    setSliderLightness(Math.max(28, Math.min(64, hsl.l)));
+    setSliderSaturation(hsl.s);
+    setSliderLightness(Math.max(16, Math.min(86, hsl.l)));
   };
 
   const activeDisplayDate = dateStr || singleDate || rangeStartDate || bounds.minDate;
@@ -1152,7 +1158,7 @@ export function SchoolEventDrawer({
                                 })}
                               </div>
                             )}
-                            <h3 className="text-sm font-bold text-slate-900 leading-snug">
+                            <h3 className={`text-sm font-bold ${visuals.titleClass} leading-snug`}>
                               {ev.title}
                             </h3>
                           </div>
@@ -1170,23 +1176,23 @@ export function SchoolEventDrawer({
                           </button>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                        <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${visuals.metaClass}`}>
                           {isMulti && (
-                            <span className="inline-flex items-center gap-1 font-medium text-slate-700 tabular-nums">
-                              <CalendarRange className="w-3.5 h-3.5 text-slate-500" />
+                            <span className={`inline-flex items-center gap-1 font-medium ${visuals.metaClass} tabular-nums`}>
+                              <CalendarRange className={`w-3.5 h-3.5 ${visuals.iconClass}`} />
                               {analyzeSchoolEventSchedule(ev.dates, nonStudentDateSet).summaryLabel}
                             </span>
                           )}
                           {ev.location && (
-                            <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                              <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                            <span className={`inline-flex items-center gap-1 font-medium ${visuals.metaClass}`}>
+                              <MapPin className={`w-3.5 h-3.5 ${visuals.iconClass}`} />
                               {ev.location}
                             </span>
                           )}
                         </div>
 
                         {ev.notes && (
-                          <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                          <p className={`text-xs ${visuals.notesClass} whitespace-pre-wrap leading-relaxed`}>
                             {ev.notes}
                           </p>
                         )}
@@ -1379,10 +1385,14 @@ export function SchoolEventDrawer({
 
                         <div
                           style={matchedVisuals.cardStyle}
-                          className={`rounded-lg border px-3 py-2 text-xs font-semibold text-slate-900 flex items-center gap-2 ${matchedVisuals.cardClasses}`}
+                          className={`rounded-lg border px-3 py-2 text-xs font-semibold flex items-center gap-2 ${matchedVisuals.titleClass} ${matchedVisuals.cardClasses}`}
                         >
                           <span
-                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${matchedVisuals.dotClass}`}
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                              matchedVisuals.isDark
+                                ? 'ring-1 ring-white/75'
+                                : 'ring-1 ring-black/15'
+                            } ${matchedVisuals.dotClass}`}
                             style={matchedVisuals.dotStyle}
                           />
                           <span className="truncate">{pendingPreSaveAutoAsk.payload.title}</span>
@@ -1500,10 +1510,14 @@ export function SchoolEventDrawer({
 
                         <div
                           style={syncVisuals.cardStyle}
-                          className={`rounded-lg border px-3 py-2 text-xs font-semibold text-slate-900 flex items-center gap-2 ${syncVisuals.cardClasses}`}
+                          className={`rounded-lg border px-3 py-2 text-xs font-semibold flex items-center gap-2 ${syncVisuals.titleClass} ${syncVisuals.cardClasses}`}
                         >
                           <span
-                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${syncVisuals.dotClass}`}
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                              syncVisuals.isDark
+                                ? 'ring-1 ring-white/75'
+                                : 'ring-1 ring-black/15'
+                            } ${syncVisuals.dotClass}`}
                             style={syncVisuals.dotStyle}
                           />
                           <span className="truncate">{pendingColorSync.title}</span>
@@ -1717,7 +1731,7 @@ export function SchoolEventDrawer({
                     {tagError && <p className="text-xs text-red-700 font-medium">{tagError}</p>}
                   </div>
 
-                  {/* Highlight Color (Premade + Sliding Gradient) */}
+                  {/* Highlight Color (Premade + Sliding Gradient + Exact Color Picker) */}
                   {(() => {
                     const activeColor = normalizeSchoolEventHexColor(color) || '';
                     const previewVisuals = getSchoolEventVisuals({
@@ -1726,10 +1740,11 @@ export function SchoolEventDrawer({
                     });
                     const autoTheme = getPrimarySchoolEventTheme(selectedTags);
                     const sliderThumbHex =
-                      activeColor || hslToHex(sliderHue, 78, sliderLightness);
-                    const toneStartHex = hslToHex(sliderHue, 78, 28);
-                    const toneMidHex = hslToHex(sliderHue, 78, 46);
-                    const toneEndHex = hslToHex(sliderHue, 78, 64);
+                      activeColor ||
+                      hslToHex(sliderHue, sliderSaturation, sliderLightness);
+                    const toneStartHex = hslToHex(sliderHue, sliderSaturation, 16);
+                    const toneMidHex = hslToHex(sliderHue, sliderSaturation, 48);
+                    const toneEndHex = hslToHex(sliderHue, sliderSaturation, 86);
 
                     return (
                       <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
@@ -1744,10 +1759,14 @@ export function SchoolEventDrawer({
 
                           <div
                             style={previewVisuals.cardStyle}
-                            className={`px-2.5 py-0.5 rounded-md border text-[11px] font-semibold text-slate-900 truncate max-w-[200px] flex items-center gap-1.5 ${previewVisuals.cardClasses}`}
+                            className={`px-2.5 py-0.5 rounded-md border text-[11px] font-semibold truncate max-w-[200px] flex items-center gap-1.5 ${previewVisuals.titleClass} ${previewVisuals.cardClasses}`}
                           >
                             <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${previewVisuals.dotClass}`}
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                previewVisuals.isDark
+                                  ? 'ring-1 ring-white/75'
+                                  : 'ring-1 ring-black/15'
+                              } ${previewVisuals.dotClass}`}
                               style={previewVisuals.dotStyle}
                             />
                             <span className="truncate">
@@ -1789,10 +1808,7 @@ export function SchoolEventDrawer({
                                     setColor('');
                                     return;
                                   }
-                                  setColor(preset.hex);
-                                  const hsl = hexToHsl(preset.hex);
-                                  setSliderHue(hsl.h);
-                                  setSliderLightness(Math.max(28, Math.min(64, hsl.l)));
+                                  applyChosenColor(preset.hex);
                                 }}
                                 style={{ backgroundColor: preset.hex }}
                                 className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-transform hover:scale-110 cursor-pointer ${
@@ -1809,25 +1825,40 @@ export function SchoolEventDrawer({
                           })}
                         </div>
 
-                        {/* Sliding Gradient Picker */}
+                        {/* Sliding Gradient + Exact Color Picker */}
                         <div className="pt-1.5 border-t border-slate-200/75 space-y-2">
                           <div className="flex items-center justify-between gap-2 text-[11px]">
                             <span className="font-semibold text-slate-600">
-                              Custom gradient
+                              Custom gradient &amp; shade
                             </span>
-                            {activeColor && (
-                              <button
-                                type="button"
-                                onClick={() => setColor('')}
-                                className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
-                              >
-                                Reset to default
-                              </button>
-                            )}
+                            <div className="flex items-center gap-2.5">
+                              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer">
+                                <span>Exact</span>
+                                <input
+                                  type="color"
+                                  aria-label="Pick exact custom color"
+                                  value={activeColor || sliderThumbHex}
+                                  onChange={(e) => applyChosenColor(e.target.value)}
+                                  className="w-6 h-5 p-0 border border-slate-300 rounded cursor-pointer bg-transparent"
+                                />
+                              </label>
+                              {activeColor && (
+                                <button
+                                  type="button"
+                                  onClick={() => setColor('')}
+                                  className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                                >
+                                  Reset to default
+                                </button>
+                              )}
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
                             <div className="space-y-1">
+                              <div className="text-[10px] font-medium text-slate-500">
+                                Hue
+                              </div>
                               <input
                                 type="range"
                                 aria-label="Custom color hue gradient"
@@ -1836,24 +1867,34 @@ export function SchoolEventDrawer({
                                 value={sliderHue}
                                 onChange={(e) => {
                                   const nextHue = Number(e.target.value);
+                                  const nextSat =
+                                    sliderSaturation < 25 ? 80 : sliderSaturation;
                                   setSliderHue(nextHue);
-                                  setColor(hslToHex(nextHue, 78, sliderLightness));
+                                  setSliderSaturation(nextSat);
+                                  setColor(
+                                    hslToHex(nextHue, nextSat, sliderLightness)
+                                  );
                                 }}
                                 style={{ '--thumb-color': sliderThumbHex } as CSSProperties}
                                 className="hue-gradient-slider w-full h-3 rounded-full cursor-pointer border border-slate-300/80"
                               />
                             </div>
                             <div className="space-y-1">
+                              <div className="text-[10px] font-medium text-slate-500">
+                                Darker ↔ Lighter
+                              </div>
                               <input
                                 type="range"
                                 aria-label="Custom color shade gradient"
-                                min={28}
-                                max={64}
+                                min={16}
+                                max={86}
                                 value={sliderLightness}
                                 onChange={(e) => {
                                   const nextL = Number(e.target.value);
                                   setSliderLightness(nextL);
-                                  setColor(hslToHex(sliderHue, 78, nextL));
+                                  setColor(
+                                    hslToHex(sliderHue, sliderSaturation, nextL)
+                                  );
                                 }}
                                 style={
                                   {

@@ -242,8 +242,10 @@ export function SchoolCalendarComparePane({
                               );
                             })}
                           </div>
-                          <div className="text-xs font-bold text-slate-900">{ev.title}</div>
-                          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+                          <div className={`text-xs font-bold ${visuals.titleClass}`}>
+                            {ev.title}
+                          </div>
+                          <div className={`flex flex-wrap items-center gap-3 text-[11px] ${visuals.metaClass}`}>
                             {ev.dates.length > 1 && (() => {
                               const schedule = analyzeSchoolEventSchedule(
                                 ev.dates,
@@ -267,14 +269,14 @@ export function SchoolCalendarComparePane({
                               </span>
                             )}
                             {ev.links && ev.links.length > 0 && (
-                              <span className="inline-flex items-center gap-1 text-indigo-700">
+                              <span className={`inline-flex items-center gap-1 ${visuals.linkClass}`}>
                                 <Link2 className="w-3 h-3" />
                                 {ev.links.length} {ev.links.length === 1 ? 'link' : 'links'}
                               </span>
                             )}
                           </div>
                           {ev.notes && (
-                            <p className="text-[11px] text-slate-700 whitespace-pre-wrap">
+                            <p className={`text-[11px] ${visuals.notesClass} whitespace-pre-wrap`}>
                               {ev.notes}
                             </p>
                           )}

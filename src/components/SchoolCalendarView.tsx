@@ -1687,11 +1687,13 @@ export function SchoolCalendarView({
                                   })}
                                 </div>
                               )}
-                              <h3 className="text-sm font-bold text-slate-900">{ev.title}</h3>
+                              <h3 className={`text-sm font-bold ${visuals.titleClass}`}>
+                                {ev.title}
+                              </h3>
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                          <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${visuals.metaClass}`}>
                             {ev.dates.length > 1 && (() => {
                               const schedule = analyzeSchoolEventSchedule(
                                 ev.dates,
@@ -1717,7 +1719,7 @@ export function SchoolCalendarView({
                           </div>
 
                           {ev.notes && (
-                            <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                            <p className={`text-xs ${visuals.notesClass} whitespace-pre-wrap leading-relaxed`}>
                               {ev.notes}
                             </p>
                           )}

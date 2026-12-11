@@ -381,7 +381,7 @@ export function SchoolEventWeekGrid({
                             <div className="flex items-center justify-between gap-2 min-w-0 w-full">
                               {seg.continuesFromPrevWeek && (
                                 <span
-                                  className="text-[10px] font-bold text-slate-500 shrink-0"
+                                  className={`text-[10px] font-bold shrink-0 ${visuals.metaClass}`}
                                   aria-label="Continues from previous week"
                                 >
                                   ←
@@ -400,7 +400,7 @@ export function SchoolEventWeekGrid({
                                   );
                                 })}
                                 {ev.tags.length > maxTagsToShow && (
-                                  <span className="text-[9px] font-semibold text-slate-500 shrink-0">
+                                  <span className={`text-[9px] font-semibold shrink-0 ${visuals.metaClass}`}>
                                     +{ev.tags.length - maxTagsToShow}
                                   </span>
                                 )}
@@ -408,13 +408,13 @@ export function SchoolEventWeekGrid({
                                   data-hover-truncate="true"
                                   className={`${
                                     compact ? 'text-[11px]' : 'text-xs'
-                                  } font-semibold text-slate-900 truncate`}
+                                  } font-semibold ${visuals.titleClass} truncate`}
                                 >
                                   {ev.title}
                                 </span>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0 text-[10px] text-slate-600 tabular-nums">
+                              <div className={`flex items-center gap-1.5 shrink-0 text-[10px] ${visuals.metaClass} tabular-nums`}>
                                 {ev.location && (!compact || seg.span >= 3) && (
                                   <span className="hidden sm:inline-flex items-center gap-0.5 max-w-[110px] truncate">
                                     <MapPin className="w-2.5 h-2.5 shrink-0" />
@@ -424,7 +424,7 @@ export function SchoolEventWeekGrid({
                                 {isRepeatingEvent ? (
                                   <span
                                     title={scheduleInfo?.summaryLabel}
-                                    className="inline-flex items-center gap-0.5 font-medium text-slate-500 whitespace-nowrap"
+                                    className={`inline-flex items-center gap-0.5 font-medium ${visuals.metaClass} whitespace-nowrap`}
                                   >
                                     <Repeat className="w-2.5 h-2.5 shrink-0" />
                                     {!compact && scheduleInfo?.shortRepeatLabel ? (
@@ -432,7 +432,7 @@ export function SchoolEventWeekGrid({
                                     ) : null}
                                   </span>
                                 ) : isMultiDayEvent ? (
-                                  <span className="font-medium text-slate-500 whitespace-nowrap">
+                                  <span className={`font-medium ${visuals.metaClass} whitespace-nowrap`}>
                                     {seg.continuesFromPrevWeek ||
                                     seg.continuesToNextWeek
                                       ? `${formatShortDate(ev.startDate)}–${formatShortDate(ev.endDate)}`
@@ -440,14 +440,14 @@ export function SchoolEventWeekGrid({
                                   </span>
                                 ) : null}
                                 {ev.links && ev.links.length > 0 && (
-                                  <span className="inline-flex items-center gap-0.5 text-indigo-700 font-medium">
+                                  <span className={`inline-flex items-center gap-0.5 ${visuals.linkClass} font-medium`}>
                                     <Link2 className="w-2.5 h-2.5" />
                                     {ev.links.length}
                                   </span>
                                 )}
                                 {seg.continuesToNextWeek && (
                                   <span
-                                    className="text-[10px] font-bold text-slate-500 shrink-0"
+                                    className={`text-[10px] font-bold ${visuals.metaClass} shrink-0`}
                                     aria-label="Continues next week"
                                   >
                                     →
@@ -486,7 +486,7 @@ export function SchoolEventWeekGrid({
                                     );
                                   })}
                                   {ev.tags.length > maxTagsToShow && (
-                                    <span className="text-[9px] font-semibold text-slate-500">
+                                    <span className={`text-[9px] font-semibold ${visuals.metaClass}`}>
                                       +{ev.tags.length - maxTagsToShow}
                                     </span>
                                   )}
@@ -498,7 +498,7 @@ export function SchoolEventWeekGrid({
                                   data-hover-truncate="true"
                                   className={`${
                                     compact ? 'text-[11px]' : 'text-xs'
-                                  } font-semibold text-slate-900 leading-snug line-clamp-2 min-w-0`}
+                                  } font-semibold ${visuals.titleClass} leading-snug line-clamp-2 min-w-0`}
                                 >
                                   {ev.title}
                                 </p>
@@ -508,7 +508,7 @@ export function SchoolEventWeekGrid({
                                     aria-label={
                                       scheduleInfo?.shortRepeatLabel || 'Repeating event'
                                     }
-                                    className="shrink-0 mt-0.5 text-slate-400"
+                                    className={`shrink-0 mt-0.5 ${visuals.iconClass}`}
                                   >
                                     <Repeat className="w-2.5 h-2.5" />
                                   </span>
@@ -518,7 +518,7 @@ export function SchoolEventWeekGrid({
                               {(ev.location ||
                                 (!isRepeatingEvent && isMultiDayEvent) ||
                                 (ev.links?.length || 0) > 0) && (
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-600 tabular-nums">
+                                <div className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] ${visuals.metaClass} tabular-nums`}>
                                   {ev.location && (
                                     <span className="inline-flex items-center gap-0.5 truncate max-w-full">
                                       <MapPin className="w-2.5 h-2.5 shrink-0" />
@@ -526,12 +526,12 @@ export function SchoolEventWeekGrid({
                                     </span>
                                   )}
                                   {!isRepeatingEvent && isMultiDayEvent && dayIdx > 0 && (
-                                    <span className="font-medium text-slate-500">
+                                    <span className={`font-medium ${visuals.metaClass}`}>
                                       Day {dayIdx}/{ev.dates.length}
                                     </span>
                                   )}
                                   {ev.links && ev.links.length > 0 && (
-                                    <span className="inline-flex items-center gap-0.5 text-indigo-700 font-medium">
+                                    <span className={`inline-flex items-center gap-0.5 ${visuals.linkClass} font-medium`}>
                                       <Link2 className="w-2.5 h-2.5" />
                                       {ev.links.length}
                                     </span>
@@ -581,11 +581,11 @@ export function SchoolEventWeekGrid({
                           );
                           const arrangeRingClass =
                             isPicked || isDragged
-                              ? 'ring-2 ring-indigo-600 shadow-sm'
+                              ? 'ring-2 ring-offset-1 ring-indigo-600 shadow-sm'
                               : isDragOverEvent
-                              ? 'ring-2 ring-dashed ring-indigo-500 bg-indigo-50/70'
+                              ? 'outline-2 outline-dashed outline-indigo-600 outline-offset-1'
                               : isHighlightedEvent
-                              ? 'ring-1 ring-indigo-400'
+                              ? 'ring-2 ring-offset-1 ring-indigo-400'
                               : '';
 
                           const barSurfaceClass = `w-full min-w-0 overflow-hidden ${
@@ -674,7 +674,9 @@ export function SchoolEventWeekGrid({
                                   className={`${barSurfaceClass} ${barCursorClass} focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`}
                                 >
                                   {arrangeMode && (
-                                    <GripVertical className="w-3 h-3 shrink-0 text-slate-400 mr-1" />
+                                    <GripVertical
+                                      className={`w-3 h-3 shrink-0 mr-1 ${visuals.iconClass}`}
+                                    />
                                   )}
                                   {barInner}
                                 </button>
